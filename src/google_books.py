@@ -112,7 +112,8 @@ class GoogleBooksManager:
 
         cache = cache_for(base_dir)
         cached_data = await cache.get("google_books", "isbn", clean_isbn)
-        if not is_cache_miss(cached_data) and _is_str_dict(cached_data):
+        # Results cached before the edition ID was kept are looked up again once.
+        if not is_cache_miss(cached_data) and _is_str_dict(cached_data) and (cached_data.get("not_found") or "google_books_id" in cached_data):
             if cached_data.get("not_found"):
                 logger.info(f"{google_color_str}: ISBN match not found (cached): {clean_isbn}")
                 return None

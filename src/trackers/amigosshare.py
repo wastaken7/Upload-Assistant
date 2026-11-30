@@ -25,7 +25,7 @@ from src.description_review import get_base_description
 from src.genre_map import ENG_TO_PTBR_GENRE_MAP
 from src.get_desc import DescriptionBuilder
 from src.languages import languages_manager
-from src.manual_input import Question, ask, choices_from
+from src.manual_input import Question, ask, choices_from, has_answer
 from src.manual_questions import game_platform
 from src.meta import Meta
 from src.screenshot_manifest import files as manifest_files
@@ -262,7 +262,7 @@ def site_language(value: str) -> str:
     if not code:
         return ""
     if code == "pt":
-        is_portugal = re.search(r"(?:^|[-_ (])(?:pt|portugal)\)?$", str(value).strip(), re.IGNORECASE)
+        is_portugal = re.search(r"[-_ (](?:pt|portugal)\)?$", str(value).strip(), re.IGNORECASE)
         return "Português (Portugal)" if is_portugal else "Português (Brasil)"
     name = language_names.language_name(langcodes.Language.get(code), "pt")
     return (find_options(LANGUAGES, [name]) or ["Outros"])[0]
@@ -476,10 +476,13 @@ class AmigosShare:
         return list(dict.fromkeys(mapping[path.suffix.casefold()] for path in paths if path.suffix.casefold() in mapping))
 
     async def choose(self, meta: Meta, key: str, label: str, options: Sequence[str], found: list[str], *, multiple: bool = False, default: str | None = None) -> list[str]:
-        """Options derived from the release, or asked for when there are none; [] when no answer was given."""
+        """An answer given for ``key``, else the options derived from the release, else asked for; [] when there is none."""
         found = find_options(options, found)
-        if found:
-            return found if multiple else found[:1]
+        found = found if multiple else found[:1]
+        if found and not has_answer(meta, key):
+            return found
+        # A given answer wins over the derived options, which stay the default if it is not valid.
+        fallback: Any = (found if multiple else found[0]) if found else default
         answer = await ask(
             meta,
             Question(
@@ -488,15 +491,15 @@ class AmigosShare:
                 prompt=f"{self.tracker}: Select {label}",
                 title=f"{self.display_name}: {label}",
                 choices=choices_from(list(options)),
-                default=default,
+                default=fallback,
                 hint="The release metadata did not fill in this required field.",
                 summary={"Tracker": self.tracker, "Release": meta.name or meta.title},
                 tracker=self.tracker,
-                unattended="default" if default else "skip_tracker",
+                unattended="default" if fallback else "skip_tracker",
             ),
         )
         if not answer:
-            return []
+            return found
         return find_options(options, answer if isinstance(answer, list) else [str(answer)])
 
     # Shared upload pieces
@@ -673,6 +676,17 @@ class AmigosShare:
         data.update(fields)
         return data
 
+    def platform_supported(self, meta: Meta) -> bool:
+        return (meta.platform or "").upper().strip() in GAME_PLATFORM_IDS
+
+    async def preview_name(self, meta: Meta) -> str | payload_preview.Later:
+        if meta.manual_name is None and meta.category in VIDEO_CATEGORY_IDS:
+            return payload_preview.Later(payload_preview.FROM_TRACKER_NOTE)
+        if meta.manual_name is None and meta.category == "GAME" and not self.platform_supported(meta):
+            # PC titles carry the release group, console titles the year: the platform answer decides.
+            return payload_preview.Later("Built after the game platform is chosen at upload time")
+        return await self.get_name(meta)
+
     async def get_payload_preview(self, meta: Meta) -> payload_preview.TrackerPreview:
         """The upload fields as they are known before the category questions and MediaInfo."""
         video = meta.category in VIDEO_CATEGORY_IDS
@@ -680,7 +694,7 @@ class AmigosShare:
         category_id = await payload_preview.unless_asked(self.get_category_id(meta))
         data: dict[str, Any] = {
             "category_id": category_id if isinstance(category_id, payload_preview.Later) else str(category_id),
-            "name": payload_preview.Later(payload_preview.FROM_TRACKER_NOTE) if video and meta.manual_name is None else await self.get_name(meta),
+            "name": await self.preview_name(meta),
             "year": str(meta.year or ""),
             "anonymous": "1" if anonymous else "0",
         }
@@ -724,6 +738,10 @@ class AmigosShare:
     async def get_additional_checks(self, meta: Meta) -> bool:
         if meta.category in ("MOVIE", "TV") and not meta.imdb_id and not meta.tmdb_id:
             logger.info(f"{self.tracker}: [bold red]Every movie and series must be linked to IMDb or TMDB (rule 6.3).[/bold red]")
+            return False
+        if meta.category == "GAME" and meta.platform and not self.platform_supported(meta):
+            # Asking for another platform would file the release in the wrong category.
+            logger.info(f"{self.tracker}: [bold red]The site has no category for the {meta.platform} platform.[/bold red]")
             return False
         if meta.category == "BOOK" and meta.source_size <= self.minimum_book_size:
             logger.info(f"{self.tracker}: [bold red]Books, manuals and e-books must be larger than 1 MB (rule 5.12).[/bold red]")

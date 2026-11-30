@@ -98,7 +98,7 @@ def test_options_match_without_accents_or_case() -> None:
     assert find_options(["Ficção Científica", "Ação"], ["acao", "FICCAO CIENTIFICA", "unknown"]) == ["Ação", "Ficção Científica"]
 
 
-@pytest.mark.parametrize(("value", "expected"), [("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"), ("English", "Inglês"), ("jpn", "Japonês"), ("ka", "Outros"), ("", "")])
+@pytest.mark.parametrize(("value", "expected"), [("pt", "Português (Brasil)"), ("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"), ("English", "Inglês"), ("jpn", "Japonês"), ("ka", "Outros"), ("", "")])
 def test_languages_use_the_site_names(value: str, expected: str) -> None:
     assert site_language(value) == expected
 
@@ -397,3 +397,18 @@ def test_payload_preview_lists_the_api_fields(tmp_path: Path) -> None:
     book = str(asyncio.run(AmigosShare(CONFIG).get_payload_preview(Meta(category="BOOK", author="Jane Writer", title="A Fictional Book"))))
     assert "imdb_id" in video and "mediainfo" in video
     assert "Jane Writer - A Fictional Book" in book and "mediainfo" not in book
+
+
+def test_a_given_answer_wins_over_the_derived_option(tmp_path: Path) -> None:
+    meta = Meta(category="GAME", platform="PC", game_subcategory="full_game", answers={"amigosshare.game_type": "Mod ou Port"}, genres=["Indie"], filelist=[str(tmp_path / "setup.exe")])
+    fields = asyncio.run(AmigosShare(CONFIG).category_fields(meta))
+    assert fields is not None
+    assert fields["attributes[game_type][]"] == ["Mod ou Port"]
+
+
+def test_an_unsupported_platform_is_refused_not_filed_as_pc(tmp_path: Path) -> None:
+    tracker = AmigosShare(CONFIG)
+    meta = Meta(category="GAME", unattended=True, platform="XONE", title="Fictional Quest", year=2020, tag="-FAKEREL", source_size=10**9, filelist=[str(tmp_path / "game.iso")])
+    assert asyncio.run(tracker.get_additional_checks(meta)) is False
+    # Until the platform is chosen, the title (release group or year) is left for upload time.
+    assert isinstance(asyncio.run(tracker.preview_name(meta)), asc_module.payload_preview.Later)
