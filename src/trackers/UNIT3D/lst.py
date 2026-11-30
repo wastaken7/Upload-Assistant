@@ -2,6 +2,7 @@
 import re
 from typing import Any, TypeIs
 
+from src import payload_preview
 from src.console import logger
 from src.meta import Meta
 from src.music.sources import DiscogsEnricher
@@ -22,6 +23,49 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
 
 
 # The LST templates have no Edition slot, not even for full discs.
+
+LST_HDR_DV = (
+    "HDR10",
+    "HDR10+",
+    "DV P5",
+    "DV P7 HDR",
+    "DV P8 HDR",
+    "DV P10 HDR",
+    "DV P7 HDR10+",
+    "DV P8 HDR10+",
+    "DV P10 HDR10+",
+    "HLG",
+    "PQ10",
+)
+
+
+def _dv_profile(meta: Meta) -> int | None:
+    """Return the Dolby Vision profile from the video track's MediaInfo, if known."""
+    media = meta.mediainfo.get("media") if _is_str_dict(meta.mediainfo) else None
+    tracks = media.get("track") if _is_str_dict(media) else None
+    if not _is_obj_list(tracks):
+        return None
+    video = next((t for t in tracks if _is_str_dict(t) and t.get("@type") == "Video"), None)
+    if not _is_str_dict(video):
+        return None
+    match = re.search(r"\b(?:dvhe|dvh1|dvav|dva1|dav1)\.(\d{2})", str(video.get("HDR_Format_Profile") or ""), re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def lst_hdr_dv(meta: Meta) -> str:
+    """Map the detected HDR format to an LST value, or "" when it does not fit one exactly."""
+    words = str(meta.hdr or "").split()
+    hdr10 = "HDR10+" if "HDR10+" in words else "HDR" if "HDR" in words else ""
+    if "DV" in words:
+        profile = _dv_profile(meta)
+        if profile == 5 and not hdr10:
+            return "DV P5"
+        value = f"DV P{profile} {hdr10}" if profile in (7, 8, 10) and hdr10 else ""
+    elif hdr10:
+        value = "HDR10" if hdr10 == "HDR" else hdr10
+    else:
+        value = next((word for word in words if word in ("HLG", "PQ10")), "")
+    return value if value in LST_HDR_DV else ""
 
 
 class LST(UNIT3D):
@@ -132,6 +176,15 @@ class LST(UNIT3D):
         if edition_id is not None:
             data["edition_id"] = edition_id
 
+        if meta.category in ("MOVIE", "TV"):
+            if meta.service:
+                data["provider"] = meta.service
+            hdr_dv = lst_hdr_dv(meta)
+            if hdr_dv:
+                data["hdr_dv"] = hdr_dv
+            name = (await self.get_name(meta))["name"]
+            data["dual_audio"] = "1" if "Dual-Audio" in name.split() else "0"
+
         if meta.category == "BOOK":
             openlibrary_id = meta.openlibrary or meta.openlibrary_id or meta.openlibrary_book_id or ""
             isbn = meta.isbn or ""
@@ -161,6 +214,13 @@ class LST(UNIT3D):
                 data["release_exists_on_discogs"] = "1"
 
         return data
+
+    async def get_payload_specs(self, meta: Meta) -> dict[str, payload_preview.Spec]:
+        specs = await super().get_payload_specs(meta)
+        specs["provider"] = payload_preview.text("Provider")
+        specs["hdr_dv"] = payload_preview.choice("HDR/DV", LST_HDR_DV)
+        specs["dual_audio"] = payload_preview.flag("Dual-Audio")
+        return specs
 
     async def get_edition(self, meta: Meta) -> int | None:
         edition_mapping = {
