@@ -701,8 +701,8 @@ config: dict[str, Any] = {
             "cli_alias": "ASC",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
-            # Cookies required (export from https://amigos-share.club to data/cookies/AMIGOSSHARE.txt).
-            # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
+            # Generate your API key at Configurações > Integrações, with the search, download and upload permissions.
+            "api_key": "",
             # The torrent is downloaded from the site after the upload; the announce URL (with your passkey) is
             # used for the private torrent that is sent, and is seeded if that download fails.
             "announce_url": "",

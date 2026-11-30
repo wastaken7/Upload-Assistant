@@ -30,6 +30,8 @@ class GoogleBooksManager:
         image_link = volume_info.get("imageLinks", {}).get("thumbnail", "")
 
         metadata: dict[str, Any] = {}
+        if volume_id:
+            metadata["google_books_id"] = str(volume_id)
 
         # Cover URL (Google Books cover image)
         if volume_id and image_link:
