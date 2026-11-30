@@ -20,6 +20,8 @@ from src.meta import Meta
 class KeyInfo:
     description: str
     values: tuple[str, ...] = ()
+    # Whether ``values`` may be combined (comma-separated); otherwise one value is expected.
+    multiple: bool = False
 
 
 GAME_SUBCATEGORIES = {"full_game": "Full Game", "full_game_dlc": "Full Game + DLC", "dlc": "DLC", "update": "Update"}
@@ -41,14 +43,17 @@ QUESTION_KEYS: dict[str, KeyInfo] = {
     "xxx.tags": KeyInfo("Adult content tags in English, comma-separated"),
     # Tracker fields
     "alpharatio.cover": KeyInfo("Cover image link (.jpg, .png or .gif)"),
-    "amigosshare.audio_channels": KeyInfo("Audio type option name, e.g. Dual-Audio, Dublado, Legendado"),
-    "amigosshare.audio_codec": KeyInfo("Audio codec option name, e.g. E-AC-3"),
-    "amigosshare.container": KeyInfo("Container option name, e.g. MKV"),
-    "amigosshare.dub_language": KeyInfo("Content language option name, e.g. Portugues"),
-    "amigosshare.genre": KeyInfo("Genre option names, comma-separated"),
-    "amigosshare.language": KeyInfo("Original language option name, e.g. Inglês"),
-    "amigosshare.resolution": KeyInfo("Quality option name, e.g. WEB-DL"),
-    "amigosshare.video_codec": KeyInfo("Video codec option name, e.g. H265"),
+    "amigosshare.audio_channels": KeyInfo("No longer used: the site reads the audio type from the MediaInfo"),
+    "amigosshare.audio_codec": KeyInfo("Audio codec option name of an adult video, e.g. E-AC-3"),
+    "amigosshare.container": KeyInfo("Format option name, e.g. EPUB, ISO, MP4"),
+    "amigosshare.game_type": KeyInfo("Game type", ("Jogo", "Jogo com DLC", "DLC", "Atualização", "Emulador", "Mod ou Port")),
+    "amigosshare.dub_language": KeyInfo("No longer used: books take amigosshare.language"),
+    "amigosshare.genre": KeyInfo("Game genre option names, comma-separated"),
+    "amigosshare.language": KeyInfo("Book language option name, e.g. Português (Brasil)"),
+    "amigosshare.orientation": KeyInfo("Orientation of an adult video", ("Hétero", "Gay", "Lésbico", "Trans")),
+    "amigosshare.resolution": KeyInfo("Quality option name of an adult video, e.g. WEB-DL"),
+    "amigosshare.video_codec": KeyInfo("Video codec option name of an adult video, e.g. H265"),
+    "amigosshare.video_resolution": KeyInfo("Resolution of an adult video", ("2160p", "1080p", "720p", "480p")),
     "anthelion.safe_screens": KeyInfo("Whether the screenshots of adult content are safe (yes/no)"),
     "anthelion.tag": KeyInfo("Tag (genre) from the approved list"),
     "anthelion.type": KeyInfo("Release type", ("Feature Film", "Short Film")),
@@ -59,7 +64,7 @@ QUESTION_KEYS: dict[str, KeyInfo] = {
     "blutopia.derived_layer": KeyInfo("Whether the Dolby Vision layer is derived from another source (yes/no)"),
     "exoticaz.category": KeyInfo("Category of a multi-video upload", ("Video Clips", "Video Pack", "Siterip Pack", "Pornstar Pack")),
     "exoticaz.flags_detected": KeyInfo("Whether the flags detected from the keywords are correct (yes/no)"),
-    "exoticaz.flags": KeyInfo("Flags that apply, comma-separated", ("asian", "softcore", "censored", "transexual", "gay")),
+    "exoticaz.flags": KeyInfo("Flags that apply, comma-separated", ("asian", "softcore", "censored", "transexual", "gay"), multiple=True),
     "greatposterwall.director_chinese_name": KeyInfo("Director's name in Chinese"),
     "greatposterwall.director_imdb": KeyInfo("Director's IMDb person ID, e.g. nm0000138"),
     "greatposterwall.director_name": KeyInfo("Director's name in English"),
@@ -70,7 +75,9 @@ QUESTION_KEYS: dict[str, KeyInfo] = {
     "passthepopcorn.staff_approval": KeyInfo("Link to the staff approval for a TV upload (Miniseries, Anthology Series, ...)"),
     "passthepopcorn.tags": KeyInfo("Tags for a new group, comma-separated"),
     "passthepopcorn.trailer": KeyInfo("YouTube trailer link for a new group"),
-    "passthepopcorn.trumpable": KeyInfo("Trumpable reasons, comma-separated", ("hc_full", "hc_forced", "no_english_subs", "softsubs_mislabeled", "hc_non_english")),
+    "passthepopcorn.trumpable": KeyInfo(
+        "Trumpable reasons, comma-separated", ("hc_full", "hc_forced", "no_english_subs", "softsubs_mislabeled", "hc_non_english"), multiple=True
+    ),
     "passthepopcorn.type": KeyInfo("Release type", ("Feature Film", "Short Film", "Miniseries", "Stand-up Comedy", "Concert", "Movie Collection")),
     "shareisland.distributor": KeyInfo("Disc distributor"),
     "shareisland.region": KeyInfo("Disc region code, e.g. USA"),
@@ -100,14 +107,14 @@ def parse_answer_arg(value: str) -> tuple[str, str]:
     if info is None:
         raise ValueError(f"--answer: unknown key '{key}'. Use --answer help to list the keys.")
     answer = answer.strip()
-    if info.values and not _known_values(answer, info.values):
-        raise ValueError(f"--answer {key}: '{answer}' is not one of: {', '.join(info.values)}")
+    if info.values and not _known_values(answer, info.values, multiple=info.multiple):
+        raise ValueError(f"--answer {key}: '{answer}' is not {'among' if info.multiple else 'one of'}: {', '.join(info.values)}")
     return key, answer
 
 
-def _known_values(answer: str, values: Iterable[str]) -> bool:
+def _known_values(answer: str, values: Iterable[str], *, multiple: bool) -> bool:
     allowed = {value.casefold() for value in values}
-    parts = [part.strip().casefold() for part in answer.replace(";", ",").split(",") if part.strip()]
+    parts = [part.strip().casefold() for part in answer.replace(";", ",").split(",") if part.strip()] if multiple else [answer.strip().casefold()] if answer.strip() else []
     return all(part in allowed for part in parts)
 
 

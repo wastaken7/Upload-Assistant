@@ -229,6 +229,10 @@ def test_answer_argument_rejects_unknown_keys_and_values() -> None:
         parse_answer_arg("game.subcategory=expansion")
     with pytest.raises(ValueError, match="KEY=VALUE"):
         parse_answer_arg("game.subcategory")
+    # A single-choice key takes one value; a multiple-choice key takes several.
+    with pytest.raises(ValueError, match="not one of"):
+        parse_answer_arg("game.subcategory=dlc,update")
+    assert parse_answer_arg("exoticaz.flags=asian,gay") == ("exoticaz.flags", "asian,gay")
 
 
 def test_every_question_key_is_listed_in_the_catalog() -> None:

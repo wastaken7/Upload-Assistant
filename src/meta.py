@@ -242,6 +242,8 @@ class Meta:
     genre_ids: int | None = None
     genre: str = ""
     genres: list[str] = field(default_factory=list[str])
+    # Google Books volume ID of the edition found by ISBN.
+    google_books_id: str = ""
     manual_genres: str | None = None
     manual_overview: str | None = None
     hardcoded_subs: bool = False
