@@ -889,6 +889,7 @@ _SENSITIVE_KEY_PARTS = (
     "auth",
     "userhash",
     "client_id",
+    "webhook",
     "announce",
     "cookie",
     "login_answer",

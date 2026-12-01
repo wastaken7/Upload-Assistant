@@ -348,6 +348,13 @@ Implementation notes:
 - `post_upload_hooks` (list[str]): Trusted Python scripts in `STATE_DIR/custom_hooks` (Docker: `/state/custom_hooks`) to run after each item's upload flow. Each receives final metadata as JSON on standard input; its output is shown in the terminal.
 - `post_upload_inprocess_hooks` (list[str]): Trusted hooks in the same folder, loaded into Upload Assistant and called as `on_upload_finished(meta, config)`. They receive deep copies and can use the project logger directly.
 - `post_upload_hook_timeout` (number): Maximum seconds for each subprocess post-upload hook; defaults to 30. A failed hook does not fail the upload.
+- `notifications_enabled` (bool, default `False`): Send alerts to the configured notification services. See [Notifications](notifications.md).
+- `notification_events` (list[str]): Events to send: `upload_success` (not sent in `--debug` runs), `upload_failed`, `dupes_found` and `waiting_for_input` (WebUI and `--unattended --unattended-confirm` runs only).
+- `notification_timeout` (number, default `10`): Maximum seconds for each alert request, up to 30. Alerts are sent in the background and never affect the upload.
+- `notify_discord_webhook_url` (str): Discord webhook URL.
+- `notify_telegram_bot_token` / `notify_telegram_chat_id` (str): Telegram bot token and the chat to send to.
+- `notify_ntfy_server` / `notify_ntfy_topic` / `notify_ntfy_token` (str): ntfy server (default `https://ntfy.sh`), topic, and optional access token.
+- `notify_pushover_user_key` / `notify_pushover_app_token` (str): Pushover user key and application API token.
 - `show_upload_duration` (bool): Print how long each tracker upload took.
 - `print_tracker_messages` (bool): Print tracker API messages returned during upload.
 - `print_tracker_links` (bool): Print direct torrent links after upload.

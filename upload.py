@@ -92,7 +92,7 @@ from rich.markup import escape
 
 from bin.get_ffmpeg import FfmpegBinaryManager
 from bin.get_mkbrr import MkbrrBinaryManager
-from src import trump_reports, upload_history, webui_events
+from src import notifications, trump_reports, upload_history, webui_events
 from src.add_comparison import ComparisonManager
 from src.app_paths import CODE_DIR, STATE_DIR
 from src.args import Args, cli_argument_catalog, cli_option_choices, read_paths_from_stdin
@@ -3502,6 +3502,8 @@ async def do_the_thing(base_dir: str) -> None:
             await record_completed_item_stats_async(meta, tracker_class_map)
             await write_meta_file(meta)
             _publish_webui_preview_target(cast(str, meta.path or ""), meta.uuid or None)
+            # Queued for a background thread; never delays or fails the upload.
+            notifications.notify_item_finished(meta, config)
             await run_post_upload_hooks(meta, config)
 
             if meta.site_check and "queue" in meta and meta.queue is not None:
@@ -3787,6 +3789,9 @@ async def main() -> None:
     finally:
         with contextlib.suppress(Exception):
             await close_tvdb()
+        # Give queued notifications a short, bounded chance to finish before exit.
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(notifications.flush, config)
 
 
 def run() -> None:
