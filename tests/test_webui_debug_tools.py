@@ -2,6 +2,8 @@
 """The WebUI Debug section stays hidden unless enabled, and its name check reads names correctly."""
 
 import json
+import os
+import pathlib
 
 import pytest
 
@@ -53,6 +55,28 @@ def _set_enabled(monkeypatch, enabled: bool) -> None:
 )
 def test_debug_tools_are_off_unless_explicitly_enabled(config, expected):
     assert debug_tools_enabled(config) is expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('config = {"DEFAULT": {"webui_debug_tools": True}}\n', True),
+        ('import os\nconfig = {"DEFAULT": {"webui_debug_tools": True}}\nX = os.sep\n', True),
+        ('config = {"DEFAULT": {"webui_debug_tools": False}}\n', False),
+        ('config = {"DEFAULT": {"webui_debug_tools": True}}\nconfig["DEFAULT"]["webui_debug_tools"] = False\n', False),
+        ('config = {"DEFAULT": {"webui_debug_tools": True}}\nconfig = {"DEFAULT": {}}\n', False),
+        ('config = {"DEFAULT": {"webui_debug_tools": True}}\nconfig["DEFAULT"].update(webui_debug_tools=False)\n', False),
+        ('config = {"DEFAULT": {"webui_debug_tools": True}}\nglobals()["config"] = {}\n', False),
+        ('config = {"DEFAULT": {"webui_debug_tools": True}}\nfrom other import *\n', False),
+    ],
+)
+def test_debug_gate_fails_closed_when_config_py_may_override_the_literal(tmp_path, monkeypatch, source, expected):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "config.py").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(webui_context, "STATE_DIR", tmp_path)
+
+    assert routes_debug.debug_tools_on() is expected
 
 
 def test_debug_page_is_hidden_when_disabled(browser, monkeypatch):
@@ -122,3 +146,27 @@ async def test_check_release_name_reads_a_movie():
     }
     assert result["guessit"]["source"] == "Blu-ray"
     json.dumps(result)  # the API returns it as JSON
+
+
+@pytest.mark.asyncio
+async def test_check_release_name_never_touches_the_filesystem(monkeypatch):
+    """A UNC path typed as a name must never reach the filesystem (it could start SMB authentication)."""
+    calls: list[str] = []
+
+    def _recorder(name):
+        def _record(*args, **_kwargs):
+            calls.append(f"{name}{args}")
+            return False
+
+        return _record
+
+    for name in ("is_dir", "is_file", "exists", "stat"):
+        monkeypatch.setattr(pathlib.Path, name, _recorder(f"Path.{name}"))
+    for name in ("isdir", "isfile", "exists"):
+        monkeypatch.setattr(os.path, name, _recorder(f"os.path.{name}"))
+
+    result = await check_release_name(r"\\attacker\share\Movie.2020.1080p.WEB-DL-GROUP")
+    monkeypatch.undo()
+
+    assert calls == []
+    assert result["ua"]["release_group"] == "GROUP"

@@ -1,5 +1,6 @@
 """Debug section: developer tools shown only when ``webui_debug_tools`` is enabled."""
 
+import ast
 import asyncio
 from typing import Any
 
@@ -16,13 +17,55 @@ from web_ui.security import _ensure_csrf_token
 bp = Blueprint("debug", __name__)
 
 
+# Names that let later code rebind or mutate ``config`` without naming it directly.
+_DYNAMIC_NAMES = frozenset({"globals", "locals", "vars", "exec", "eval", "setattr", "__import__", "importlib"})
+
+
+def _only_literal_config_sets_debug_tools(source: str) -> bool:
+    """Return True when nothing besides the literal ``config`` dict can change the setting.
+
+    The WebUI reads config.py with ``ast.literal_eval`` and never executes it, but
+    the uploader imports (executes) it, so a later statement such as
+    ``config["DEFAULT"]["webui_debug_tools"] = False`` would make the two disagree.
+    Rather than run user code here, fail closed: if any other top-level statement
+    touches ``config``, names the key, uses a dynamic namespace helper or
+    star-imports, the debug tools stay off.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    literal_seen = False
+    for statement in tree.body:
+        if not literal_seen:
+            target = None
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+                target = statement.targets[0]
+            elif isinstance(statement, ast.AnnAssign):
+                target = statement.target
+            if isinstance(target, ast.Name) and target.id == "config" and isinstance(statement.value, ast.Dict):
+                literal_seen = True
+                continue
+        for node in ast.walk(statement):
+            if isinstance(node, ast.Name) and (node.id == "config" or node.id in _DYNAMIC_NAMES):
+                return False
+            if isinstance(node, ast.Constant) and node.value == "webui_debug_tools":
+                return False
+            if isinstance(node, ast.alias) and (node.name == "*" or (node.asname or node.name) == "config"):
+                return False
+    return literal_seen
+
+
 def debug_tools_on() -> bool:
     """Read the setting from the saved config, so toggling it needs no restart."""
+    config_path = context_mod.STATE_DIR / "data" / "config.py"
     try:
-        config: Any = config_store_mod._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+        config: Any = config_store_mod._load_config_from_file(config_path) or {}
+        if not debug_tools_enabled(config):
+            return False
+        return _only_literal_config_sets_debug_tools(config_path.read_text(encoding="utf-8"))
     except Exception:
         return False
-    return debug_tools_enabled(config)
 
 
 def _api_request_error() -> Any:

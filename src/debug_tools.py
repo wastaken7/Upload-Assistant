@@ -66,7 +66,9 @@ async def check_release_name(name: str) -> dict[str, Any]:
 
     meta = Meta(uuid=name, path=name, category=category)
     title, alternative_title, year = await NameManager({}).extract_title_and_year(meta, name)
-    group = await get_tag(name, meta)
+    # The name is untrusted text: never let it reach the filesystem (a UNC path
+    # would make Windows start SMB authentication to the named host).
+    group = await get_tag(name, meta, check_filesystem=False)
 
     return {
         "name": name,
