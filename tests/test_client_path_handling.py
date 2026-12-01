@@ -15,7 +15,7 @@ from torf import Torrent
 
 from src.clients import Clients
 from src.meta import Meta
-from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, tracker_directory
+from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, single_file_content_path, tracker_directory
 from src.torrent_clients.qbittorrent import _link_torrent_files, create_cross_seed_links
 
 
@@ -356,3 +356,29 @@ def test_cross_seed_links_normalize_component_paths(tmp_path: Path) -> None:
             return await create_cross_seed_links(meta, torrent, str(tmp_path / "tracker"), use_hardlink=False)
 
     assert asyncio.run(exercise())
+
+
+def test_single_file_content_path_points_inside_release_folder(tmp_path):
+    folder = tmp_path / "Movie.2020-GRP"
+    folder.mkdir()
+    video = folder / "Movie.2020-GRP.mkv"
+    video.write_bytes(b"")
+
+    content = single_file_content_path(str(folder), video.name, True, [str(video)])
+
+    assert content == str(video)
+    assert Path(content).parent == folder
+
+
+def test_single_file_content_path_keeps_folder_for_multifile_torrent(tmp_path):
+    folder = tmp_path / "Show.S01-GRP"
+    folder.mkdir()
+
+    assert single_file_content_path(str(folder), folder.name, False, []) == str(folder)
+
+
+def test_single_file_content_path_keeps_plain_file_path(tmp_path):
+    video = tmp_path / "Movie.2020-GRP.mkv"
+    video.write_bytes(b"")
+
+    assert single_file_content_path(str(video), video.name, True, [str(video)]) == str(video)
