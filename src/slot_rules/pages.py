@@ -25,6 +25,8 @@ RULES_PAGES: dict[str, RulesPage] = {
     "ANTHELION": RulesPage("https://anthelion.me/wiki.php?action=article&name=dupe", date(2026, 10, 10)),
     # "Updated: 6 days ago" on 2026-11-05.
     "AVISTAZ": RulesPage("https://avistaz.to/rules/upload-rules", date(2026, 10, 30)),
+    # "Última atualização: 2 semanas, 2 dias atrás" on 2026-12-01.
+    "BJSHARE": RulesPage("https://bj-share.info/wiki.php?action=article&id=7", date(2026, 11, 15)),
     "CAPYBARABR": RulesPage("https://capybarabr.com/wikis/25", date(2026, 11, 4)),
     "CATHODERAYTUBE": RulesPage("https://www.cathode-ray.tube/articles.php?topic=upload#coexistance", date(2023, 8, 23)),
     # "Updated: 5 months ago" on 2026-11-05.

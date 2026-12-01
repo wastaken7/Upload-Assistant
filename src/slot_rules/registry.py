@@ -14,6 +14,7 @@ from src.slot_rules.profile import DISC, ReleaseProfile, group_from_name, profil
 from src.slot_rules.trackers.aither import AitherSlotRules
 from src.slot_rules.trackers.anthelion import AnthelionSlotRules
 from src.slot_rules.trackers.avistaz import AvistaZSlotRules, CinemaZSlotRules, PrivateHDSlotRules
+from src.slot_rules.trackers.bjshare import BjShareSlotRules
 from src.slot_rules.trackers.brazilian import CapybaraBRSlotRules, SamaritanoSlotRules
 from src.slot_rules.trackers.cathoderaytube import CathodeRayTubeSlotRules
 from src.slot_rules.trackers.greatposterwall import GreatPosterWallSlotRules
@@ -31,6 +32,7 @@ SLOT_RULES: dict[str, type[SlotRules]] = {
         AitherSlotRules,
         AnthelionSlotRules,
         AvistaZSlotRules,
+        BjShareSlotRules,
         CapybaraBRSlotRules,
         CathodeRayTubeSlotRules,
         CinemaZSlotRules,
