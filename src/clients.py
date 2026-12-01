@@ -17,7 +17,7 @@ from src.console import logger
 from src.meta import Meta
 from src.stats import record_event_async
 from src.torrent_clients import DelugeClientMixin, QbittorrentClientMixin, RtorrentClientMixin, TransmissionClientMixin
-from src.torrent_clients.path_utils import coerce_str_list, is_path_under
+from src.torrent_clients.path_utils import coerce_str_list, is_path_under, single_file_content_path
 from src.torrent_clients.qbittorrent import QbitAccess, qui_request
 from src.torrent_manifest import TorrentManifest
 from src.torrent_policy import HDBITS_POLICY, PIECE_SIZE_MAX, PIECE_SIZE_MIN, TorrentStats, generic_reuse_allowed
@@ -225,10 +225,14 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                         # match_existing_content "require" found no copy of the files in this client.
                         continue
                     added = qbit_result
-                elif torrent_client.lower() == "deluge":
-                    self.deluge(meta.path, torrent_path, torrent, local_path, remote_path, client)
-                elif torrent_client.lower() == "transmission":
-                    self.transmission(meta.path, torrent, local_path, remote_path, client, meta)
+                elif torrent_client.lower() in ("deluge", "transmission"):
+                    # These clients seed from the parent of the content path, which is wrong
+                    # when a one-video folder was turned into a single-file torrent.
+                    content_path = single_file_content_path(meta.path, torrent.name, torrent.mode == "singlefile", meta.filelist)
+                    if torrent_client.lower() == "deluge":
+                        self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client)
+                    else:
+                        self.transmission(content_path, torrent, local_path, remote_path, client, meta)
                 elif torrent_client.lower() == "watch":
                     shutil.copy(torrent_path, client["watch_folder"])
                 await record_event_async(
