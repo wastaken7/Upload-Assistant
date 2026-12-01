@@ -52,6 +52,8 @@ QUESTION_KEYS: dict[str, KeyInfo] = {
     "amigosshare.language": KeyInfo("Book language option name, e.g. Português (Brasil)"),
     "amigosshare.orientation": KeyInfo("Orientation of an adult video", ("Hétero", "Gay", "Lésbico", "Trans")),
     "amigosshare.resolution": KeyInfo("Quality option name of an adult video, e.g. WEB-DL"),
+    "amigosshare.slot_note": KeyInfo("Why a release goes into a taken slot, for the staff (goes into the notes)"),
+    "amigosshare.slot_reason": KeyInfo("Why a release goes into a slot the site says is taken (rule 15.3)", ("dub", "other", "no")),
     "amigosshare.video_codec": KeyInfo("Video codec option name of an adult video, e.g. H265"),
     "amigosshare.video_resolution": KeyInfo("Resolution of an adult video", ("2160p", "1080p", "720p", "480p")),
     "anthelion.safe_screens": KeyInfo("Whether the screenshots of adult content are safe (yes/no)"),

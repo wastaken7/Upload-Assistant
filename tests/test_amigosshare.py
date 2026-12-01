@@ -98,7 +98,10 @@ def test_options_match_without_accents_or_case() -> None:
     assert find_options(["Ficção Científica", "Ação"], ["acao", "FICCAO CIENTIFICA", "unknown"]) == ["Ação", "Ficção Científica"]
 
 
-@pytest.mark.parametrize(("value", "expected"), [("pt", "Português (Brasil)"), ("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"), ("English", "Inglês"), ("jpn", "Japonês"), ("ka", "Outros"), ("", "")])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("pt", "Português (Brasil)"), ("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"), ("English", "Inglês"), ("jpn", "Japonês"), ("ka", "Outros"), ("", "")],
+)
 def test_languages_use_the_site_names(value: str, expected: str) -> None:
     assert site_language(value) == expected
 
@@ -261,6 +264,7 @@ def test_movie_upload_sends_the_mediainfo_imdb_and_files(tmp_path: Path, monkeyp
     assert status["torrent_id"] == "123"
     assert "https://amigos-share.club/torrents/123" in status["status_message"]
     assert "moderation" in status["status_message"]
+    assert status["release_pending"] is True
 
     [form] = requests
     assert (form.method, form.url.path) == ("POST", "/api/v1/torrents")
@@ -280,10 +284,11 @@ def test_movie_upload_sends_the_mediainfo_imdb_and_files(tmp_path: Path, monkeyp
     assert fields["torrent"] == "file:release.torrent"
 
 
-def test_series_without_imdb_send_the_tmdb_code(tmp_path: Path) -> None:
-    meta = _movie_meta(tmp_path, category="TV", imdb_id=0, imdb_tt="", tmdb_id=4242, anime=True, genres=[])
+@pytest.mark.parametrize(("category", "expected"), [("TV", "tv/4242"), ("MOVIE", "movie/4242")])
+def test_works_without_imdb_send_the_tmdb_code_of_their_kind(tmp_path: Path, category: str, expected: str) -> None:
+    meta = _movie_meta(tmp_path, category=category, imdb_id=0, imdb_tt="", tmdb_id=4242, anime=True, genres=[])
     fields = asyncio.run(AmigosShare(CONFIG).category_fields(meta))
-    assert fields == {"tmdb_code": "4242", "attributes[genre][]": ["Anime"]}
+    assert fields == {"tmdb_code": expected, "attributes[genre][]": ["Anime"]}
 
 
 @pytest.mark.parametrize(
@@ -310,6 +315,120 @@ def test_a_repeated_upload_answer_counts_as_uploaded(tmp_path: Path, monkeypatch
     assert meta.tracker_status["AMIGOSSHARE"]["status_message"] == "AMIGOSSHARE torrent uploaded successfully: https://amigos-share.club/torrents/123"
 
 
+def test_without_the_site_torrent_or_an_announce_url_nothing_is_seeded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker, _requests = _tracker(lambda _request: httpx.Response(201, json=UPLOADED))
+    meta = _prepare_upload(tmp_path, monkeypatch, tracker)
+    monkeypatch.setattr(tracker.common, "download_tracker_torrent", AsyncMock(return_value=None))
+    tracker.tracker_config = {"api_key": "asc_fictional"}
+
+    assert asyncio.run(tracker.upload(meta)) is True
+    status = meta.tracker_status["AMIGOSSHARE"]
+    assert status["skip_client_injection"] is True
+    assert "download it from that page" in status["status_message"]
+
+
+SLOT_TAKEN = {"title": "Inválido", "errors": {"slot_reason": ["Diga por que enviar mesmo assim."]}}
+
+
+@pytest.mark.parametrize(("answers", "reason"), [(["dub"], "dub"), (["other", "Áudio da Globo"], "other")])
+def test_a_taken_slot_is_sent_again_with_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str], reason: str) -> None:
+    responses = [httpx.Response(422, json=SLOT_TAKEN), httpx.Response(201, json=UPLOADED)]
+    tracker, requests = _tracker(lambda _request: responses.pop(0))
+    meta = _prepare_upload(tmp_path, monkeypatch, tracker)
+    monkeypatch.setattr(asc_module, "ask", AsyncMock(side_effect=answers))
+
+    assert asyncio.run(tracker.upload(meta)) is True
+    first, second = (dict(_multipart(request)) for request in requests)
+    assert "slot_reason" not in first
+    assert second["slot_reason"] == reason
+    assert ("Áudio da Globo" in second["description"]) is (reason == "other")
+
+
+def test_a_taken_slot_without_a_reason_is_not_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker, requests = _tracker(lambda _request: httpx.Response(422, json=SLOT_TAKEN))
+    meta = _prepare_upload(tmp_path, monkeypatch, tracker)
+    monkeypatch.setattr(asc_module, "ask", AsyncMock(return_value=None))
+
+    assert asyncio.run(tracker.upload(meta)) is False
+    assert len(requests) == 1
+    assert "rule 15.3" in meta.tracker_status["AMIGOSSHARE"]["status_message"]
+
+
+class _FakeMediaInfo:
+    report = "General\nComplete name : {path}"
+
+    @classmethod
+    def parse(cls, path: str, **_kwargs: Any) -> str:
+        return cls.report.format(path=path)
+
+
+def test_a_season_pack_sends_the_folders_mediainfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(asc_module, "MediaInfo", _FakeMediaInfo)
+    files = [str(tmp_path / "Show.S01E01.mkv"), str(tmp_path / "Show.S01E02.mkv"), str(tmp_path / "Show.S01E02.srt")]
+    meta = _movie_meta(tmp_path, category="TV", filelist=files)
+    release_dir = tmp_path / "tmp" / meta.uuid
+    release_dir.mkdir(parents=True)
+    (release_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : Show.S01E01.mkv", encoding="utf-8")
+
+    text = asyncio.run(AmigosShare(CONFIG).get_mediainfo_text(meta))
+    assert text == "General\nComplete name : Show.S01E01.mkv\n\nGeneral\nComplete name : Show.S01E02.mkv"
+
+    # Past the site's 512 KB the first report goes alone.
+    monkeypatch.setattr(_FakeMediaInfo, "report", "x" * (300 * 1024))
+    assert asyncio.run(AmigosShare(CONFIG).get_mediainfo_text(meta)) == "General\nComplete name : Show.S01E01.mkv"
+
+
+def _released(responses: list[httpx.Response], **status: Any) -> tuple[Meta, list[httpx.Request]]:
+    tracker, requests = _tracker(lambda _request: responses.pop(0))
+    tracker.release_poll = 0.0
+    meta = Meta(tracker_status={"AMIGOSSHARE": {"torrent_id": "123", "release_pending": True, "status_message": f"Uploaded.{asc_module.PENDING_NOTE}", **status}})
+    asyncio.run(tracker.after_client_add(meta))
+    return meta, requests
+
+
+def test_a_pending_upload_is_released_once_the_site_sees_the_seed() -> None:
+    meta, requests = _released([httpx.Response(422, json={"title": "Ninguém semeia"}), httpx.Response(200, json={"id": 123, "status": "published"})])
+
+    assert [(request.method, request.url.path) for request in requests] == [("POST", "/api/v1/torrents/123/release")] * 2
+    assert requests[0].headers["Authorization"] == "Bearer asc_fictional"
+    assert meta.tracker_status["AMIGOSSHARE"]["status_message"] == "Uploaded. Released once the site saw the seed."
+
+
+def test_a_role_that_cannot_release_leaves_the_upload_pending() -> None:
+    meta, requests = _released([httpx.Response(403, json={"detail": "Seu cargo não libera os próprios torrents."})])
+
+    assert len(requests) == 1
+    assert meta.tracker_status["AMIGOSSHARE"]["status_message"] == f"Uploaded.{asc_module.PENDING_NOTE}"
+
+
+def test_an_upload_that_is_not_pending_is_not_released() -> None:
+    _meta, requests = _released([], release_pending=False)
+    assert requests == []
+
+
+def test_a_single_adult_video_sends_its_mediainfo(tmp_path: Path) -> None:
+    meta = Meta(
+        category="XXX",
+        base_dir=str(tmp_path),
+        uuid="release",
+        resolution="1080p",
+        type="WEBDL",
+        video_codec="AVC",
+        audio="AAC 2.0",
+        filelist=[str(tmp_path / "Fictional.Scene.mp4")],
+        manual_answers={"amigosshare.orientation": "Hétero"},
+    )
+    release_dir = tmp_path / "tmp" / "release"
+    release_dir.mkdir(parents=True)
+    (release_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : Fictional.Scene.mp4", encoding="utf-8")
+
+    data = asyncio.run(AmigosShare(CONFIG).get_data(meta))
+    assert data is not None
+    assert data["mediainfo"] == "General\nComplete name : Fictional.Scene.mp4"
+    # A pack takes the folder's MediaInfo export instead, which is not sent.
+    assert not AmigosShare(CONFIG).is_single_adult_video(Meta(category="XXX", filelist=["a.mp4", "b.mp4"]))
+
+
 def test_debug_mode_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tracker, requests = _tracker(lambda _request: httpx.Response(500))
     meta = _prepare_upload(tmp_path, monkeypatch, tracker)
@@ -334,7 +453,9 @@ def test_book_fields(tmp_path: Path) -> None:
 
 
 def test_game_fields(tmp_path: Path) -> None:
-    meta = Meta(category="GAME", platform="SWITCH", igdb_id=99, genres=["Role-playing (RPG)", "Adventure"], game_subcategory="dlc", filelist=[str(tmp_path / "Fictional.Quest.nsp")])
+    meta = Meta(
+        category="GAME", platform="SWITCH", igdb_id=99, genres=["Role-playing (RPG)", "Adventure"], game_subcategory="dlc", filelist=[str(tmp_path / "Fictional.Quest.nsp")]
+    )
     tracker = AmigosShare(CONFIG)
     assert asyncio.run(tracker.get_category_id(meta)) == 32
     fields = asyncio.run(tracker.category_fields(meta))
@@ -400,7 +521,9 @@ def test_payload_preview_lists_the_api_fields(tmp_path: Path) -> None:
 
 
 def test_a_given_answer_wins_over_the_derived_option(tmp_path: Path) -> None:
-    meta = Meta(category="GAME", platform="PC", game_subcategory="full_game", answers={"amigosshare.game_type": "Mod ou Port"}, genres=["Indie"], filelist=[str(tmp_path / "setup.exe")])
+    meta = Meta(
+        category="GAME", platform="PC", game_subcategory="full_game", answers={"amigosshare.game_type": "Mod ou Port"}, genres=["Indie"], filelist=[str(tmp_path / "setup.exe")]
+    )
     fields = asyncio.run(AmigosShare(CONFIG).category_fields(meta))
     assert fields is not None
     assert fields["attributes[game_type][]"] == ["Mod ou Port"]
