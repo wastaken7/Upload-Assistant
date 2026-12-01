@@ -35,8 +35,7 @@ async def test_zr_generic_season_folder():
 @pytest.mark.asyncio
 async def test_zr_generic_season_folder_ignores_extras():
     files = [f"Another Show S01E{n:02} 2011 1080p Bluray REMUX AVC AAC 2.0 Dual Audio -ZR-.mkv" for n in (1, 2)]
-    meta = Meta(category="TV", anime=True, tv_pack=True, uuid="Another Show S01 Remux",
-                filelist=[*files, "NCED #02.mkv", "NCOP #02.mkv"])
+    meta = Meta(category="TV", anime=True, tv_pack=True, uuid="Another Show S01 Remux", filelist=[*files, "NCED #02.mkv", "NCOP #02.mkv"])
     assert await get_tag(files[0], meta) == "-ZR-"
     assert await get_tag("NCED #02.mkv", meta, season_pack_check=True) == ""
 
@@ -147,9 +146,9 @@ async def test_long_release_group_is_preserved_without_scene_detection():
 @pytest.mark.parametrize(
     "filename",
     [
-        "X-Men.2000.1080p.BluRay.DTS.x264.mkv",
-        "Spider-Man.No.Way.Home.2021.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos.mkv",
-        "Spider-Man No Way Home 2021 1080p WEB H264.mkv",
+        "Ex-Ample.2000.1080p.BluRay.DTS.x264.mkv",
+        "Star-Drift.The.Long.Way.2021.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos.mkv",
+        "Star-Drift The Long Way 2021 1080p WEB H264.mkv",
     ],
 )
 @pytest.mark.asyncio
@@ -159,5 +158,5 @@ async def test_hyphenated_title_without_group_has_no_tag(filename):
 
 @pytest.mark.asyncio
 async def test_hyphenated_title_keeps_real_group():
-    filename = "Spider-Man.No.Way.Home.2021.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FraMeSToR.mkv"
-    assert await get_tag(filename, Meta(category="MOVIE", uuid=filename)) == "-FraMeSToR"
+    filename = "Star-Drift.The.Long.Way.2021.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FiCTiONAL.mkv"
+    assert await get_tag(filename, Meta(category="MOVIE", uuid=filename)) == "-FiCTiONAL"
