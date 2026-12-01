@@ -118,10 +118,20 @@ class ApplyOverrides:
         except ValueError:
             return category, 0
 
+    @staticmethod
+    def _parse_input(meta: Meta) -> Meta:
+        """Copy *meta* for a synthetic parse, restoring values the parser re-parses to their CLI form."""
+        parse_meta = meta.copy()
+        # Args.parse re-parses meta.manual_frames from a comma-separated string
+        if isinstance(parse_meta.manual_frames, list):
+            parse_meta.manual_frames = ",".join(str(frame) for frame in parse_meta.manual_frames)
+        return parse_meta
+
     async def apply_args_to_meta(self, meta: Meta, args: list[str]) -> Meta:
         try:
             arg_keys_to_track: set[str] = set()
             arg_values: dict[str, str] = {}
+            given_flags: list[str] = []
 
             i = 0
             while i < len(args):
@@ -129,6 +139,7 @@ class ApplyOverrides:
                 if arg.startswith("--"):
                     # Remove '--' prefix and convert dashes to underscores; accept --key=value too
                     flag, has_inline_value, inline_value = arg[2:].partition("=")
+                    given_flags.append(f"--{flag}")
                     key = flag.replace("-", "_")
                     arg_keys_to_track.add(key)
 
@@ -146,9 +157,15 @@ class ApplyOverrides:
             # differs from its name (--category -> manual_category, --season -> manual_season),
             # so the keys to apply are the ones whose parsed value the overrides changed.
             arg_processor = Args(self.config)
-            baseline_meta, _, _ = arg_processor.parse(["upload.py"], meta.copy())
-            updated_meta, _, _ = arg_processor.parse(["upload.py", *args], meta.copy())
+            baseline_meta, _, _ = arg_processor.parse(["upload.py"], self._parse_input(meta))
+            updated_meta, parser, _ = arg_processor.parse(["upload.py", *args], self._parse_input(meta))
             modified_keys: list[str] = []
+
+            # Flags the rule gives explicitly win even when their value matches the default
+            # (e.g. --screens 6 with six configured screens after launching with --screens 2).
+            option_actions = parser._option_string_actions  # argparse has no public flag lookup
+            dest_to_meta_key = {"season": "manual_season", "episode": "manual_episode"}
+            explicit_keys = {dest_to_meta_key.get(option_actions[flag].dest, option_actions[flag].dest) for flag in given_flags if flag in option_actions}
 
             # Handle ID arguments specifically
             id_mappings = {
@@ -164,7 +181,7 @@ class ApplyOverrides:
                 if key == "path" or key in id_keys:
                     continue
                 new_value = updated_meta.get(key)
-                if new_value != baseline_meta.get(key) and new_value != meta.get(key):
+                if (key in explicit_keys or new_value != baseline_meta.get(key)) and new_value != meta.get(key):
                     old_value = meta.get(key)
                     meta[key] = new_value
                     modified_keys.append(key)
@@ -185,7 +202,10 @@ class ApplyOverrides:
                     value: Any = arg_values[key]
                     # Convert to int if possible
                     try:
-                        if isinstance(value, str) and value.isdigit():
+                        if key == "tmdb":
+                            # Use the ID the args parser extracted (handles movie/ and tv/ prefixes)
+                            value = updated_meta.tmdb_manual
+                        elif isinstance(value, str) and value.isdigit():
                             value = int(value)
                         elif isinstance(value, str) and key == "imdb" and value.startswith("tt"):
                             value = int(value[2:])  # Remove 'tt' prefix and convert to int

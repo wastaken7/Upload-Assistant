@@ -63,3 +63,44 @@ async def test_id_overrides_still_set_all_id_keys():
 
     assert (meta.tmdb, meta.tmdb_id, meta.tmdb_manual) == (603, 603, 603)
     assert (meta.imdb, meta.imdb_id, meta.imdb_manual) == (133093, 133093, 133093)
+
+
+@pytest.mark.asyncio
+async def test_manual_frames_already_parsed_can_be_overridden():
+    meta = _meta()
+    meta.manual_frames = [10, 20]
+
+    meta = await ApplyOverrides(CONFIG).apply_args_to_meta(meta, ["--manual_frames", "30,40"])
+
+    assert meta.manual_frames == [30, 40]
+
+
+@pytest.mark.asyncio
+async def test_parsed_manual_frames_survive_unrelated_override():
+    meta = _meta()
+    meta.manual_frames = [10, 20]
+
+    meta = await ApplyOverrides(CONFIG).apply_args_to_meta(meta, ["--no-aka"])
+
+    assert meta.manual_frames == [10, 20]
+    assert meta.no_aka is True
+
+
+@pytest.mark.asyncio
+async def test_explicit_override_equal_to_config_default_is_applied():
+    config = {"DEFAULT": {"screens": 6}}
+    meta, _, _ = Args(config).parse(["upload.py", "--screens", "2"], Meta())
+    assert meta.screens == 2
+
+    meta = await ApplyOverrides(config).apply_args_to_meta(meta, ["--screens", "6"])
+
+    assert meta.screens == 6
+
+
+@pytest.mark.asyncio
+async def test_tmdb_override_with_category_prefix_stores_parsed_id():
+    meta = await ApplyOverrides(CONFIG).apply_args_to_meta(_meta(), ["--tmdb=tv/1396"])
+
+    assert (meta.tmdb, meta.tmdb_id, meta.tmdb_manual) == (1396, 1396, 1396)
+    assert meta.tmdb_manual_category == "TV"
+    assert meta.category == "TV"
