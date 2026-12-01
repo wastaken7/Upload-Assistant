@@ -386,6 +386,15 @@ test("only failed uploads of a finished run can be retried", () => {
     gui({ kind: "tracker", tracker: "SKIP", status: "skipped", item: 1 }),
     gui({ kind: "tracker", tracker: "BAN", status: "banned", item: 1 }),
     gui({ kind: "tracker", tracker: "DONE", status: "success", item: 1 }),
+    // The site accepted it; only fetching its .torrent failed afterwards.
+    gui({
+      kind: "tracker",
+      tracker: "TAKEN",
+      status: "failed",
+      torrent_id: "42",
+      link: "https://tracker.invalid/torrents/42",
+      item: 1,
+    }),
     gui({ kind: "item", index: 2, total: 2, name: "Other.Fake.Show.mkv" }),
     gui({ kind: "tracker", tracker: "FAKE", status: "success", item: 2 }),
   ];

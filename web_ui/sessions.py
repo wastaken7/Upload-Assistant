@@ -598,7 +598,7 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
             if gui_event is not None:
                 if gui_event:
                     with _session_condition(process_state):
-                        tracker_retry_mod.record_tracker_result(process_state, gui_event)
+                        tracker_retry_mod.record_gui_event(process_state, gui_event)
                     _publish_session_event(process_state, {"type": "gui", "data": _resolve_gui_item_artwork(session_id, process_state, gui_event)})
                 continue
 

@@ -2003,6 +2003,26 @@ def _randomized_torrents_possible(meta: Meta, base_torrent: Path | None) -> bool
     return base_torrent is not None or not meta.nohash
 
 
+def _restrict_to_retry_trackers(meta: Meta) -> None:
+    """Keep a Web UI tracker retry to the trackers it retries.
+
+    Release overrides (user-args.json) applied during prep may select trackers
+    again, including ones whose upload already succeeded; a retry must not
+    upload to those a second time.
+    """
+    raw_retry = os.environ.get(webui_events.GUI_RETRY_TRACKERS_ENV, "")
+    retry_trackers = {tracker.strip().upper() for tracker in raw_retry.split(",") if tracker.strip()}
+    if not retry_trackers:
+        return
+    raw_trackers: list[str] | str = meta.trackers or []
+    trackers = [str(t).strip().upper() for t in (raw_trackers.split(",") if isinstance(raw_trackers, str) else raw_trackers) if str(t).strip()]
+    kept = [tracker for tracker in trackers if tracker in retry_trackers]
+    dropped = [tracker for tracker in trackers if tracker not in retry_trackers]
+    if dropped:
+        logger.info(f"[yellow]Retry limited to {', '.join(kept) or 'no trackers'}; not uploading again to {', '.join(dropped)}.[/yellow]")
+    meta.trackers = kept
+
+
 async def process_meta(meta: Meta, base_dir: str) -> bool:
     """Process the metadata for each queued path."""
     if not meta.imghost:
@@ -2062,6 +2082,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         for tracker in remove_list:
             if tracker in meta.trackers:
                 meta.trackers.remove(tracker)
+    _restrict_to_retry_trackers(meta)
 
     # The category is final after gather_prep.  Remove incompatible trackers
     # before generating tracker-specific names, prompting for confirmation, or
@@ -2122,6 +2143,8 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         return False
 
     webui_events.stage("confirm", "done")
+    # Edits at the confirmation re-run prep, so apply the retry limit again.
+    _restrict_to_retry_trackers(meta)
 
     meta.client_skipped_trackers = []
     if meta.remove_trackers:

@@ -120,12 +120,14 @@ def harness(tmp_path, monkeypatch):
 
     monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", spawn)
 
-    def finished_run(session_id: str, args: str, *trackers: tuple[str, str]) -> None:
+    def finished_run(session_id: str, args: str, *trackers: tuple[str, str], item: dict[str, object] | None = None, **extra: object) -> None:
         """Run an upload whose trackers end with the given (tracker, status) results."""
         response = _start(session_id, args)
         process = launches[-1][2]
+        # upload.py always announces the item before its tracker results.
+        process.stdout.feed(_gui_line(kind="item", **(item or {"index": 1, "total": 1, "name": RELEASE})))
         for tracker, status in trackers:
-            process.stdout.feed(_gui_line(kind="tracker", tracker=tracker, status=status, item=1))
+            process.stdout.feed(_gui_line(kind="tracker", tracker=tracker, status=status, item=1, **extra))
         process.exit(0)
         _wait_for(lambda: webui_session_state.active_processes[session_id].get("finished") is True)
         response.close()  # type: ignore[attr-defined]
@@ -150,7 +152,7 @@ def test_retry_reruns_only_the_failed_trackers_in_the_same_session(harness) -> N
 
     command, env, process = launches[-1]
     # Same release (same tmp/<name> folder), the original options, only the failed trackers.
-    assert command[3:] == [release, "--debug", "--trackers", "FAKE,OTHER"]
+    assert command[3:] == [release, "--debug", "--trackers", "FAKE,OTHER", "--trackers-pass", "1"]
     assert env[webui_events.GUI_ITEM_POSITION_ENV] == "1/1"
     state = webui_session_state.active_processes["retry"]
     assert state["finished"] is False
@@ -223,7 +225,7 @@ def test_retry_arguments_drop_tracker_selection_and_tmp_cleanup() -> None:
     run_args = ["--trackers", "FAKE,OTHER", "-rtk", "DUPE", "--trackers-pass=2", "-dtmp", "-dm", "--cleanup", "--upload-at", "22:00", "--debug", "-s", "4"]
     item_args = ["-tk=OTHER", "--tag", "FiCTiON"]
 
-    assert tracker_retry.retry_arguments(run_args, item_args, ["FAKE"]) == ["--debug", "-s", "4", "--tag", "FiCTiON", "--trackers", "FAKE"]
+    assert tracker_retry.retry_arguments(run_args, item_args, ["FAKE"]) == ["--debug", "-s", "4", "--tag", "FiCTiON", "--trackers", "FAKE", "--trackers-pass", "1"]
     assert tracker_retry.is_retryable_args(["--debug"])
     assert not tracker_retry.is_retryable_args(["--site-upload", "FAKE"])
     assert not tracker_retry.is_retryable_args(["--queue=fictional"])
@@ -252,11 +254,11 @@ def test_failed_trackers_follow_the_latest_result_per_item() -> None:
         {"kind": "stage", "key": "upload", "status": "fail", "item": 1},
         {"kind": "tracker", "tracker": "BAD", "status": "failed", "item": "1"},
     ):
-        tracker_retry.record_tracker_result(state, event)
+        tracker_retry.record_gui_event(state, event)
 
     assert tracker_retry.failed_trackers(state, 1) == {"FAKE"}
     assert tracker_retry.failed_trackers(state, 2) == {"OTHER"}
-    tracker_retry.record_tracker_result(state, {"kind": "tracker", "tracker": "FAKE", "status": "success", "item": 1})
+    tracker_retry.record_gui_event(state, {"kind": "tracker", "tracker": "FAKE", "status": "success", "item": 1})
     assert tracker_retry.failed_trackers(state, 1) == set()
 
 
@@ -277,3 +279,130 @@ def test_retry_events_keep_the_original_item_position(monkeypatch, capsys) -> No
     monkeypatch.setenv(webui_events.GUI_ITEM_POSITION_ENV, "5/4")
     webui_events.begin_item("/media/Fictional Journey 2024", 1, 1)
     assert json.loads(capsys.readouterr().out.strip().removeprefix(prefix))["index"] == 1
+
+
+def _queue_items(monkeypatch, *items: tuple[str, list[str]]) -> None:
+    """Make the next run a WebUI queue of these (path, item arguments) items."""
+    monkeypatch.setattr(tracker_retry, "execution_items", lambda _path: [(path, list(args)) for path, args in items])
+
+
+def test_resumed_queue_retries_the_release_that_failed_not_the_first_queued(harness, monkeypatch) -> None:
+    release, launches, finished_run = harness
+    parent = Path(release).parent
+    # A finished before an interruption; the resumed run skips it and reports B as item 1 of 1.
+    _queue_items(monkeypatch, ("/media/Fictional Alpha", ["--tag", "ALPHA"]), ("/media/Fictional Beta", ["--tag", "BETA"]))
+    finished_run("resumed", "", ("FAKE", "failed"), item={"index": 1, "total": 1, "name": "Fictional Beta"})
+
+    response = _retry("resumed", ["FAKE"])
+    assert response.status_code == 200, response.get_json()
+    command, env, _process = launches[-1]
+    assert command[3:6] == [str(parent / "Fictional Beta"), "--tag", "BETA"]
+    assert env[webui_events.GUI_ITEM_POSITION_ENV] == "1/1"
+
+
+def test_retry_refuses_when_the_failed_item_cannot_be_matched_to_one_release(harness, monkeypatch) -> None:
+    _release, launches, finished_run = harness
+    _queue_items(monkeypatch, ("/one/Fictional Beta", []), ("/two/Fictional Beta", []))
+    finished_run("ambiguous", "", ("FAKE", "failed"), item={"index": 1, "total": 2, "name": "Fictional Beta"})
+    _queue_items(monkeypatch, ("/media/Fictional Alpha", []))
+    finished_run("unknown", "", ("FAKE", "failed"), item={"index": 1, "total": 1, "name": "Fictional Gamma"})
+
+    assert _retry("ambiguous", ["FAKE"]).status_code == 400
+    assert _retry("unknown", ["FAKE"]).status_code == 400
+    assert len(launches) == 2
+
+
+def test_queue_item_with_its_own_queue_option_cannot_be_retried(harness, monkeypatch) -> None:
+    _release, launches, finished_run = harness
+    _queue_items(monkeypatch, (f"/media/{RELEASE}", ["--queue", "episodes"]))
+    finished_run("item-queue", "", ("FAKE", "failed"))
+
+    assert _retry("item-queue", ["FAKE"]).status_code == 400
+    assert len(launches) == 1
+
+
+def test_retry_limits_the_final_tracker_list_to_the_retried_trackers(harness, monkeypatch) -> None:
+    import upload
+    from src.meta import Meta
+
+    _release, launches, finished_run = harness
+    finished_run("restrict", "", ("FAKE", "failed"), ("OTHER", "failed"))
+    assert _retry("restrict", ["FAKE"]).status_code == 200
+    assert launches[-1][1][webui_events.GUI_RETRY_TRACKERS_ENV] == "FAKE"
+
+    # A user-args.json release rule re-adding a tracker that already succeeded cannot widen it.
+    monkeypatch.setenv(webui_events.GUI_RETRY_TRACKERS_ENV, "FAKE")
+    meta = Meta(trackers=["FAKE", "AITHER"])
+    upload._restrict_to_retry_trackers(meta)
+    assert meta.trackers == ["FAKE"]
+    monkeypatch.delenv(webui_events.GUI_RETRY_TRACKERS_ENV)
+    meta = Meta(trackers=["FAKE", "AITHER"])
+    upload._restrict_to_retry_trackers(meta)
+    assert meta.trackers == ["FAKE", "AITHER"]
+
+
+def test_retry_keeps_the_anonymous_choice_made_at_confirmation(harness) -> None:
+    _release, launches, finished_run = harness
+    item = {"index": 1, "total": 1, "name": RELEASE}
+    finished_run("anon-on", "--debug", ("FAKE", "failed"), item={**item, "run_options": {"anon": True}})
+    finished_run("anon-off", "--anon -a --debug", ("FAKE", "failed"), item={**item, "run_options": {"anon": False}})
+
+    assert _retry("anon-on", ["FAKE"]).status_code == 200
+    assert "--anon" in launches[-1][0]
+    launches[-1][2].exit(0)
+    _wait_for(lambda: webui_session_state.active_processes["anon-on"].get("finished") is True)
+    assert _retry("anon-off", ["FAKE"]).status_code == 200
+    assert not {"--anon", "-a"} & set(launches[-1][0])
+
+
+def test_item_run_options_report_the_anonymous_choice(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(webui_events, "_current_item", None)
+    monkeypatch.setenv(webui_events.GUI_EVENTS_ENV, "1")
+    monkeypatch.setenv(webui_events.GUI_EVENT_NONCE_ENV, "anon-test")
+    monkeypatch.delenv(webui_events.GUI_ITEM_POSITION_ENV, raising=False)
+    prefix = webui_events.event_prefix("anon-test")
+
+    webui_events.begin_item("/media/Fictional Journey 2024", 1, 1)
+    webui_events.update_item(run_options={"anon": True})
+    events = [json.loads(line.removeprefix(prefix)) for line in capsys.readouterr().out.splitlines() if line.startswith(prefix)]
+    assert events[-1]["run_options"]["anon"] is True
+
+
+def test_tracker_that_accepted_the_upload_is_not_retryable(harness) -> None:
+    _release, launches, finished_run = harness
+    finished_run("accepted", "", ("FAKE", "failed"), torrent_id="4242")
+
+    assert tracker_retry.failed_trackers(webui_session_state.active_processes["accepted"], 1) == set()
+    assert _retry("accepted", ["FAKE"]).status_code == 400
+    assert len(launches) == 1
+
+
+def test_failed_status_snapshot_keeps_the_accepted_torrent_id(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(webui_events, "_current_item", None)
+    monkeypatch.setenv(webui_events.GUI_EVENTS_ENV, "1")
+    monkeypatch.setenv(webui_events.GUI_EVENT_NONCE_ENV, "accepted-test")
+    monkeypatch.delenv(webui_events.GUI_ITEM_POSITION_ENV, raising=False)
+    prefix = webui_events.event_prefix("accepted-test")
+
+    webui_events.begin_item("/media/Fictional Journey 2024", 1, 1)
+    webui_events.publish_tracker_statuses({"FAKE": {"upload_success": False, "torrent_id": "4242", "status_message": "data error: no .torrent"}}, final=True)
+    events = [json.loads(line.removeprefix(prefix)) for line in capsys.readouterr().out.splitlines() if line.startswith(prefix)]
+    tracker_event = next(event for event in events if event["kind"] == "tracker")
+    assert (tracker_event["status"], tracker_event["torrent_id"]) == ("failed", "4242")
+
+
+def test_retry_command_does_not_publish_item_secrets(harness, monkeypatch) -> None:
+    import web_ui.routes.sessions as webui_routes_sessions
+
+    _release, launches, finished_run = harness
+    printed: list[str] = []
+    monkeypatch.setattr(webui_routes_sessions.console, "print", lambda *args, **_kwargs: printed.append(" ".join(map(str, args))))
+    _queue_items(monkeypatch, (f"/media/{RELEASE}", ["--archive-password", "fictional-secret", "--archive-password=other-secret"]))
+    finished_run("secret", "", ("FAKE", "failed"))
+
+    assert _retry("secret", ["FAKE"]).status_code == 200
+    assert "fictional-secret" in launches[-1][0]
+    logged = json.dumps(_logged_events("secret")) + "\n".join(printed)
+    assert "Executing:" in logged
+    assert "fictional-secret" not in logged
+    assert "other-secret" not in logged

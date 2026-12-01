@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 from typing import cast
 
-from src.webui_events import GUI_ITEM_POSITION_ENV
+from src.webui_events import GUI_ITEM_POSITION_ENV, GUI_RETRY_TRACKERS_ENV
 from src.webui_paths import MAX_UPLOAD_PATHS, QUEUE_ENV, QUEUE_HASH_ENV, ROOTS_ENV, InspectedDirectories
 from web_ui import context as context_mod
 from web_ui import paths as paths_mod
@@ -745,11 +745,12 @@ def retry_session_trackers():
         return jsonify({"error": "Session not found", "success": False}), 404
     if _session_is_running(process_state):
         return jsonify({"error": "Session is still running", "success": False}), 409
-    retry_items = cast(list[tuple[str, list[str]]], process_state.get("retry_items") or [])
-    if not 1 <= item <= len(retry_items):
-        return jsonify({"error": "This upload cannot be retried", "success": False}), 400
     with _session_condition(process_state):
+        resolved = tracker_retry_mod.resolve_item(process_state, item)
         failed = tracker_retry_mod.failed_trackers(process_state, item)
+    if resolved is None:
+        return jsonify({"error": "This upload cannot be retried", "success": False}), 400
+    item_path, item_args, item_total, anon = resolved
     try:
         supported = tracker_retry_mod.supported_tracker_names()
     except Exception as err:
@@ -759,13 +760,12 @@ def retry_session_trackers():
     if invalid:
         return jsonify({"error": f"Not a failed tracker of this upload: {', '.join(invalid)}", "success": False}), 400
 
-    item_path, item_args = retry_items[item - 1]
     try:
         validated_path = paths_mod._validate_execution_path(item_path)
         paths_mod._assert_safe_resolved_path(validated_path)
         if paths_mod._is_generated_queue(validated_path):
             raise ValueError("Nested queues are not allowed")
-        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers)
+        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon)
         validated_args = paths_mod._validate_upload_assistant_args(retry_args)
     except (OSError, ValueError, TypeError) as err:
         console.print(f"Refusing tracker retry for session {session_id}: {err}", markup=False)
@@ -776,7 +776,8 @@ def retry_session_trackers():
     env[ROOTS_ENV] = json.dumps(paths_mod._get_browse_roots())
     env.pop(QUEUE_ENV, None)
     env.pop(QUEUE_HASH_ENV, None)
-    env[GUI_ITEM_POSITION_ENV] = f"{item}/{len(retry_items)}"
+    env[GUI_ITEM_POSITION_ENV] = f"{item}/{item_total}"
+    env[GUI_RETRY_TRACKERS_ENV] = ",".join(trackers)
     content_paths = frozenset({os.path.normcase(os.path.realpath(validated_path))})
 
     with active_processes_lock:
@@ -808,7 +809,8 @@ def retry_session_trackers():
                 }
             )
 
-    command_str = subprocess.list2cmdline(command)
+    # Item arguments never appeared in the original command line and may hold secrets.
+    command_str = tracker_retry_mod.redact_command(command)
     console.print(f"Retrying trackers {', '.join(trackers)} for session {session_id}: {command_str}", markup=False)
     _publish_session_event(process_state, {"type": "retry", "item": item, "trackers": trackers})
     _publish_session_event(process_state, {"type": "system", "data": f"Executing: {command_str}"})

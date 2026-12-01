@@ -457,12 +457,20 @@
   /**
    * Trackers of one queue item that a retry can upload again: only uploads
    * that failed, never skipped, banned or declined dupes, and only once the
-   * run has finished.
+   * run has finished. A failure with a torrent ID or link happened after the
+   * site accepted the upload (e.g. its .torrent download failed), so uploading
+   * again would duplicate it.
    */
   const getRetryableTrackers = (view, item) =>
     view && view.finished
       ? view.trackers
-          .filter((entry) => entry.item === item && entry.status === "failed")
+          .filter(
+            (entry) =>
+              entry.item === item &&
+              entry.status === "failed" &&
+              !entry.torrentId &&
+              !entry.link,
+          )
           .map((entry) => entry.tracker)
       : [];
 
