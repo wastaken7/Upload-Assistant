@@ -31,7 +31,8 @@ Dockerfile
 docs
 
 # Local configuration, credentials and runtime state (never bake into the image)
-data/config*.py
+# config* also covers config.py.backup-<timestamp> files from config upgrades
+data/config*
 data/cookies
 data/cache
 data/nfos
