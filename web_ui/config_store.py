@@ -421,7 +421,7 @@ def _validate_release_group_overrides(value: object) -> None:
 REDACTED_PLACEHOLDER = "<REDACTED>"
 # Keep in sync with sensitiveKeyPattern in web_ui/static/js/config_app.js.
 _SENSITIVE_CONFIG_KEY_PATTERN = re.compile(
-    r"(api|username|password|announce_url|rss_key|passkey|qui_proxy_url|userhash|secret|token|client_id|login_answer|rtorrent_url|webhook|user_key|^cookies$)",
+    r"(api|username|password|announce_url|rss_key|passkey|qui_proxy_url|userhash|secret|token|client_id|login_answer|rtorrent_url|webhook|user_key|ntfy_topic|^cookies$)",
     re.IGNORECASE,
 )
 

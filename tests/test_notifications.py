@@ -2,6 +2,7 @@
 import json
 import logging
 import threading
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -9,6 +10,7 @@ import httpx
 import pytest
 
 import web_ui.config_store as webui_config_store
+import web_ui.security as webui_security
 from src import notifications
 from src.meta import Meta
 from src.notifications import Notification
@@ -321,10 +323,80 @@ def test_end_to_end_queue_uses_http(requests_seen: list[httpx.Request]) -> None:
 
 @pytest.mark.parametrize(
     "key",
-    ["notify_discord_webhook_url", "notify_telegram_bot_token", "notify_ntfy_token", "notify_pushover_user_key", "notify_pushover_app_token"],
+    [
+        "notify_discord_webhook_url",
+        "notify_telegram_bot_token",
+        "notify_ntfy_topic",
+        "notify_ntfy_token",
+        "notify_pushover_user_key",
+        "notify_pushover_app_token",
+    ],
 )
 def test_secret_settings_are_redacted_in_webui(key: str) -> None:
+    # The config API response and the config audit log use separate key lists.
     assert webui_config_store._is_sensitive_config_path(["DEFAULT", key])
+    assert webui_security._is_sensitive_key(key)
+
+
+def test_ntfy_topic_is_redacted_in_webui_javascript() -> None:
+    source = (Path(__file__).resolve().parents[1] / "web_ui" / "static" / "js" / "config_app.js").read_text(encoding="utf-8")
+    pattern_line = next(line for line in source.splitlines() if line.strip().startswith("/(api|"))
+    assert "ntfy_topic" in pattern_line
+
+
+@pytest.mark.parametrize("server", ["http://ntfy.example.org", "http://192.168.1.10:8080"])
+def test_ntfy_token_is_not_sent_over_cleartext_http(server: str, requests_seen: list[httpx.Request], caplog: pytest.LogCaptureFixture) -> None:
+    notifications._warned.clear()
+    with caplog.at_level(logging.WARNING):
+        notifications.deliver(_config(notify_ntfy_server=server, notify_ntfy_topic=NTFY_TOPIC, notify_ntfy_token=NTFY_TOKEN), _note())
+
+    assert requests_seen == []
+    assert "https" in caplog.text
+    assert NTFY_TOKEN not in caplog.text
+    assert NTFY_TOPIC not in caplog.text
+
+
+@pytest.mark.parametrize("server", ["http://localhost:8080", "http://127.0.0.1", "http://[::1]:2586", "http://ntfy.localhost"])
+def test_ntfy_token_allowed_over_http_to_loopback(server: str, requests_seen: list[httpx.Request]) -> None:
+    notifications.deliver(_config(notify_ntfy_server=server, notify_ntfy_topic=NTFY_TOPIC, notify_ntfy_token=NTFY_TOKEN), _note())
+
+    assert len(requests_seen) == 1
+    assert requests_seen[0].headers["Authorization"] == f"Bearer {NTFY_TOKEN}"
+
+
+def test_ntfy_without_token_may_use_http(requests_seen: list[httpx.Request]) -> None:
+    notifications.deliver(_config(notify_ntfy_server="http://ntfy.example.org", notify_ntfy_topic=NTFY_TOPIC), _note())
+
+    assert len(requests_seen) == 1
+    assert "Authorization" not in requests_seen[0].headers
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_redirect_is_logged_as_failure_and_not_followed(status: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, headers={"Location": "https://login.proxy.example/auth?next=/"})
+
+    monkeypatch.setattr(notifications, "_make_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout))
+    with caplog.at_level(logging.DEBUG):
+        notifications.deliver(_config(notify_ntfy_topic=NTFY_TOPIC, notify_ntfy_token=NTFY_TOKEN), _note())
+
+    assert len(seen) == 1
+    assert "notification sent" not in caplog.text
+    assert f"ntfy notification failed: HTTP {status}" in caplog.text
+    assert "login.proxy.example" in caplog.text
+    assert NTFY_TOKEN not in caplog.text
+
+
+def test_other_non_2xx_status_is_failure(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(notifications, "_make_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304)), timeout=timeout))
+    with caplog.at_level(logging.DEBUG):
+        notifications.deliver(_config(notify_pushover_user_key=PUSHOVER_USER, notify_pushover_app_token=PUSHOVER_TOKEN), _note())
+
+    assert "notification sent" not in caplog.text
+    assert "Pushover notification failed: HTTP 304" in caplog.text
 
 
 def test_example_config_ships_disabled() -> None:

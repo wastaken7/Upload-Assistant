@@ -6,6 +6,7 @@ cancels pending tasks, which is why a thread is used instead of a task.
 Every error is caught and logged without the configured URLs or credentials.
 """
 
+import ipaddress
 import queue
 import threading
 import time
@@ -172,6 +173,29 @@ def _pushover(user_key: str, app_token: str) -> Callable[[httpx.Client, Notifica
     return send
 
 
+def _is_loopback_url(url: str) -> bool:
+    """Return True when ``url`` points at this machine, where cleartext HTTP is acceptable."""
+    try:
+        host = (httpx.URL(url).host or "").lower().rstrip(".")
+    except Exception:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _location_host(response: httpx.Response) -> str:
+    location = response.headers.get("Location", "")
+    try:
+        host = httpx.URL(location).host if location else ""
+    except Exception:
+        host = ""
+    return host or "unknown host"
+
+
 def configured_services(config: Mapping[str, Any]) -> list[_Service]:
     """Return every service whose required settings are filled in."""
     settings = _settings(config)
@@ -195,11 +219,13 @@ def configured_services(config: Mapping[str, Any]) -> list[_Service]:
     if ntfy_topic:
         ntfy_server = _text_setting(settings, "notify_ntfy_server") or DEFAULT_NTFY_SERVER
         ntfy_token = _text_setting(settings, "notify_ntfy_token")
-        if ntfy_server.lower().startswith(("https://", "http://")):
+        if not ntfy_server.lower().startswith(("https://", "http://")):
+            _warn_once("notify_ntfy_server must start with http:// or https://; ntfy notifications are disabled.")
+        elif ntfy_token and not ntfy_server.lower().startswith("https://") and not _is_loopback_url(ntfy_server):
+            _warn_once("notify_ntfy_token is only sent to an https:// ntfy server (or localhost); ntfy notifications are disabled.")
+        else:
             secrets = tuple(value for value in (ntfy_topic, ntfy_token) if value)
             services.append(_Service("ntfy", _ntfy(ntfy_server, ntfy_topic, ntfy_token), secrets))
-        else:
-            _warn_once("notify_ntfy_server must start with http:// or https://; ntfy notifications are disabled.")
 
     pushover_user = _text_setting(settings, "notify_pushover_user_key")
     pushover_token = _text_setting(settings, "notify_pushover_app_token")
@@ -233,7 +259,10 @@ def deliver(config: Mapping[str, Any], note: Notification) -> None:
             for service in services:
                 try:
                     response = service.send(client, note)
-                    if response.status_code >= 400:
+                    if response.is_redirect:
+                        # Never follow: the redirect target would receive the token or webhook secret.
+                        logger.warning(f"{service.name} notification failed: HTTP {response.status_code} redirect to {_location_host(response)} (not followed)")
+                    elif not response.is_success:
                         logger.warning(f"{service.name} notification failed: HTTP {response.status_code}")
                     else:
                         logger.debug(f"{service.name} notification sent: {note.title}")

@@ -77,7 +77,7 @@ Messages are sent as plain text.
 
 1. Set `notify_ntfy_server` to your server, or keep `https://ntfy.sh`.
 2. Set `notify_ntfy_topic` to the topic you subscribe to in the ntfy app.
-3. For protected topics or a self-hosted server with access control, set `notify_ntfy_token` to an access token.
+3. For protected topics or a self-hosted server with access control, set `notify_ntfy_token` to an access token. The token is only sent to an `https://` server (or `localhost`); with a plain `http://` server elsewhere, ntfy alerts are skipped and a warning is logged.
 
 Anyone who knows a topic name on the public server can read it, so choose one that is hard to guess. Tapping an upload alert for a single tracker opens its torrent page.
 
