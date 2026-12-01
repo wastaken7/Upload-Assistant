@@ -142,3 +142,22 @@ async def test_long_release_group_is_preserved_without_scene_detection():
     tag = await get_tag(filename, Meta(category="MOVIE", uuid=filename))
 
     assert tag == "-10GaugeSlugBlaster"
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "X-Men.2000.1080p.BluRay.DTS.x264.mkv",
+        "Spider-Man.No.Way.Home.2021.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos.mkv",
+        "Spider-Man No Way Home 2021 1080p WEB H264.mkv",
+    ],
+)
+@pytest.mark.asyncio
+async def test_hyphenated_title_without_group_has_no_tag(filename):
+    assert await get_tag(filename, Meta(category="MOVIE", uuid=filename)) == ""
+
+
+@pytest.mark.asyncio
+async def test_hyphenated_title_keeps_real_group():
+    filename = "Spider-Man.No.Way.Home.2021.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FraMeSToR.mkv"
+    assert await get_tag(filename, Meta(category="MOVIE", uuid=filename)) == "-FraMeSToR"
