@@ -733,7 +733,7 @@ def test_search_existing_reads_release_details_from_movie_page():
 
 
 def test_release_details_reads_series_resolution_tags():
-    row = BeautifulSoup('<tr><td>➟ [MKV / x264 / WEB-DL / Full HD / NETFLIX / FREE]</td></tr>', "html.parser").find("tr")
+    row = BeautifulSoup("<tr><td>➟ [MKV / x264 / WEB-DL / Full HD / NETFLIX / FREE]</td></tr>", "html.parser").find("tr")
 
     assert BJShare.release_details(row, None, "Legendado") == {"res": "1080p", "type": "WEB-DL", "bjs_audio": "Legendado"}  # noqa: S101
 
@@ -757,3 +757,26 @@ def test_filter_dupes_uses_listed_resolution_when_name_has_none(res, kept):
     result = asyncio.run(DupeChecker({"DEFAULT": {}}).filter_dupes([candidate], meta, "BJSHARE"))
 
     assert bool(result) is kept  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "tags, header, expected",
+    [
+        ("MKV / x264 / Blu-ray / Extended Edition / IMAX / FREE", "1080p", {"res": "1080p", "type": "Encode", "flags": ["extended", "imax"]}),
+        ("MKV / H.264 / BDRip / Director's Cut", "720p", {"res": "720p", "type": "Encode", "flags": ["directors"]}),
+        ("ISO / H.264 / Blu-ray / 3D Half SBS / BD50", "1080p", {"res": "1080p", "type": "Full Disc", "flags": ["3D"]}),
+        ("ISO / MPEG-2 / DVD5", "480p", {"res": "480p", "type": "Full Disc"}),
+        ("MKV / H.265 / WEB / Remasterização 4K / Dolby Vision / HDR10+", "2160p", {"res": "2160p", "type": "WEB-DL", "flags": ["DV", "HDR10+", "4kremaster"]}),
+        ("AVI / XviD / BRRip", "480p", {"res": "480p", "type": "BRRip"}),
+        ("MKV / H.264 / HDTV / SD", None, {"res": "480p", "type": "HDTV"}),
+        ("MKV / H.264 / WEBRip / HD", None, {"res": "720p", "type": "WEBRip"}),
+    ],
+)
+def test_release_details_reads_site_tags(tags, header, expected):
+    row = BeautifulSoup(f"<tr><td>[ | ] ➟ [{tags}]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, header, None) == expected  # noqa: S101
+
+
+def test_audio_label_reads_national_header():
+    assert BJShare.audio_label("  Torrents   Nacionais ") == "Nacional"  # noqa: S101

@@ -46,7 +46,7 @@ class BjShareSlotRules(SlotRules):
         if self.national():
             return NATIONAL
         label = profile.entry.get("bjs_audio")
-        if label in (DUAL, DUBBED, SUBBED):
+        if label in (DUAL, DUBBED, SUBBED, NATIONAL):
             return str(label)
         if not profile.audio_languages:
             return None
@@ -55,9 +55,12 @@ class BjShareSlotRules(SlotRules):
         return SUBBED
 
     def same_version(self, upload_audio: str, profile: ReleaseProfile) -> bool:
-        """Unknown audio counts as the same version, so it is never silently ignored."""
+        """Unknown audio counts as the same version, so it is never silently ignored.
+
+        The site lists a title it considers Brazilian under "Torrents Nacionais", whatever its audio.
+        """
         audio = self.audio_version(profile)
-        return audio is None or audio == upload_audio
+        return audio is None or audio in (upload_audio, NATIONAL)
 
     def decide(self, upload: ReleaseProfile, existing: Sequence[ReleaseProfile]) -> SlotDecision | None:
         res = self.require(upload.resolution, "resolution")
@@ -111,7 +114,15 @@ class BjShareSlotRules(SlotRules):
             audio = self.audio_version(profile)
             if audio is None:
                 raise UnknownTraitError("Could not determine the audio version.")
-            return (self.require(profile.resolution, "resolution"), self.require(profile.kind, "release type"), audio, tuple(sorted(profile.edition)))
+            if audio == NATIONAL:
+                audio = upload_audio
+            return (
+                self.require(profile.resolution, "resolution"),
+                self.require(profile.kind, "release type"),
+                audio,
+                tuple(sorted(profile.edition)),
+                "3D" if profile.is_3d else "",
+            )
 
         label = f"{res} · {kind} · {upload_audio}"
         decision = self.by_slot(upload, [profile for profile in existing if not profile.internal], key, label, trump=self.equivalent, notes=h265_note)

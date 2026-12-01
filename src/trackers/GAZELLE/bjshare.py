@@ -1181,6 +1181,8 @@ class BJShare:
             "torrents legendados": "Legendado",
             "dublado": "Dublado",
             "torrents dublados": "Dublado",
+            "nacional": "Nacional",
+            "torrents nacionais": "Nacional",
         }
         return labels.get(label)
 
@@ -1220,13 +1222,13 @@ class BJShare:
             details["type"] = "Remux"
         elif lowered & {"bd25", "bd50", "bd66", "bd100", "dvd5", "dvd9", "m2ts", "iso", "vob"}:
             details["type"] = "Full Disc"
-        elif "web-dl" in lowered:
+        elif lowered & {"web-dl", "web"}:
             details["type"] = "WEB-DL"
         elif "webrip" in lowered:
             details["type"] = "WEBRip"
         elif "brrip" in lowered:
             details["type"] = "BRRip"
-        elif "blu-ray" in lowered:
+        elif lowered & {"blu-ray", "bdrip"}:
             details["type"] = "Encode"
         elif "dvdrip" in lowered:
             details["type"] = "DVDRip"
@@ -1234,6 +1236,11 @@ class BJShare:
             details["type"] = "HDTV"
 
         flags = [flag for token, flag in (("dolby vision", "DV"), ("hdr10+", "HDR10+"), ("hdr10", "HDR10"), ("hdr", "HDR10"), ("hlg", "HLG")) if token in lowered]
+        # Edition and 3D tags, as the flag names the slot profile understands.
+        editions = {"extended edition": "extended", "director's cut": "directors", "imax": "imax", "remasterização 4k": "4kremaster", "unrated": "unrated", "uncut": "uncut"}
+        flags += [flag for token, flag in editions.items() if token in lowered]
+        if any(tag == "3d" or tag.startswith("3d ") for tag in lowered):
+            flags.append("3D")
         if flags:
             details["flags"] = list(dict.fromkeys(flags))
         if match and re.search(r"\bINTERNAL\b", match.group(2)):

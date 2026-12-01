@@ -537,3 +537,9 @@ class TestBjShare:
         rules = BjShareSlotRules(Meta(category="MOVIE", original_language="pt"))
         upload = replace(self.upload, audio_languages=frozenset({"pt"}))
         assert verdict(rules, upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", "Dublado")) is BLOCK
+
+    def test_national_header_matches_any_audio_version(self) -> None:
+        assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", "Nacional")) is BLOCK
+
+    def test_3d_and_2d_do_not_compete(self) -> None:
+        assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", flags=["3D"])) is ALLOW
