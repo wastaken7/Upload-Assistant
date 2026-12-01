@@ -127,23 +127,27 @@ class ApplyOverrides:
             while i < len(args):
                 arg = args[i]
                 if arg.startswith("--"):
-                    # Remove '--' prefix and convert dashes to underscores
-                    key = arg[2:].replace("-", "_")
+                    # Remove '--' prefix and convert dashes to underscores; accept --key=value too
+                    flag, has_inline_value, inline_value = arg[2:].partition("=")
+                    key = flag.replace("-", "_")
                     arg_keys_to_track.add(key)
 
+                    if has_inline_value:
+                        arg_values[key] = inline_value
                     # Store the value if it exists
-                    if i + 1 < len(args) and not args[i + 1].startswith("--"):
+                    elif i + 1 < len(args) and not args[i + 1].startswith("--"):
                         arg_values[key] = args[i + 1]  # Store the value with its key
                         i += 1
                 i += 1
 
             logger.debug(f"[Debug] Tracking changes for keys: {', '.join(arg_keys_to_track)}")
 
-            # Create a new Args instance and process the arguments
+            # Parse once without the overrides and once with them. A flag's meta key often
+            # differs from its name (--category -> manual_category, --season -> manual_season),
+            # so the keys to apply are the ones whose parsed value the overrides changed.
             arg_processor = Args(self.config)
-            full_args = ["upload.py", *args]
-            updated_meta, _, _ = arg_processor.parse(full_args, meta.copy())
-            updated_meta["path"] = meta.path
+            baseline_meta, _, _ = arg_processor.parse(["upload.py"], meta.copy())
+            updated_meta, _, _ = arg_processor.parse(["upload.py", *args], meta.copy())
             modified_keys: list[str] = []
 
             # Handle ID arguments specifically
@@ -153,39 +157,47 @@ class ApplyOverrides:
                 "imdb": ["imdb_id", "imdb", "imdb_manual"],
                 "tvdb": ["tvdb_id", "tvdb", "tvdb_manual"],
             }
+            id_keys = {related_key for key in arg_keys_to_track if key in id_mappings for related_key in id_mappings[key]}
+
+            for key in updated_meta.keys():  # noqa: SIM118 - Meta does not iterate over its keys
+                # Skip path to preserve original; ID fields are handled below
+                if key == "path" or key in id_keys:
+                    continue
+                new_value = updated_meta.get(key)
+                if new_value != baseline_meta.get(key) and new_value != meta.get(key):
+                    old_value = meta.get(key)
+                    meta[key] = new_value
+                    modified_keys.append(key)
+                    logger.debug(f"[Debug] Override: {key} changed from {old_value} to {new_value}")
+
+            # --category is only read into meta.category early in prep, so apply it here
+            # the same way (sports is a tracker classification; metadata keeps TV/MOVIE).
+            manual_category = str(meta.manual_category or "").strip().upper() if "manual_category" in modified_keys else ""
+            if manual_category and manual_category != "SPORTS" and meta.category != manual_category:
+                old_value = meta.category
+                meta.category = manual_category
+                modified_keys.append("category")
+                logger.debug(f"[Debug] Override: category changed from {old_value} to {manual_category}")
 
             for key in arg_keys_to_track:
                 # Special handling for ID fields
-                if key in id_mappings:
-                    if key in arg_values:  # Check if we have a value for this key
-                        value: Any = arg_values[key]
-                        # Convert to int if possible
-                        try:
-                            if isinstance(value, str) and value.isdigit():
-                                value = int(value)
-                            elif isinstance(value, str) and key == "imdb" and value.startswith("tt"):
-                                value = int(value[2:])  # Remove 'tt' prefix and convert to int
-                        except ValueError:
-                            pass
+                if key in id_mappings and key in arg_values:
+                    value: Any = arg_values[key]
+                    # Convert to int if possible
+                    try:
+                        if isinstance(value, str) and value.isdigit():
+                            value = int(value)
+                        elif isinstance(value, str) and key == "imdb" and value.startswith("tt"):
+                            value = int(value[2:])  # Remove 'tt' prefix and convert to int
+                    except ValueError:
+                        pass
 
-                        # Update all related keys
-                        for related_key in id_mappings[key]:
-                            meta[related_key] = value
-                            modified_keys.append(related_key)
-                            logger.debug(f"[Debug] Override: {related_key} changed from {meta.get(related_key)} to {value}")
-                # Handle regular fields
-                elif key in updated_meta and key in meta:
-                    # Skip path to preserve original
-                    if key == "path":
-                        continue
-
-                    new_value = updated_meta[key]
-                    old_value = meta[key]
-                    # Only update if the value actually changed
-                    if new_value != old_value:
-                        meta[key] = new_value
-                        modified_keys.append(key)
-                        logger.debug(f"[Debug] Override: {key} changed from {old_value} to {new_value}")
+                    # Update all related keys
+                    for related_key in id_mappings[key]:
+                        old_value = meta.get(related_key)
+                        meta[related_key] = value
+                        modified_keys.append(related_key)
+                        logger.debug(f"[Debug] Override: {related_key} changed from {old_value} to {value}")
             if meta.debug and modified_keys:
                 logger.info(f"[Debug] Applied overrides for: {', '.join(modified_keys)}")
 
