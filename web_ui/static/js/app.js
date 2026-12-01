@@ -241,6 +241,8 @@ const createUploadTabRuntime = () => ({
   awaiting: false,
   waiting: new Set(),
   result: "",
+  // Release paths this tab is running or ran, so a file browser click can find it.
+  paths: [],
   // Structured run state for the GUI output mode; kept even while hidden.
   gui: RunGui.createRunGuiState(),
 });
@@ -260,6 +262,30 @@ const uploadTabFormHasContent = (form) =>
       form.manualPathsText ||
       form.customArgs),
   );
+
+const uploadTabFormHasSelection = (form) =>
+  Boolean(
+    form &&
+    (form.selectedPath ||
+      form.selectedPaths?.length ||
+      form.manualPathsText?.trim()),
+  );
+
+/**
+ * Find another tab that runs or ran `path`. A running or scheduled tab wins
+ * over a finished one; among equals the newest (rightmost) tab is used.
+ */
+const findUploadTabForPath = (tabs, runtimes, path, excludeId) => {
+  let finished = "";
+  for (let i = tabs.length - 1; i >= 0; i -= 1) {
+    const { id } = tabs[i];
+    const runtime = runtimes.get(id);
+    if (id === excludeId || !runtime?.paths?.includes(path)) continue;
+    if (runtime.run.isExecuting) return id;
+    if (!finished) finished = id;
+  }
+  return finished;
+};
 
 /** Read prepared-but-not-started tab forms saved by this browser. */
 const loadUploadTabDrafts = () => {
@@ -6194,6 +6220,7 @@ function AudionutsUAGUI() {
       const parentPath =
         separatorIdx > 0 ? item.path.substring(0, separatorIdx) : "";
       const activateSearchResult = () => {
+        if (openUploadTabForPath(item.path)) return;
         setManualPathsText(null);
         setPathInputError("");
         if (manualPathsText !== null || selectedPaths.length <= 1)
@@ -6283,13 +6310,14 @@ function AudionutsUAGUI() {
         item.type === "folder";
       const rootFolderIndex = rootFolderPaths.indexOf(item.path);
       const activateTreeItem = () => {
+        if (item.type === "folder") {
+          toggleFolder(item.path);
+        }
+        if (openUploadTabForPath(item.path)) return;
         setManualPathsText(null);
         setPathInputError("");
         if (manualPathsText !== null || selectedPaths.length <= 1)
           setSelectedPaths([]);
-        if (item.type === "folder") {
-          toggleFolder(item.path);
-        }
         setSelectedPath(item.path);
         setSelectedName(item.name);
         if (isMobile && item.type !== "folder") setActivePanel("main");
@@ -7299,6 +7327,7 @@ function AudionutsUAGUI() {
       }
       const runtime = getTabRuntime(tabId);
       if (!runtime) return;
+      runtime.paths = items.map((item) => item.path);
       runtime.output.replaceChildren();
       resetRunGui(tabId);
       await executeSinglePath(
@@ -7347,6 +7376,9 @@ function AudionutsUAGUI() {
           sessionId: "",
           progressItems: [],
         });
+        // Stopping an upload early closes its tab; its items stay selected.
+        await closeUploadTab(tabId);
+        return;
       } catch (error) {
         console.error("Failed to kill process:", error);
       }
@@ -7354,7 +7386,8 @@ function AudionutsUAGUI() {
 
     dismissTabSession(tabId);
 
-    // Clear this tab's output
+    // Clear this tab's output; it no longer shows a run of its paths.
+    runtime.paths = [];
     runtime.output.replaceChildren();
     resetRunGui(tabId);
     updateTabRun(tabId, { progressItems: [] });
@@ -7421,21 +7454,54 @@ function AudionutsUAGUI() {
     switchUploadTab(tab.id);
   };
 
+  /** Jump to another tab that runs or ran `path`; true when it switched. */
+  const openUploadTabForPath = (path) => {
+    if (screenshotMode) return false;
+    const tabId = findUploadTabForPath(
+      uploadTabs,
+      tabRuntimeRef.current,
+      path,
+      activeTabIdRef.current,
+    );
+    if (!tabId) return false;
+    switchUploadTab(tabId);
+    if (isMobile) setActivePanel("main");
+    return true;
+  };
+
+  /**
+   * Keep a closing tab's items selected on the tab shown next, but only when
+   * that tab is free: not running or scheduled and with no selection of its own.
+   */
+  const carryTabSelection = (targetId, selection) => {
+    const target = getTabRuntime(targetId);
+    if (!selection || !target || target.run.isExecuting) return;
+    if (uploadTabFormHasSelection(target.view.form)) return;
+    target.view.form = { ...target.view.form, ...selection };
+  };
+
   const closeUploadTab = async (tabId) => {
     setPendingCloseTabId("");
     const runtime = getTabRuntime(tabId);
     const index = uploadTabs.findIndex((tab) => tab.id === tabId);
     if (!runtime || index === -1) return;
     if (!runtime.run.isExecuting) dismissTabSession(tabId);
+    // Only the visible tab's selection is on screen; a background close changes nothing.
+    const selection =
+      tabId === activeTabIdRef.current
+        ? { selectedPath, selectedPaths, manualPathsText }
+        : null;
     if (uploadTabs.length <= 1) {
       // The bar always keeps one tab, so "closing" the last one resets it.
       const replacement = createEmptyUploadTab(uploadTabs[index].number);
+      carryTabSelection(replacement.id, selection);
       switchUploadTab(replacement.id);
       tabRuntimeRef.current.delete(tabId);
       setUploadTabs([replacement]);
     } else {
       if (tabId === activeTabIdRef.current) {
         const neighbor = uploadTabs[index + 1] || uploadTabs[index - 1];
+        carryTabSelection(neighbor.id, selection);
         switchUploadTab(neighbor.id);
       }
       tabRuntimeRef.current.delete(tabId);

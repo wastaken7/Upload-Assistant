@@ -83,6 +83,9 @@ function setup() {
     },
     console,
     RunGui,
+    isMobile: false,
+    setActivePanel: () => {},
+    resetRunGui: () => {},
   });
   for (const [name, initial] of Object.entries(STATE)) {
     context[name] = structuredClone(initial);
@@ -117,6 +120,11 @@ function setup() {
     "loadUploadTabDrafts",
     "saveUploadTabDrafts",
     "setUploadTabTitle",
+    "uploadTabFormHasSelection",
+    "findUploadTabForPath",
+    "openUploadTabForPath",
+    "carryTabSelection",
+    "clearTerminal",
   ]) {
     const node = declarations.get(name);
     vm.runInContext(
@@ -367,4 +375,127 @@ test("a scheduled upload has its own tab status", () => {
   runtime.scheduled = false;
   context.refreshUploadTabStatus("tab-1");
   assert.equal(statusOf(context, "tab-1"), "running");
+});
+
+const ranPaths = (context, id, paths, status) => {
+  const runtime = context.getTabRuntime(id);
+  runtime.paths = paths;
+  if (status === "running")
+    context.updateTabRun(id, { isExecuting: true, sessionId: `${id}-run` });
+  else runtime.result = status;
+};
+
+test("a running tab is preferred over a finished one, and the visible tab is skipped", () => {
+  const context = setup();
+  context.addUploadTab();
+  context.addUploadTab();
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "done");
+  ranPaths(context, "tab-2", ["/media/a.mkv"], "running");
+  ranPaths(context, "tab-3", ["/media/a.mkv"], "done");
+  const find = (path, exclude) =>
+    context.findUploadTabForPath(
+      context.uploadTabs,
+      context.tabRuntimeRef.current,
+      path,
+      exclude,
+    );
+  assert.equal(find("/media/a.mkv", "tab-1"), "tab-2");
+  assert.equal(find("/media/a.mkv", "tab-2"), "tab-3");
+  assert.equal(find("/media/other.mkv", "tab-1"), "");
+});
+
+test("clicking an item jumps to the tab that ran it, including a queue tab", () => {
+  const context = setup();
+  context.addUploadTab();
+  ranPaths(context, "tab-2", ["/media/a.mkv", "/media/b.mkv"], "done");
+  context.switchUploadTab("tab-1");
+
+  assert.equal(context.openUploadTabForPath("/media/b.mkv"), true);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+
+  // No other tab ran it: the click selects in the current tab as before.
+  assert.equal(context.openUploadTabForPath("/media/new.mkv"), false);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+});
+
+test("killing the only upload resets its tab and keeps the item selected", async () => {
+  const context = setup();
+  context.selectedPath = "/media/a.mkv";
+  context.selectedPaths = [{ path: "/media/a.mkv", args: "--anon" }];
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+  await context.clearTerminal();
+  assert.deepEqual(plain(context.kills), [["/api/kill", "tab-1-run"]]);
+  assert.equal(context.uploadTabs.length, 1);
+  assert.notEqual(context.uploadTabs[0].id, "tab-1");
+  assert.equal(context.isExecuting, false);
+  assert.equal(context.selectedPath, "/media/a.mkv");
+  assert.deepEqual(plain(context.selectedPaths), [
+    { path: "/media/a.mkv", args: "--anon" },
+  ]);
+  // The fresh tab has not run anything, so clicking the item selects it.
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), false);
+});
+
+test("killing an upload closes its tab and moves the item to a free neighbour only", async () => {
+  const context = setup();
+  context.addUploadTab();
+  context.addUploadTab();
+  context.switchUploadTab("tab-1");
+  // tab-2 is idle and empty, tab-3 has its own selection.
+  context.getTabRuntime("tab-3").view.form.selectedPath = "/media/own.mkv";
+  context.selectedPath = "/media/a.mkv";
+  context.selectedPaths = [{ path: "/media/a.mkv", args: "" }];
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+  await context.clearTerminal();
+  assert.deepEqual(plain(context.uploadTabs.map((tab) => tab.id)), [
+    "tab-2",
+    "tab-3",
+  ]);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+  assert.equal(context.selectedPath, "/media/a.mkv");
+
+  // Closing tab-2 lands on tab-3, which keeps its own selection.
+  await context.closeUploadTab("tab-2");
+  assert.equal(context.activeTabIdRef.current, "tab-3");
+  assert.equal(context.selectedPath, "/media/own.mkv");
+});
+
+test("a closed tab's selection never replaces a running neighbour's queue", async () => {
+  const context = setup();
+  context.addUploadTab();
+  const running = context.getTabRuntime("tab-2");
+  ranPaths(context, "tab-2", [], "running");
+  running.view.form.selectedPath = "";
+  context.switchUploadTab("tab-1");
+  context.selectedPath = "/media/a.mkv";
+
+  await context.closeUploadTab("tab-1");
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+  assert.equal(context.selectedPath, "");
+});
+
+test("closing a background tab leaves the visible selection alone", async () => {
+  const context = setup();
+  context.addUploadTab();
+  context.switchUploadTab("tab-1");
+  context.selectedPath = "/media/a.mkv";
+  context.getTabRuntime("tab-2").view.form.selectedPath = "/media/b.mkv";
+
+  await context.closeUploadTab("tab-2");
+  assert.equal(context.activeTabIdRef.current, "tab-1");
+  assert.equal(context.selectedPath, "/media/a.mkv");
+});
+
+test("clearing a finished tab keeps it open but forgets the run", async () => {
+  const context = setup();
+  context.addUploadTab();
+  ranPaths(context, "tab-2", ["/media/a.mkv"], "done");
+
+  await context.clearTerminal();
+  assert.equal(context.uploadTabs.length, 2);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+  context.switchUploadTab("tab-1");
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), false);
 });
