@@ -5,7 +5,7 @@ import traceback
 from pathlib import Path
 from typing import Any, cast
 
-from src.args import Args
+from src.args import Args, parse_tmdb_reference
 from src.console import logger
 from src.meta import Meta
 
@@ -90,33 +90,8 @@ class ApplyOverrides:
     async def parse_tmdb_id(self, tmdb_id: Any | None, category: str | None = None) -> tuple[str | None, int]:
         if tmdb_id is None:
             return category, 0
-
-        tmdb_id = str(tmdb_id).strip().lower()
-        if not tmdb_id:
-            return category, 0
-
-        if "/" in tmdb_id:
-            parts = tmdb_id.split("/")
-            if len(parts) >= 2:
-                prefix = parts[0]
-                id_part = parts[1]
-
-                if prefix == "tv":
-                    category = "TV"
-                elif prefix == "movie":
-                    category = "MOVIE"
-
-                try:
-                    normalized_id = int(id_part)
-                    return category, normalized_id
-                except ValueError:
-                    return category, 0
-
-        try:
-            normalized_id = int(tmdb_id)
-            return category, normalized_id
-        except ValueError:
-            return category, 0
+        parsed_category, parsed_id = parse_tmdb_reference(tmdb_id)
+        return parsed_category or category, parsed_id
 
     async def apply_args_to_meta(self, meta: Meta, args: list[str]) -> Meta:
         try:

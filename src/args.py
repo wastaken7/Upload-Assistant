@@ -133,6 +133,30 @@ def configured_tracker_completions(config: Mapping[str, Any], cookies_dir: Path 
     return configured
 
 
+_TMDB_TYPED_ID = re.compile(r"(?:^|/)(tv|movie)/(\d+)(?:-[^/]*)?(?:/|$)")
+_TMDB_BARE_ID = re.compile(r"(\d+)(?:-[^/]*)?")
+
+
+def parse_tmdb_reference(value: object) -> tuple[str | None, int]:
+    """Read a TMDB ID, ``movie/603``, or a themoviedb.org URL into (category, id).
+
+    The site's own links add a title slug (``/movie/603-the-matrix``) and may point
+    below the title (``/tv/1396-breaking-bad/season/1``). The category is None when
+    the value does not say; the ID is 0 when it cannot be read.
+    """
+    text = str(value or "").strip().lower()
+    if text.startswith("http"):
+        text = urllib.parse.urlparse(text).path
+    text = text.strip("/")
+    typed = _TMDB_TYPED_ID.search(text)
+    if typed:
+        return typed.group(1).upper(), int(typed.group(2))
+    bare = _TMDB_BARE_ID.fullmatch(text)
+    if bare:
+        return None, int(bare.group(1))
+    return None, 0
+
+
 def read_paths_from_stdin(argv: Sequence[str], stream: TextIO) -> tuple[list[str], list[str]]:
     args = list(argv)
     option_count = args.count(PATHS_FROM_STDIN_OPTION)
@@ -1822,35 +1846,5 @@ class Args:
         return tracker_name, id_value
 
     def parse_tmdb_id(self, id_str: str, category: str | None) -> tuple[str, int]:
-        if category is None:
-            category = ""
-        parsed_id: str = id_str.lower().strip()
-        if parsed_id.startswith("http"):
-            parsed = urllib.parse.urlparse(parsed_id)
-            path = parsed.path.strip("/")
-
-            if "/" in path:
-                parts = path.split("/")
-                if len(parts) >= 2:
-                    type_part = parts[-2]
-                    id_part = parts[-1]
-
-                    if type_part == "tv":
-                        category = "TV"
-                    elif type_part == "movie":
-                        category = "MOVIE"
-
-                    parsed_id = id_part
-
-        if parsed_id.startswith("tv"):
-            parsed_id = parsed_id.split("/")[1]
-            category = "TV"
-        elif parsed_id.startswith("movie"):
-            parsed_id = parsed_id.split("/")[1]
-            category = "MOVIE"
-        else:
-            parsed_id = parsed_id
-
-        parsed_id_int = int(parsed_id) if parsed_id.isdigit() else 0
-
-        return category, parsed_id_int
+        parsed_category, parsed_id = parse_tmdb_reference(id_str)
+        return parsed_category or category or "", parsed_id
