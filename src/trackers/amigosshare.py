@@ -27,6 +27,7 @@ from src.get_desc import DescriptionBuilder
 from src.languages import languages_manager
 from src.manual_input import Question, ask, choices_from, has_answer
 from src.manual_questions import game_platform
+from src.mediainfo import MediaInfo
 from src.meta import Meta
 from src.screenshot_manifest import files as manifest_files
 from src.trackers.common import Common
@@ -218,6 +219,8 @@ VIDEO_RESOLUTIONS = ("2160p", "1080p", "720p", "480p")
 # Fewest and most screenshots the upload form takes per category.
 SCREENSHOT_LIMITS = {"MOVIE": (2, 6), "TV": (2, 6), "GAME": (2, 6), "BOOK": (0, 6), "XXX": (2, 6)}
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
+# The site's `MediaInfoReport::MAX_BYTES`: a longer `mediainfo` text cannot be read.
+MAX_MEDIAINFO_BYTES = 512 * 1024
 
 PENDING_NOTE = " It waits for moderation before it is published."
 
@@ -526,7 +529,18 @@ class AmigosShare:
         if not mediainfo_path.is_file():
             return ""
         async with aiofiles.open(mediainfo_path, encoding="utf-8") as mediainfo_file:
-            return await mediainfo_file.read()
+            report = await mediainfo_file.read()
+        videos = [path for path in self.file_paths(meta) if path.suffix.casefold() in VIDEO_EXTENSIONS]
+        if meta.category not in VIDEO_CATEGORY_IDS or len(videos) < 2:
+            return report
+        # A pack takes the folder's MediaInfo (rule 15.2.23): one report per video, which the site splits on `General`.
+        reports = await asyncio.gather(*(asyncio.to_thread(MediaInfo.parse, str(video), output="STRING", full=False) for video in videos))
+        folder = "\n\n".join(str(text).replace(str(video), video.name) for text, video in zip(reports, videos, strict=True))
+        if len(folder.encode()) > MAX_MEDIAINFO_BYTES:
+            # The site's season checks then skip the pack, but the field takes no more.
+            logger.warning(f"[yellow]{self.tracker}: The pack's MediaInfo passes 512 KB; sending the first video's report only.[/yellow]")
+            return report
+        return folder
 
     async def get_bdinfo_summary(self, meta: Meta) -> str:
         summary_path = Path(meta.base_dir) / "tmp" / meta.uuid / "BD_SUMMARY_00.txt"
@@ -843,6 +857,47 @@ class AmigosShare:
 
     # Upload
 
+    async def slot_reason(self, meta: Meta, data: FormData) -> bool:
+        """Why the upload goes into a slot the site says is taken (rule 15.3), put in ``data``; False when there is none.
+
+        The site takes ``dub`` (another Brazilian dub) or ``other`` (explained in the notes) and refuses the upload without one.
+        """
+        reason = await ask(
+            meta,
+            Question(
+                key="amigosshare.slot_reason",
+                kind="choice",
+                prompt=f"{self.tracker}: The site says this slot (rule 15.3) is taken. Upload anyway?",
+                title=f"{self.display_name}: slot taken",
+                choices=choices_from({"dub": "Yes, another Brazilian dub", "other": "Yes, another reason (goes into the notes)", "no": "No"}),
+                hint="The site keeps one version per slot; a taken or superseded slot needs a reason for the staff.",
+                summary={"Tracker": self.tracker, "Release": meta.name or meta.title},
+                tracker=self.tracker,
+                remember=False,
+            ),
+        )
+        if reason == "dub":
+            data["slot_reason"] = "dub"
+            return True
+        if reason != "other":
+            return False
+        note = await ask(
+            meta,
+            Question(
+                key="amigosshare.slot_note",
+                kind="text",
+                prompt=f"{self.tracker}: Why, for the staff?",
+                title=f"{self.display_name}: slot taken",
+                tracker=self.tracker,
+                remember=False,
+            ),
+        )
+        if not str(note or "").strip():
+            return False
+        data["slot_reason"] = "other"
+        data["description"] = f"{data.get('description') or ''}\n\n[b]Motivo do envio na vaga ocupada:[/b] {str(note).strip()}".strip()
+        return True
+
     async def send(self, meta: Meta, data: FormData, files: list[tuple[str, FilePart]]) -> dict[str, Any] | None:
         """Post the upload; the API's answer, or None with the reason in the tracker status."""
         tracker_status = meta.tracker_status[self.tracker]
@@ -855,7 +910,13 @@ class AmigosShare:
         # 200 with the same body as 201 means the site already had this upload (an earlier answer was lost).
         if response.status_code in (200, 201) and _is_str_dict(body) and body.get("id"):
             return body
-        if response.status_code == 200:
+        errors = body.get("errors") if response.status_code == 422 and _is_str_dict(body) else None
+        slot_taken = _is_str_dict(errors) and set(errors) == {"slot_reason"}
+        if slot_taken and "slot_reason" not in data and await self.slot_reason(meta, data):
+            return await self.send(meta, data, files)
+        if slot_taken:
+            message = f"{error_text(body, '')} The site's slot check (rule 15.3) says the slot is taken; answer amigosshare.slot_reason to upload anyway."
+        elif response.status_code == 200:
             message = "The API did not recognise one of the fields, so nothing was saved."
         elif response.status_code == 401:
             message = "The API key was refused; generate one in Configurações > Integrações."

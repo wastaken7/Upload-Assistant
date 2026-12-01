@@ -327,6 +327,57 @@ def test_without_the_site_torrent_or_an_announce_url_nothing_is_seeded(tmp_path:
     assert "download it from that page" in status["status_message"]
 
 
+SLOT_TAKEN = {"title": "Inválido", "errors": {"slot_reason": ["Diga por que enviar mesmo assim."]}}
+
+
+@pytest.mark.parametrize(("answers", "reason"), [(["dub"], "dub"), (["other", "Áudio da Globo"], "other")])
+def test_a_taken_slot_is_sent_again_with_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str], reason: str) -> None:
+    responses = [httpx.Response(422, json=SLOT_TAKEN), httpx.Response(201, json=UPLOADED)]
+    tracker, requests = _tracker(lambda _request: responses.pop(0))
+    meta = _prepare_upload(tmp_path, monkeypatch, tracker)
+    monkeypatch.setattr(asc_module, "ask", AsyncMock(side_effect=answers))
+
+    assert asyncio.run(tracker.upload(meta)) is True
+    first, second = (dict(_multipart(request)) for request in requests)
+    assert "slot_reason" not in first
+    assert second["slot_reason"] == reason
+    assert ("Áudio da Globo" in second["description"]) is (reason == "other")
+
+
+def test_a_taken_slot_without_a_reason_is_not_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker, requests = _tracker(lambda _request: httpx.Response(422, json=SLOT_TAKEN))
+    meta = _prepare_upload(tmp_path, monkeypatch, tracker)
+    monkeypatch.setattr(asc_module, "ask", AsyncMock(return_value=None))
+
+    assert asyncio.run(tracker.upload(meta)) is False
+    assert len(requests) == 1
+    assert "rule 15.3" in meta.tracker_status["AMIGOSSHARE"]["status_message"]
+
+
+class _FakeMediaInfo:
+    report = "General\nComplete name : {path}"
+
+    @classmethod
+    def parse(cls, path: str, **_kwargs: Any) -> str:
+        return cls.report.format(path=path)
+
+
+def test_a_season_pack_sends_the_folders_mediainfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(asc_module, "MediaInfo", _FakeMediaInfo)
+    files = [str(tmp_path / "Show.S01E01.mkv"), str(tmp_path / "Show.S01E02.mkv"), str(tmp_path / "Show.S01E02.srt")]
+    meta = _movie_meta(tmp_path, category="TV", filelist=files)
+    release_dir = tmp_path / "tmp" / meta.uuid
+    release_dir.mkdir(parents=True)
+    (release_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : Show.S01E01.mkv", encoding="utf-8")
+
+    text = asyncio.run(AmigosShare(CONFIG).get_mediainfo_text(meta))
+    assert text == "General\nComplete name : Show.S01E01.mkv\n\nGeneral\nComplete name : Show.S01E02.mkv"
+
+    # Past the site's 512 KB the first report goes alone.
+    monkeypatch.setattr(_FakeMediaInfo, "report", "x" * (300 * 1024))
+    assert asyncio.run(AmigosShare(CONFIG).get_mediainfo_text(meta)) == "General\nComplete name : Show.S01E01.mkv"
+
+
 def _released(responses: list[httpx.Response], **status: Any) -> tuple[Meta, list[httpx.Request]]:
     tracker, requests = _tracker(lambda _request: responses.pop(0))
     tracker.release_poll = 0.0
