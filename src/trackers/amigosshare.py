@@ -219,6 +219,8 @@ VIDEO_RESOLUTIONS = ("2160p", "1080p", "720p", "480p")
 SCREENSHOT_LIMITS = {"MOVIE": (2, 6), "TV": (2, 6), "GAME": (2, 6), "BOOK": (0, 6), "XXX": (2, 6)}
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
 
+PENDING_NOTE = " It waits for moderation before it is published."
+
 VIDEO_EXTENSIONS = frozenset({".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".m4v", ".mov", ".mpg", ".mpeg", ".vob", ".wmv", ".flv", ".asf", ".rmvb", ".rm", ".divx"})
 SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass"})
 ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz"})
@@ -342,7 +344,9 @@ class AmigosShare:
     auth_type = "other_api"
     tracker = "AMIGOSSHARE"
     display_name = "Amigos Share Club"
-    source_flag = "ASC"
+    # The `info.source` the site writes into every uploaded .torrent: with it the local copy has the site's info hash,
+    # so the fallback seed (when the site's .torrent cannot be downloaded) joins the torrent's swarm.
+    source_flag = "amigos-share.club"
     banned_groups: tuple[str, ...] = ()
     base_url = "https://amigos-share.club"
     api_url = f"{base_url}/api/v1"
@@ -356,6 +360,9 @@ class AmigosShare:
     minimum_book_size = 1024 * 1024
     minimum_adult_size = 100 * 1024 * 1024
     upload_timeout = 180.0
+    # The seed reaches the site a few seconds after the client adds it; each release call counts as a search.
+    release_timeout = 120.0
+    release_poll = 10.0
     # Each results page counts as one search (30 a minute), so a broad title stops here.
     search_pages = 2
 
@@ -398,8 +405,16 @@ class AmigosShare:
             return " - ".join(part for part in (str(meta.publisher or "").strip(), meta.title.strip()) if part)
         return meta.title.strip()
 
+    def tmdb_code(self, meta: Meta) -> str:
+        """`movie/<id>` or `tv/<id>`: TMDB numbers movies and series apart, and the site refuses a bare id (422)."""
+        return f"{'movie' if meta.category == 'MOVIE' else 'tv'}/{meta.tmdb_id}"
+
     def file_paths(self, meta: Meta) -> list[Path]:
         return [Path(str(path)) for path in meta.filelist or []]
+
+    def is_single_adult_video(self, meta: Meta) -> bool:
+        """One adult video: the site reads its quality and codecs from the MediaInfo and refuses it without one."""
+        return meta.category == "XXX" and sum(path.suffix.casefold() in VIDEO_EXTENSIONS for path in self.file_paths(meta)) == 1
 
     def get_audio_channels(self, meta: Meta) -> str:
         """Portuguese audio decides the audio type (rule 16.12); without it, Portuguese subtitles mean "Legendado"."""
@@ -583,7 +598,7 @@ class AmigosShare:
             if meta.imdb_id:
                 data["imdb_id"] = str(meta.imdb_tt)
             elif meta.tmdb_id:
-                data["tmdb_code"] = str(meta.tmdb_id)
+                data["tmdb_code"] = self.tmdb_code(meta)
             if genres := self.video_genres(meta):
                 data["attributes[genre][]"] = genres
             return data
@@ -662,7 +677,7 @@ class AmigosShare:
             data["personal_release"] = "1"
         data["description"] = await self.build_description(meta)
 
-        if video:
+        if video or self.is_single_adult_video(meta):
             mediainfo = await self.get_mediainfo_text(meta)
             if not mediainfo:
                 tracker_status["status_message"] = "data error - MediaInfo is required."
@@ -699,7 +714,7 @@ class AmigosShare:
             "anonymous": "1" if anonymous else "0",
         }
         if video:
-            data["imdb_id" if meta.imdb_id else "tmdb_code"] = str(meta.imdb_tt if meta.imdb_id else meta.tmdb_id or "")
+            data["imdb_id" if meta.imdb_id else "tmdb_code"] = str(meta.imdb_tt) if meta.imdb_id else self.tmdb_code(meta) if meta.tmdb_id else ""
         specs = {
             "category_id": payload_preview.readonly("Category"),
             "name": payload_preview.text("Title"),
@@ -896,14 +911,56 @@ class AmigosShare:
         warnings: object = result.get("warnings")
         for warning in warnings if _is_obj_list(warnings) else []:
             logger.info(f"{self.tracker}: {warning}", extra={"markup": False})
-        pending = " It waits for moderation before it is published." if result.get("status") == "pending" else ""
+        pending = PENDING_NOTE if result.get("status") == "pending" else ""
         if result.get("sent_to_staff"):
             pending = " The release name was blocked and sent to the staff to decide."
+        tracker_status["release_pending"] = pending == PENDING_NOTE
 
         # The site's .torrent carries the passkey; the signed link takes no authentication header.
         download_url = str(result.get("download_url") or "")
         if not download_url or not await self.common.download_tracker_torrent(meta, self.tracker, headers={"User-Agent": self.user_agent}, downurl=download_url):
+            if not self.tracker_config.get("announce_url"):
+                # Without the passkey the local copy announces to a placeholder and would never seed.
+                tracker_status["skip_client_injection"] = True
+                tracker_status["status_message"] = f"Uploaded to {torrent_url}, but the site's .torrent could not be downloaded; download it from that page to seed.{pending}"
+                return True
             tracker_status["status_message"] = f"Uploaded to {torrent_url}, but the site's .torrent could not be downloaded; seeding the local private torrent.{pending}"
             return True
         tracker_status["status_message"] = f"{self.tracker} torrent uploaded successfully: {torrent_url}{pending}"
         return True
+
+    async def after_client_add(self, meta: Meta) -> None:
+        """Release our pending upload once the site sees the seed, as the page's Liberar button does.
+
+        Only roles that release their own torrents can (Uploader and up); for the others the site answers 403 with the
+        reason, and the torrent waits for moderation. A 422 means nobody seeds it yet, so it asks again until the timeout.
+        """
+        status = meta.tracker_status.get(self.tracker, {})
+        torrent_id = status.get("torrent_id")
+        if not torrent_id or not status.get("release_pending"):
+            return
+        url = f"{self.api_url}/torrents/{torrent_id}/release"
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.release_timeout
+        while True:
+            delay = self.release_poll
+            try:
+                response = await self.session.post(url, headers=self.api_headers())
+            except httpx.HTTPError:
+                pass
+            else:
+                body = response_json(response)
+                if response.status_code == 200 and _is_str_dict(body) and body.get("status") == "published":
+                    status["status_message"] = str(status.get("status_message", "")).replace(PENDING_NOTE, " Released once the site saw the seed.")
+                    return
+                if response.status_code not in (422, 429):
+                    logger.info(f"{self.tracker}: Not released ({error_text(body, f'HTTP {response.status_code}')}); it waits for moderation.", extra={"markup": False})
+                    return
+                if response.status_code == 429:
+                    delay = retry_after_seconds(response.headers.get("Retry-After"), default=self.release_poll)
+            if loop.time() + delay > deadline:
+                logger.info(
+                    f"{self.tracker}: The site saw no seeder within {int(self.release_timeout)} s; release it at {self.torrent_url}{torrent_id}", extra={"markup": False}
+                )
+                return
+            await asyncio.sleep(delay)
