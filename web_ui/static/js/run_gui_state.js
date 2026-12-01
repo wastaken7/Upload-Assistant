@@ -382,6 +382,42 @@
         inputType: awaiting ? event.input_type || "text" : null,
       };
     }
+    if (event.type === "retry") {
+      // A tracker retry runs again in the same session: its item is current
+      // again, and the retried trackers wait for their new result.
+      const item = Number.isInteger(event.item)
+        ? event.item
+        : state.currentItem;
+      const retried = new Set(
+        (Array.isArray(event.trackers) ? event.trackers : [])
+          .map((tracker) => text(tracker).toUpperCase())
+          .filter(Boolean),
+      );
+      const trackers = { ...state.trackers };
+      Object.entries(state.trackers).forEach(([key, entry]) => {
+        if (entry.item === item && retried.has(entry.tracker.toUpperCase())) {
+          trackers[key] = {
+            ...entry,
+            status: "pending",
+            link: "",
+            torrentId: "",
+            message: "Retrying",
+            duration: null,
+          };
+        }
+      });
+      return {
+        ...state,
+        trackers,
+        stages: { ...state.stages, [item]: {} },
+        currentItem: item,
+        finished: false,
+        exitCode: null,
+        awaiting: false,
+        inputType: null,
+        prompt: null,
+      };
+    }
     if (event.type === "exit" || event.type === "finished") {
       const code = Number.isInteger(event.code)
         ? event.code
@@ -417,6 +453,18 @@
     banned: 4,
     skipped: 5,
   };
+
+  /**
+   * Trackers of one queue item that a retry can upload again: only uploads
+   * that failed, never skipped, banned or declined dupes, and only once the
+   * run has finished.
+   */
+  const getRetryableTrackers = (view, item) =>
+    view && view.finished
+      ? view.trackers
+          .filter((entry) => entry.item === item && entry.status === "failed")
+          .map((entry) => entry.tracker)
+      : [];
 
   /** Derive the lists each GUI block renders. */
   const selectRunGuiView = (state) => {
@@ -826,6 +874,7 @@
     reduceRunGuiEvent,
     markRunGuiPromptAnswered,
     selectRunGuiView,
+    getRetryableTrackers,
     getDebugRunRows,
   };
   window.UARunGui = api;

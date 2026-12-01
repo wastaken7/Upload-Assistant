@@ -20,6 +20,7 @@ from web_ui import paths as paths_mod
 from web_ui import preview as preview_mod
 from web_ui import processes as processes_mod
 from web_ui import session_state as session_state_mod
+from web_ui import tracker_retry as tracker_retry_mod
 from web_ui.context import ansi_to_html, console
 from web_ui.flask_compat import _WebUIProcess
 from web_ui.paths import _generated_queues_lock, _remove_generated_queue_file, _remove_generated_queue_logs
@@ -596,6 +597,8 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
             gui_event = _subprocess_gui_event(chunk)
             if gui_event is not None:
                 if gui_event:
+                    with _session_condition(process_state):
+                        tracker_retry_mod.record_tracker_result(process_state, gui_event)
                     _publish_session_event(process_state, {"type": "gui", "data": _resolve_gui_item_artwork(session_id, process_state, gui_event)})
                 continue
 

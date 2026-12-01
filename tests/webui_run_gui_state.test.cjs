@@ -21,6 +21,7 @@ const {
   reduceRunGuiEvent,
   markRunGuiPromptAnswered,
   selectRunGuiView,
+  getRetryableTrackers,
   getDebugRunRows,
   readPayloadPreviews,
   payloadFieldValue,
@@ -374,6 +375,80 @@ test("tracker results merge the live result with the final snapshot", () => {
     pending: 0,
   });
   assert.equal(view.trackers[0].tracker, "FAKE");
+});
+
+test("only failed uploads of a finished run can be retried", () => {
+  const events = [
+    gui({ kind: "item", index: 1, total: 2, name: "Fictional.Movie.2020.mkv" }),
+    gui({ kind: "tracker", tracker: "FAKE", status: "failed", item: 1 }),
+    gui({ kind: "tracker", tracker: "OTHER", status: "failed", item: 1 }),
+    gui({ kind: "tracker", tracker: "DUPE", status: "dupe", item: 1 }),
+    gui({ kind: "tracker", tracker: "SKIP", status: "skipped", item: 1 }),
+    gui({ kind: "tracker", tracker: "BAN", status: "banned", item: 1 }),
+    gui({ kind: "tracker", tracker: "DONE", status: "success", item: 1 }),
+    gui({ kind: "item", index: 2, total: 2, name: "Other.Fake.Show.mkv" }),
+    gui({ kind: "tracker", tracker: "FAKE", status: "success", item: 2 }),
+  ];
+  const running = selectRunGuiView(run(...events));
+  assert.deepEqual(plain(getRetryableTrackers(running, 1)), []);
+
+  const finished = selectRunGuiView(run(...events, { type: "exit", code: 0 }));
+  assert.deepEqual(plain(getRetryableTrackers(finished, 1)), ["FAKE", "OTHER"]);
+  assert.deepEqual(plain(getRetryableTrackers(finished, 2)), []);
+});
+
+test("a tracker retry reopens its item and replaces the failed rows", () => {
+  const state = run(
+    gui({ kind: "item", index: 1, total: 2, name: "Fictional.Movie.2020.mkv" }),
+    gui({ kind: "stage", key: "upload", status: "start", item: 1 }),
+    gui({
+      kind: "tracker",
+      tracker: "FAKE",
+      status: "failed",
+      message: "Upload did not complete",
+      item: 1,
+    }),
+    gui({ kind: "tracker", tracker: "OTHER", status: "failed", item: 1 }),
+    gui({ kind: "item", index: 2, total: 2, name: "Other.Fake.Show.mkv" }),
+    { type: "exit", code: 0 },
+    { type: "retry", item: 1, trackers: ["FAKE"] },
+  );
+  const retrying = selectRunGuiView(state);
+
+  assert.equal(retrying.finished, false);
+  assert.equal(retrying.currentItem.index, 1);
+  assert.equal(state.stages[1].upload, undefined);
+  const fake = retrying.trackers.find((entry) => entry.tracker === "FAKE");
+  assert.equal(fake.status, "pending");
+  assert.equal(fake.message, "Retrying");
+  assert.equal(
+    retrying.trackers.find((entry) => entry.tracker === "OTHER").status,
+    "failed",
+  );
+  assert.deepEqual(plain(getRetryableTrackers(retrying, 1)), []);
+
+  const done = selectRunGuiView(
+    reduceRunGuiEvent(
+      reduceRunGuiEvent(
+        state,
+        gui({
+          kind: "tracker",
+          tracker: "FAKE",
+          status: "success",
+          link: "https://tracker.invalid/torrents/9",
+          item: 1,
+        }),
+      ),
+      { type: "exit", code: 0 },
+    ),
+  );
+  assert.equal(done.finished, true);
+  assert.equal(done.counts.success, 1);
+  assert.equal(done.counts.failed, 1);
+  assert.deepEqual(plain(getRetryableTrackers(done, 1)), ["OTHER"]);
+  const retried = done.trackers.find((entry) => entry.tracker === "FAKE");
+  assert.equal(retried.link, "https://tracker.invalid/torrents/9");
+  assert.equal(retried.message, "");
 });
 
 test("dupes, slot decisions and requests are kept per item and tracker", () => {

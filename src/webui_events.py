@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 GUI_EVENT_STDOUT_PREFIX = "UA_GUI_EVENT_JSON:"
 GUI_EVENTS_ENV = "UA_WEBUI_GUI_EVENTS"
 GUI_EVENT_NONCE_ENV = "UA_WEBUI_GUI_EVENT_NONCE"
+# "index/total" of the queue item a tracker retry re-runs, so its events land
+# on that item's results instead of on a new item 1.
+GUI_ITEM_POSITION_ENV = "UA_WEBUI_ITEM_POSITION"
 GUI_EVENT_KINDS = frozenset({"item", "stage", "notice", "notice_group", "prompt", "dupes", "dupe_review", "slot", "tracker", "request"})
 STAGE_KEYS = ("prep", "confirm", "dupes", "screens", "torrent", "upload", "requests")
 STAGE_STATUSES = frozenset({"start", "done", "skip", "fail"})
@@ -176,10 +179,21 @@ def _emit(kind: str, payload: Mapping[str, Any]) -> None:
         sys.stdout.flush()
 
 
+def _item_position(index: int, total: int) -> tuple[int, int]:
+    """Return the item position, replaced by the original one in a tracker retry."""
+    with contextlib.suppress(ValueError):
+        raw_index, raw_total = os.environ.get(GUI_ITEM_POSITION_ENV, "").split("/")
+        position = int(raw_index), int(raw_total)
+        if 1 <= position[0] <= position[1]:
+            return position
+    return int(index), int(total)
+
+
 def begin_item(path: str, index: int, total: int) -> None:
     """Start a queue item; later events are tagged with its index."""
     global _current_item, _active_stage
-    _current_item = {"index": int(index), "total": int(total), "name": plain_text(Path(str(path)).name or path, 300)}
+    index, total = _item_position(index, total)
+    _current_item = {"index": index, "total": total, "name": plain_text(Path(str(path)).name or path, 300)}
     _active_stage = None
     _started_stages.clear()
     _emit("item", _current_item)
