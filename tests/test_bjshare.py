@@ -269,7 +269,9 @@ def audio_search(category, upload_audio, header_html, *, season=1, tv_pack=True,
     response.text = f'<a href="logout.php?auth=abcdef"></a><div class="main_column"><table class="torrent_table details">{header_html}{torrent_rows}</table></div>'
     tracker.session = FakeSession(response)
     tracker.cookie_validator = FakeCookieValidator()
+    tracker.config = {"TRACKERS": {"BJSHARE": {"internal": True, "internal_groups": ["Mine"]}}}
     meta = SimpleNamespace(
+        tag="-Example",
         category=category,
         title="Fictional Adventure",
         imdb_tt="tt999999999",
@@ -451,7 +453,8 @@ def test_search_existing_queries_only_media_identifiers():
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
-    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543")
+    tracker.config = {"TRACKERS": {"BJSHARE": {}}}
+    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543", tag="")
 
     asyncio.run(tracker.search_existing(meta))
 
@@ -464,7 +467,8 @@ def test_search_existing_falls_back_to_tmdb_when_imdb_finds_no_group():
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
-    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543")
+    tracker.config = {"TRACKERS": {"BJSHARE": {}}}
+    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543", tag="")
 
     asyncio.run(tracker.search_existing(meta))
 
@@ -780,3 +784,21 @@ def test_release_details_reads_site_tags(tags, header, expected):
 
 def test_audio_label_reads_national_header():
     assert BJShare.audio_label("  Torrents   Nacionais ") == "Nacional"  # noqa: S101
+
+
+@pytest.mark.parametrize("tag, internal", [("-Mine", True), ("-Example", False), ("", False)])
+def test_search_existing_records_internal_upload(tag, internal):
+    from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
+
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    meta.tag = tag
+
+    asyncio.run(tracker.search_existing(meta))
+
+    assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+
+
+def test_release_details_reads_open_matte():
+    row = BeautifulSoup("<tr><td>➟ [MKV / x264 / Blu-ray / Open Matte]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, "1080p", None)["flags"] == ["open_matte"]  # noqa: S101

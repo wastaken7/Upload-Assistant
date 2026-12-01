@@ -543,3 +543,26 @@ class TestBjShare:
 
     def test_3d_and_2d_do_not_compete(self) -> None:
         assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", flags=["3D"])) is ALLOW
+
+    def test_full_discs_count_for_tracker_wide_rules(self) -> None:
+        uhd_disc = self.site(f"{T}.2160p.USA.UHD.Blu-ray.HEVC.TrueHD7.1-NOGRPB", type="Full Disc")
+        assert verdict(self.rules, replace(self.upload, codec="H265", hdr=frozenset({"HDR10"})), uhd_disc) is BLOCK
+        assert verdict(self.rules, replace(self.upload, resolution="720p"), uhd_disc) is BLOCK
+        dvd = self.site(f"{T}.NTSC.DVD9.DD5.1-NOGRPB", type="Full Disc", res="480p")
+        webrip = replace(prof(f"{T}.480p.AMZN.WEBRip.DDP5.1.x264-NOGRPA"), audio_languages=frozenset({"en", "pt"}))
+        assert verdict(self.rules, webrip, dvd) is ALLOW
+
+    def test_ten_bit_hevc_only_at_highest_resolution(self) -> None:
+        meta = Meta(category="MOVIE", original_language="en")
+        meta.mediainfo = {"media": {"track": [{"@type": "Video", "Format": "HEVC", "BitDepth": "10"}]}}
+        upload = replace(self.upload, codec="H265")
+        assert verdict(BjShareSlotRules(meta), upload, self.site(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.H.265-NOGRPB")) is BLOCK
+
+    def test_internal_upload_competes_only_with_internal_releases(self) -> None:
+        meta = Meta(category="MOVIE", original_language="en")
+        meta["BJSHARE_internal_upload"] = True
+        rules = BjShareSlotRules(meta)
+        external = self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB")
+        internal = self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPC", internal=True)
+        assert verdict(rules, self.upload, external) is ALLOW
+        assert verdict(rules, self.upload, internal) is BLOCK

@@ -65,6 +65,8 @@ _ANT_FLAG_EDITIONS = {
     "imax": "imax",
     "criterion": "criterion",
     "4kremaster": "4kremaster",
+    # BJ-Share lists Open Matte as a tag beside the release.
+    "openmatte": "open_matte",
 }
 
 _LOSSLESS_AUDIO = re.compile(r"truehd|mlp|dts[ .\-]?hd[ .\-]?ma|dts[ .\-]?x\b|dts xll|xll|flac|lpcm|\bpcm\b", re.IGNORECASE)

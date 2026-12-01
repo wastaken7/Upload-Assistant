@@ -32,6 +32,7 @@ from src.manual_input import Question, ask, is_interactive, prompt_session
 from src.manual_questions import game_platform, game_subcategory
 from src.meta import Meta
 from src.screenshot_manifest import files as manifest_files
+from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
 from src.stats import record_event_async
 from src.takescreens import is_xxx_contact_sheet
 from src.tmdb import TmdbManager
@@ -1170,6 +1171,11 @@ class BJShare:
                     existing_audio.add(audio_labels[label])
         return existing_audio
 
+    def is_internal_upload(self, meta: Meta) -> bool:
+        """The upload is sent as INTERNAL when its group is one of the configured internal groups."""
+        settings = self.config["TRACKERS"][self.tracker]
+        return bool(meta.tag) and settings.get("internal", False) is True and meta.tag[1:] in settings.get("internal_groups", [])
+
     @staticmethod
     def audio_label(text: str) -> str | None:
         """Map a details-page audio header ("Torrents Dual Áudios", "Legendado"...) to its version."""
@@ -1237,7 +1243,15 @@ class BJShare:
 
         flags = [flag for token, flag in (("dolby vision", "DV"), ("hdr10+", "HDR10+"), ("hdr10", "HDR10"), ("hdr", "HDR10"), ("hlg", "HLG")) if token in lowered]
         # Edition and 3D tags, as the flag names the slot profile understands.
-        editions = {"extended edition": "extended", "director's cut": "directors", "imax": "imax", "remasterização 4k": "4kremaster", "unrated": "unrated", "uncut": "uncut"}
+        editions = {
+            "extended edition": "extended",
+            "director's cut": "directors",
+            "imax": "imax",
+            "remasterização 4k": "4kremaster",
+            "open matte": "open_matte",
+            "unrated": "unrated",
+            "uncut": "uncut",
+        }
         flags += [flag for token, flag in editions.items() if token in lowered]
         if any(tag == "3d" or tag.startswith("3d ") for tag in lowered):
             flags.append("3D")
@@ -1360,6 +1374,7 @@ class BJShare:
 
         if torrent_details_table:
             if category in ("TV", "MOVIE"):
+                setattr(meta, INTERNAL_UPLOAD_KEY, self.is_internal_upload(meta))
                 existing_audio = self.get_existing_audio(torrent_details_table, meta, category)
                 if existing_audio:
                     upload_audio = await self.get_audio(meta)
@@ -2393,9 +2408,7 @@ class BJShare:
                 data.update({"anonymousshowgroup": "on"})
 
         # Internal
-        if meta.tag and (
-            self.config["TRACKERS"][self.tracker].get("internal", False) is True and meta.tag[1:] in self.config["TRACKERS"][self.tracker].get("internal_groups", [])
-        ):
+        if self.is_internal_upload(meta):
             data.update(
                 {
                     "internalrel": 1,

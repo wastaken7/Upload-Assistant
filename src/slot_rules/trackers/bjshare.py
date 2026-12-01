@@ -15,11 +15,12 @@ The dub/subtitle rules (4.1.17) are checked by the BJ-Share search itself.
 """
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, cast
 
 from src.slot_rules.base import SlotKey, SlotRules, UnknownTraitError, is_repack_of
 from src.slot_rules.models import SlotDecision, Verdict
-from src.slot_rules.profile import DVDRIP, ENCODE, H264, H265, HDTV, REMUX, SD, WEBDL, WEBRIP, ReleaseProfile
+from src.slot_rules.profile import DISC, DVDRIP, ENCODE, H264, H265, HDTV, REMUX, SD, WEBDL, WEBRIP, ReleaseProfile
 
 PORTUGUESE = "pt"
 DUAL, DUBBED, SUBBED = "Dual Áudio", "Dublado", "Legendado"
@@ -27,15 +28,41 @@ NATIONAL = "Nacional"
 ALLOWED_KINDS = frozenset({WEBDL, ENCODE, REMUX})
 RARE_KINDS = frozenset({WEBRIP, HDTV, DVDRIP})
 RESOLUTION_RANK = {SD: 0, "720p": 1, "1080p": 2, "1440p": 3, "2160p": 4, "4320p": 5}
+# Set by the BJ-Share search: whether this upload is sent as INTERNAL (configured internal group).
+INTERNAL_UPLOAD_KEY = "BJSHARE_internal_upload"
 EQUIVALENT_RULE = "4.2.1.2: a release is removed when an equivalent one, or one of the same quality, is already on the site."
 
 
 def is_rarity(profile: ReleaseProfile) -> bool:
+    if profile.kind == DISC:
+        # DVD Full Discs are rarities (4.2.1.14); Blu-ray Full Discs are not.
+        return profile.resolution == SD
     return profile.kind in RARE_KINDS or str(profile.entry.get("type") or "").casefold() == "brrip" or bool(re.search(r"\bbr-?rip\b", profile.name, re.IGNORECASE))
 
 
 class BjShareSlotRules(SlotRules):
     TRACKER = "BJSHARE"
+
+    def __init__(self, meta: Any = None) -> None:
+        super().__init__(meta)
+        self.site: list[ReleaseProfile] = []
+
+    def evaluate(self, upload: ReleaseProfile, existing: Sequence[ReleaseProfile]) -> SlotDecision | None:
+        # The base class drops Full Discs before ``decide``; the tracker-wide rules still need them.
+        self.site = list(existing)
+        return super().evaluate(upload, existing)
+
+    def internal_upload(self) -> bool:
+        return bool(getattr(self.meta, INTERNAL_UPLOAD_KEY, False)) if self.meta is not None else False
+
+    def ten_bit(self, upload: ReleaseProfile) -> bool:
+        """10-bit video of any codec (``hi10p`` only covers AVC)."""
+        if upload.hi10p:
+            return True
+        mediainfo: Mapping[str, Any] = cast(Mapping[str, Any], getattr(self.meta, "mediainfo", None) or {}) if self.meta is not None else {}
+        media: Mapping[str, Any] = cast(Mapping[str, Any], mediainfo.get("media") or {})
+        tracks: list[Mapping[str, Any]] = [cast(Mapping[str, Any], track) for track in cast(list[Any], media.get("track") or []) if isinstance(track, dict)]
+        return any(track.get("@type") == "Video" and str(track.get("BitDepth", "")) == "10" for track in tracks)
 
     def national(self) -> bool:
         original_language = str(getattr(self.meta, "original_language", "") or "") if self.meta is not None else ""
@@ -67,9 +94,10 @@ class BjShareSlotRules(SlotRules):
         kind = self.require(upload.kind, "release type")
         upload_audio = self.require(self.audio_version(upload), "audio version (Dual Áudio, Dublado or Legendado)")
         rank = RESOLUTION_RANK.get(res)
+        site = self.site or list(existing)
 
-        if rank is not None and (upload.hdr or upload.hi10p):
-            higher = [profile for profile in existing if RESOLUTION_RANK.get(profile.resolution or "", -1) > rank]
+        if rank is not None and (upload.hdr or self.ten_bit(upload)):
+            higher = [profile for profile in site if RESOLUTION_RANK.get(profile.resolution or "", -1) > rank]
             if higher:
                 return self.decision(
                     Verdict.BLOCK,
@@ -78,7 +106,7 @@ class BjShareSlotRules(SlotRules):
                     why="4.2.1.9: 10-bit, HDR and Dolby Vision releases are accepted only at the highest resolution on the site.",
                 )
 
-        allowed = [profile for profile in existing if profile.kind in ALLOWED_KINDS and not is_rarity(profile) and self.same_version(upload_audio, profile)]
+        allowed = [profile for profile in site if profile.kind in {*ALLOWED_KINDS, DISC} and not is_rarity(profile) and self.same_version(upload_audio, profile)]
         if is_rarity(upload) and allowed:
             return self.decision(
                 Verdict.BLOCK,
@@ -125,11 +153,14 @@ class BjShareSlotRules(SlotRules):
             )
 
         label = f"{res} · {kind} · {upload_audio}"
+        # 4.1.14: INTERNAL releases are dupes only of each other.
+        if self.internal_upload():
+            return self.by_slot(upload, [profile for profile in existing if profile.internal], key, f"{label} · INTERNAL", trump=self.equivalent, notes=h265_note)
+
         decision = self.by_slot(upload, [profile for profile in existing if not profile.internal], key, label, trump=self.equivalent, notes=h265_note)
         if decision.verdict is not Verdict.ALLOW:
             return decision
 
-        # 4.1.14: INTERNAL releases are dupes only of each other; uploads made here are never INTERNAL.
         upload_key = key(upload)
         internal = [profile for profile in existing if profile.internal and self._key_or_none(key, profile) == upload_key]
         if internal:
