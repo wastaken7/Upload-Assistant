@@ -38,6 +38,12 @@ data/nfos
 data/tvdb
 data/banned
 data/web_ui
+# WebUI account, secrets and sessions (stored in data/ on Unix without XDG_CONFIG_HOME)
+data/webui_auth.json
+data/session_secret
+data/session_key
+data/sessions
+data/access_log.log
 
 # Runtime artifacts that should not leak into the build context
 tmp

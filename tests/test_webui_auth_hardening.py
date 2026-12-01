@@ -178,3 +178,28 @@ def test_private_files_are_not_rewritten_when_permissions_cannot_be_tightened(tm
     with pytest.raises(PermissionError):
         auth_mod.write_private_text(target, "new secret")
     assert target.read_text(encoding="utf-8") == "old"
+
+
+def test_failed_password_keeps_two_factor_field(auth_root, monkeypatch):
+    auth_mod.create_user("fictional-user", PASSWORD)
+    monkeypatch.setattr(webui_security, "_totp_enabled", lambda: True)
+    response = server.app.test_client().post("/login", data={"username": "fictional-user", "password": "wrong-password"})
+    assert response.status_code == 200
+    assert b"Credentials did not match" in response.data
+    assert b'name="totp_code"' in response.data
+
+
+def test_recovery_code_survives_mistyped_password(auth_root, monkeypatch):
+    auth_mod.create_user("fictional-user", PASSWORD)
+    monkeypatch.setattr(webui_security, "_totp_enabled", lambda: True)
+    webui_security._persist_recovery_hashes([webui_security._hash_code("FICT-REC0-VERY")])
+    client = server.app.test_client()
+    form = {"username": "fictional-user", "recovery_code": "FICT-REC0-VERY"}
+
+    rejected = client.post("/login/recovery", data={**form, "password": "wrong-password"})
+    assert b"Recovery code invalid" in rejected.data
+    assert webui_security._load_recovery_hashes() == [webui_security._hash_code("FICT-REC0-VERY")]
+
+    accepted = client.post("/login/recovery", data={**form, "password": PASSWORD})
+    assert accepted.status_code == 302
+    assert webui_security._load_recovery_hashes() == []
