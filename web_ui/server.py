@@ -383,6 +383,13 @@ with contextlib.suppress(Exception):
 with contextlib.suppress(Exception):
     if _load_user_record() is None:
         _first_run_setup_code()
+    else:
+        # The account file location depends on platform, container and
+        # XDG_CONFIG_HOME, so print the real path for password resets.
+        console.print(
+            f"WebUI account file: {context_mod.cfg_dir / 'webui_auth.json'} (stop Upload Assistant and delete it to reset a forgotten password)",
+            markup=False,
+        )
 
 
 # Keep these helpers referenced so static analysis does not flag them as unused.
