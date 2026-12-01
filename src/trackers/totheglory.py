@@ -282,7 +282,7 @@ class ToTheGlory:
         # Submit
         if meta.debug:
             logger.debug(url)
-            logger.debug(Redaction.redact_private_info(data))
+            logger.debug(Redaction.redact_private_info(data), extra={"markup": False})
             tracker_status = meta.tracker_status
             tracker_status.setdefault(self.tracker, {})
             tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading."
