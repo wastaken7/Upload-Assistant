@@ -12,6 +12,7 @@ from src.slot_rules.profile import ReleaseProfile, _traits_from_mediainfo_json, 
 from src.slot_rules.trackers.aither import AitherSlotRules
 from src.slot_rules.trackers.anthelion import AnthelionSlotRules
 from src.slot_rules.trackers.avistaz import AvistaZSlotRules, CinemaZSlotRules, PrivateHDSlotRules
+from src.slot_rules.trackers.bjshare import BjShareSlotRules
 from src.slot_rules.trackers.brazilian import CapybaraBRSlotRules, SamaritanoSlotRules
 from src.slot_rules.trackers.cathoderaytube import CathodeRayTubeSlotRules
 from src.slot_rules.trackers.greatposterwall import EMPTY_SLOTS_KEY, GreatPosterWallSlotRules
@@ -487,3 +488,52 @@ def test_trump_needs_room_beside_coexisting_releases() -> None:
     netflix = prof(f"{T}.1080p.NF.WEB-DL.DDP5.1.H.264-NOGRPB")
     assert verdict(Rules(), upload, netflix, webrip) is ALLOW
     assert verdict(Rules(), upload, netflix, prof(f"{T}.1080p.DSNP.WEB-DL.DDP5.1.H.264-NOGRPC"), webrip) is BLOCK
+
+
+class TestBjShare:
+    rules = BjShareSlotRules(Meta(category="MOVIE", original_language="en"))
+    upload = replace(prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", 6), audio_languages=frozenset({"en", "pt"}))
+
+    @staticmethod
+    def site(name: str, audio: str = "Dual Áudio", **extra: Any) -> ReleaseProfile:
+        return prof(name, 6, bjs_audio=audio, **extra)
+
+    def test_same_stream_is_a_dupe_and_other_versions_are_not(self) -> None:
+        assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB")) is BLOCK
+        assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.NF.WEB-DL.DDP5.1.H.264-NOGRPB")) is REVIEW
+        assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", "Legendado")) is ALLOW
+        assert verdict(self.rules, self.upload, self.site(f"{T}.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-NOGRPB")) is ALLOW
+
+    def test_site_resolution_is_used_when_the_name_has_none(self) -> None:
+        assert verdict(self.rules, self.upload, self.site(f"{T}.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", res="1080p")) is BLOCK
+
+    def test_internal_release_needs_review(self) -> None:
+        internal = self.site(f"{T}.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", res="1080p", internal=True)
+        assert verdict(self.rules, self.upload, internal) is REVIEW
+
+    def test_hdr_only_at_highest_resolution(self) -> None:
+        upload = replace(self.upload, codec="H265", hdr=frozenset({"HDR10"}))
+        assert verdict(self.rules, upload, self.site(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.H.265-NOGRPB")) is BLOCK
+
+    def test_h265_sdr_blocked_by_h264(self) -> None:
+        upload = replace(self.upload, codec="H265")
+        assert verdict(self.rules, upload, self.site(f"{T}.1080p.NF.WEB-DL.DDP5.1.H.264-NOGRPB")) is BLOCK
+
+    def test_rarities_and_minimum_resolution(self) -> None:
+        webrip = replace(prof(f"{T}.1080p.AMZN.WEBRip.DDP5.1.x264-NOGRPA"), audio_languages=frozenset({"en", "pt"}))
+        bluray = self.site(f"{T}.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.5.1-NOGRPB")
+        assert verdict(self.rules, webrip, bluray) is BLOCK
+        assert verdict(self.rules, webrip) is ALLOW
+        hd = replace(self.upload, resolution="720p")
+        assert verdict(self.rules, hd, self.site(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPB")) is BLOCK
+        assert verdict(self.rules, hd, self.site(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPB", "Legendado")) is ALLOW
+
+    def test_different_encodes_need_review(self) -> None:
+        upload = replace(prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), audio_languages=frozenset({"en", "pt"}))
+        assert verdict(self.rules, upload, self.site(f"{T}.1080p.BluRay.DTS.x264-NOGRPB")) is REVIEW
+        assert verdict(self.rules, upload, self.site(f"{T}.1080p.BluRay.DTS.x264-NOGRPA")) is BLOCK
+
+    def test_national_titles_ignore_audio_versions(self) -> None:
+        rules = BjShareSlotRules(Meta(category="MOVIE", original_language="pt"))
+        upload = replace(self.upload, audio_languages=frozenset({"pt"}))
+        assert verdict(rules, upload, self.site(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", "Dublado")) is BLOCK

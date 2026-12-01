@@ -1170,6 +1170,78 @@ class BJShare:
                     existing_audio.add(audio_labels[label])
         return existing_audio
 
+    @staticmethod
+    def audio_label(text: str) -> str | None:
+        """Map a details-page audio header ("Torrents Dual Áudios", "Legendado"...) to its version."""
+        label = " ".join(text.split()).casefold()
+        labels = {
+            "dual áudio": "Dual Áudio",
+            "torrents dual áudios": "Dual Áudio",
+            "legendado": "Legendado",
+            "torrents legendados": "Legendado",
+            "dublado": "Dublado",
+            "torrents dublados": "Dublado",
+        }
+        return labels.get(label)
+
+    @staticmethod
+    def resolution_from_label(text: str) -> str | None:
+        """Resolution from a header such as "Full HD (1080p)" or a tag such as "4K" or "Full HD"."""
+        if match := re.search(r"\b(2160|1080|720|576|480)[pi]\b", text, re.IGNORECASE):
+            return f"{match.group(1)}p"
+        label = " ".join(text.split()).casefold()
+        if label == "4k" or "4k" in label.split():
+            return "2160p"
+        return {"full hd": "1080p", "hd": "720p", "sd": "480p"}.get(label)
+
+    @classmethod
+    def release_details(cls, row: Tag, header_resolution: str | None, audio_label: str | None) -> dict[str, str | list[str] | bool]:
+        """Resolution, type, HDR, INTERNAL and audio version that a details-page row lists beside the release name.
+
+        The row reads like "[MKV / H.264 / WEB-DL / Full HD / AMAZON / FREE] INTERNAL"; movie pages put the
+        resolution in a header above the rows instead.
+        """
+        first_cell = row.find("td")
+        text = first_cell.get_text(" ", strip=True) if isinstance(first_cell, Tag) else ""
+        match = re.search(r"➟\s*\[([^\]]*)\]?(.*)", text)
+        tokens = [token.strip() for token in match.group(1).split("/")] if match else []
+        lowered = {token.casefold() for token in tokens}
+        details: dict[str, str | list[str] | bool] = {}
+
+        resolution = header_resolution
+        for token in tokens:
+            if token_resolution := cls.resolution_from_label(token):
+                resolution = token_resolution
+                break
+        if resolution:
+            details["res"] = resolution
+
+        if "remux" in lowered:
+            details["type"] = "Remux"
+        elif lowered & {"bd25", "bd50", "bd66", "bd100", "dvd5", "dvd9", "m2ts", "iso", "vob"}:
+            details["type"] = "Full Disc"
+        elif "web-dl" in lowered:
+            details["type"] = "WEB-DL"
+        elif "webrip" in lowered:
+            details["type"] = "WEBRip"
+        elif "brrip" in lowered:
+            details["type"] = "BRRip"
+        elif "blu-ray" in lowered:
+            details["type"] = "Encode"
+        elif "dvdrip" in lowered:
+            details["type"] = "DVDRip"
+        elif lowered & {"hdtv", "pdtv", "tvrip"}:
+            details["type"] = "HDTV"
+
+        flags = [flag for token, flag in (("dolby vision", "DV"), ("hdr10+", "HDR10+"), ("hdr10", "HDR10"), ("hdr", "HDR10"), ("hlg", "HLG")) if token in lowered]
+        if flags:
+            details["flags"] = list(dict.fromkeys(flags))
+        if match and re.search(r"\bINTERNAL\b", match.group(2)):
+            details["internal"] = True
+        if audio_label:
+            details["bjs_audio"] = audio_label
+        return details
+
     async def confirm_audio_conflict(self, meta: Meta, upload_audio: str, existing: str) -> bool:
         """Let an attended user upload anyway when the tracker seems to have a better audio version."""
         message = f"{self.tracker}: A {existing} version of this release seems to exist, so a {upload_audio} upload may not be allowed."
@@ -1185,8 +1257,8 @@ class BJShare:
         logger.info(f"{self.tracker}: Skipping {upload_audio} upload because a {existing} version already exists.")
         return False
 
-    async def search_existing(self, meta: Meta) -> list[dict[str, str | list[str]]]:
-        dupes: list[dict[str, str | list[str]]] = []
+    async def search_existing(self, meta: Meta) -> list[dict[str, str | list[str] | bool]]:
+        dupes: list[dict[str, str | list[str] | bool]] = []
         category = meta.category
         title = meta.title
         if category == "BOOK" and meta.title:
@@ -1302,8 +1374,20 @@ class BJShare:
             BJShare.database_creator = self.get_database_credits(soup, "creator")
             BJShare.database_cast = self.get_database_credits(soup, "cast")
 
+            audio_label: str | None = None
+            header_resolution: str | None = None
             for row in torrent_details_table.find_all("tr"):
                 row_id = row.get("id")
+                row_classes = row.get("class") or ()
+                cells = [cell for cell in row.find_all("td", recursive=False) if isinstance(cell, Tag)]
+                audio_cell = next((cell for cell in cells if "audio_header" in (cell.get("class") or ())), None)
+                if audio_cell is not None:
+                    audio_label = self.audio_label(audio_cell.get_text(" ", strip=True))
+                    header_resolution = None
+                    continue
+                if "resolution_header" in row_classes:
+                    header_resolution = self.resolution_from_label(row.get_text(" ", strip=True))
+                    continue
                 if isinstance(row_id, str) and row_id.startswith("torrent") and not row_id.startswith("torrent_"):
                     torrent_id = row_id.replace("torrent", "")
                     if not torrent_id:
@@ -1343,7 +1427,7 @@ class BJShare:
                         names.append(BJShare.database_title.strip())
 
                     for n in names:
-                        dupe_entry: dict[str, str | list[str]] = {
+                        dupe_entry: dict[str, str | list[str] | bool] = {
                             "name": n,
                             "size": size,
                             "link": link,
@@ -1354,6 +1438,8 @@ class BJShare:
                             dupe_entry["files"] = [n]
                         if category == "BOOK":
                             dupe_entry["type"] = row_type
+                        if category in ("TV", "MOVIE"):
+                            dupe_entry.update(self.release_details(row, header_resolution, audio_label))
                         dupes.append(dupe_entry)
 
         elif torrent_search_table:

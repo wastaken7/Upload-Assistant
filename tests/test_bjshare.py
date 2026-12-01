@@ -709,3 +709,51 @@ def test_get_torrent_metadata_stops_when_redirected_to_login():
 
     assert result == (0, 0, 0, 0, "", None, None, [], None)  # noqa: S101
     assert len(tracker.session.calls) == 1  # noqa: S101
+
+
+def test_search_existing_reads_release_details_from_movie_page():
+    rows = (
+        '<tr class="group_torrent audio_header"><td class="audio_header edition_info"><strong>Torrents Dual Áudios</strong></td></tr>'
+        '<tr class="resolution_header"><td>Full HD (1080p)</td></tr>'
+        '<tr id="torrent100" class="torrent_row group_torrent" data-torrentname="Filme.Ficticio.2019.AMZN.WEB-DL.DDP5.1.H.264-Example.mkv">'
+        '<td>[ | | ] ➟ [MKV / H.264 / WEB-DL / AMAZON / EXAMPLE / FREE] INTERNAL</td><td class="number_column nobr">5.83 GiB</td></tr>'
+        '<tr class="resolution_header"><td>Ultra High Definition (4K / 2160p)</td></tr>'
+        '<tr id="torrent101" class="torrent_row group_torrent" data-torrentname="Fictional.Film.2019.2160p.BluRay.REMUX.DV.HEVC-Example.mkv">'
+        '<td>[ | | ] ➟ [MKV / H.265 / Blu-ray / Remux / Dolby Vision / HDR10 / FREE]</td><td class="number_column nobr">60 GiB</td></tr>'
+    )
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "", torrent_rows=rows)
+
+    dupes = asyncio.run(tracker.search_existing(meta))
+
+    assert [(dupe["res"], dupe["type"], dupe.get("internal", False), dupe["bjs_audio"]) for dupe in dupes] == [  # noqa: S101
+        ("1080p", "WEB-DL", True, "Dual Áudio"),
+        ("2160p", "Remux", False, "Dual Áudio"),
+    ]
+    assert dupes[1]["flags"] == ["DV", "HDR10"]  # noqa: S101
+
+
+def test_release_details_reads_series_resolution_tags():
+    row = BeautifulSoup('<tr><td>➟ [MKV / x264 / WEB-DL / Full HD / NETFLIX / FREE]</td></tr>', "html.parser").find("tr")
+
+    assert BJShare.release_details(row, None, "Legendado") == {"res": "1080p", "type": "WEB-DL", "bjs_audio": "Legendado"}  # noqa: S101
+
+
+@pytest.mark.parametrize("res, kept", [("1080p", True), ("720p", False), (None, False)])
+def test_filter_dupes_uses_listed_resolution_when_name_has_none(res, kept):
+    from src.dupe_checking import DupeChecker
+
+    meta = Meta(
+        {
+            "category": "MOVIE",
+            "type": "WEBDL",
+            "resolution": "1080p",
+            "name": "Fictional Film 2019 1080p AMZN WEB-DL DD+ 5.1 H.264-Example",
+            "uuid": "Fictional.Film.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-Example",
+            "filelist": ["Fictional.Film.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-Example.mkv"],
+        }
+    )
+    candidate = {"name": "Filme.Ficticio.2019.AMZN.WEB-DL.DDP5.1.H.264-Other.mkv", "size": "5.83 GiB", "id": "100", "res": res}
+
+    result = asyncio.run(DupeChecker({"DEFAULT": {}}).filter_dupes([candidate], meta, "BJSHARE"))
+
+    assert bool(result) is kept  # noqa: S101
