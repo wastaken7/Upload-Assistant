@@ -87,3 +87,21 @@ def tracker_directory(link_target: str | Path, link_dir_name: str, tracker: str)
     if unsafe_name:
         raise ValueError(f"Invalid tracker link directory name: {directory_name!r}")
     return Path(link_target) / directory_name
+
+
+def single_file_content_path(path: str, torrent_name: str | None, single_file: bool, filelist: object) -> str:
+    """Return the on-disk content path a client should seed from.
+
+    A release folder holding one video becomes a single-file torrent, so the
+    client must be pointed at the folder containing that file, not the folder's
+    parent. Clients take the parent of the returned path as the download directory.
+    """
+    if not single_file or not path or not Path(path).is_dir():
+        return path
+    files = coerce_str_list(filelist)
+    for file in files:
+        if torrent_name and Path(file).name == torrent_name:
+            return file
+    if torrent_name:
+        return str(Path(path) / torrent_name)
+    return files[0] if files else path
