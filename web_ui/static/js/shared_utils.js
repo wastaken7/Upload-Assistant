@@ -10,6 +10,7 @@
     book: "book-open",
     changelog: "history",
     config: "sliders-horizontal",
+    debug: "file-search",
     "file-structure": "folder",
     gamepad: "gamepad-2",
     help: "circle-help",
