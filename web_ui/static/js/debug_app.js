@@ -31,7 +31,38 @@ const DEBUG_TOOLS = [
     description:
       "See how Upload Assistant reads a release name: title, year, group, season and episode, source and more. Nothing is uploaded and no files are read.",
   },
+  {
+    id: "upload-preview",
+    label: "Upload preview",
+    description:
+      "Run a release through every step without uploading: per-tracker names, upload fields, duplicate checks and tracker rules. Screenshots, image hosting, torrent hashing and seeding are skipped, so it finishes quickly.",
+  },
 ];
+
+// A debug run never uploads; the rest skips the slow steps a preview does not need.
+const PREVIEW_ARGS = [
+  "--debug",
+  "--screens",
+  "0",
+  "--skip-imagehost-upload",
+  "--no-seed",
+  "--nohash",
+];
+
+// Quote an argument that contains spaces, the way the Upload page's argument box expects.
+const quoteArg = (value) =>
+  /\s/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+
+const buildPreviewArgs = (trackers, extraArgs) => {
+  const args = [...PREVIEW_ARGS];
+  const trackerList = trackers
+    .split(/[\s,]+/)
+    .map((tracker) => tracker.trim().toUpperCase())
+    .filter(Boolean);
+  if (trackerList.length) args.push("--trackers", trackerList.join(","));
+  const extra = extraArgs.trim();
+  return [...args.map(quoteArg), ...(extra ? [extra] : [])].join(" ");
+};
 
 const UA_FIELDS = [
   ["category", "Category"],
@@ -291,6 +322,87 @@ function NameCheck() {
   );
 }
 
+function UploadPreview() {
+  const [path, setPath] = useState("");
+  const [trackers, setTrackers] = useState("");
+  const [extraArgs, setExtraArgs] = useState("");
+  const [error, setError] = useState("");
+  const args = buildPreviewArgs(trackers, extraArgs);
+
+  const openPreview = (event) => {
+    event.preventDefault();
+    const releasePath = path.trim();
+    if (!releasePath) return;
+    if (!window.UAUploadHandoff.offer(releasePath, Date.now(), args)) {
+      setError(
+        "This browser blocked session storage, so the preview cannot be handed to the Upload page.",
+      );
+      return;
+    }
+    window.location = `${APP_BASE}/`;
+  };
+
+  return (
+    <form onSubmit={openPreview} className="grid max-w-3xl gap-3">
+      <label className="grid gap-1 text-sm">
+        <span className="font-medium">Release path</span>
+        <input
+          type="text"
+          value={path}
+          onChange={(event) => setPath(event.target.value)}
+          placeholder="/media/Example.Movie.2020.1080p.BluRay.x264-GROUP"
+          spellCheck={false}
+          autoComplete="off"
+          className="ua-stats-control w-full rounded-xl px-3 py-2 font-mono text-sm"
+        />
+      </label>
+      <label className="grid gap-1 text-sm">
+        <span className="font-medium">Trackers (optional)</span>
+        <input
+          type="text"
+          value={trackers}
+          onChange={(event) => setTrackers(event.target.value)}
+          placeholder="Leave empty for your default trackers, e.g. AITHER, BLU"
+          spellCheck={false}
+          autoComplete="off"
+          className="ua-stats-control w-full rounded-xl px-3 py-2 font-mono text-sm"
+        />
+      </label>
+      <label className="grid gap-1 text-sm">
+        <span className="font-medium">Extra arguments (optional)</span>
+        <input
+          type="text"
+          value={extraArgs}
+          onChange={(event) => setExtraArgs(event.target.value)}
+          placeholder="--tmdb 603"
+          spellCheck={false}
+          autoComplete="off"
+          className="ua-stats-control w-full rounded-xl px-3 py-2 font-mono text-sm"
+        />
+      </label>
+      <div className="ua-stats-panel rounded-xl p-3 text-sm">
+        <p className="opacity-60">Runs on the Upload page with</p>
+        <code className="mt-1 block break-words font-mono">{args}</code>
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-red-500">
+          {error}
+        </p>
+      )}
+      <div>
+        <button
+          type="submit"
+          disabled={!path.trim()}
+          className="ua-stats-control inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-40"
+        >
+          <AssetIcon name="upload" className="h-4 w-4" />
+          Open preview on the Upload page
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function DebugApp() {
   const [isDarkMode, setIsDarkMode] = useState(window.getUAStoredTheme);
   const [colorTheme, setColorTheme] = useState(window.getUAStoredColorTheme);
@@ -368,6 +480,7 @@ function DebugApp() {
         <section className="mt-4" aria-label={tool.label}>
           <p className="mb-4 text-sm opacity-70">{tool.description}</p>
           {tool.id === "name-check" && <NameCheck />}
+          {tool.id === "upload-preview" && <UploadPreview />}
         </section>
       </main>
     </div>

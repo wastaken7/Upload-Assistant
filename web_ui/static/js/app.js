@@ -7098,8 +7098,10 @@ function AudionutsUAGUI() {
     // Take it before waiting for the server, and fill the first tab (the one
     // shown now) right away, so later edits are kept and restoring sessions
     // or drafts does not replace that tab.
-    const handoffPath = window.UAUploadHandoff?.take() || "";
+    const handoff = window.UAUploadHandoff?.takeRun() || { path: "", args: "" };
+    const handoffPath = handoff.path;
     if (handoffPath) handlePathInputChange(handoffPath);
+    if (handoffPath && handoff.args) setCustomArgs(handoff.args);
     let sessions = [];
     try {
       const response = await apiFetch(`${API_BASE}/sessions`, {
