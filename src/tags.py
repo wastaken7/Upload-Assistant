@@ -15,6 +15,11 @@ guessit_module = import_module("guessit")
 GuessitFn = Callable[[str, dict[str, Any] | None], dict[str, Any]]
 _TECHNICAL_HYPHEN_PREFIXES = {"blu", "dts", "web"}
 
+# A release group never contains a year or a resolution. When the text after a
+# hyphen does, the hyphen belongs to the title (e.g. "X-Men.2000.1080p...") and
+# the release has no group.
+_RELEASE_DETAIL_TOKEN = re.compile(r"(?:^|[ .])(?:(?:19|20)\d{2}|\d{3,4}[pi])(?=$|[ .])", re.IGNORECASE)
+
 # Trailing bracket/parenthesis forms the generic group regex also accepts.
 _GROUP_SUFFIX = r"(?:\[.+\])?\)?(?:\s\[.+\])?$"
 
@@ -118,7 +123,8 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False) -> st
             release_group = non_anime_match.group(1).strip()
             hyphen_idx = non_anime_match.start() - 1
             technical_prefix_match = re.search(r"([A-Za-z]+)$", basename_stripped[:hyphen_idx])
-            if technical_prefix_match and technical_prefix_match.group(1).casefold() in _TECHNICAL_HYPHEN_PREFIXES:
+            is_technical_hyphen = bool(technical_prefix_match and technical_prefix_match.group(1).casefold() in _TECHNICAL_HYPHEN_PREFIXES)
+            if is_technical_hyphen or _RELEASE_DETAIL_TOKEN.search(release_group):
                 release_group = None
 
             # Prevent misinterpreting "Author - Title" space-hyphen-space separators as release groups
