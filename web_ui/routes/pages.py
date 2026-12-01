@@ -174,7 +174,9 @@ def login_recovery():
     persisted = _load_user_record()
     # If a persisted user exists, require those credentials + recovery code
     if persisted:
-        if username and password and recovery_code and _consume_recovery_code(recovery_code) and auth_mod.verify_user(username, password):
+        # Check the password first: consuming the single-use code is a side effect,
+        # and a mistyped password must not burn it.
+        if username and password and recovery_code and auth_mod.verify_user(username, password) and _consume_recovery_code(recovery_code):
             _mark_session_authenticated(username)
             if remember:
                 session.permanent = True
