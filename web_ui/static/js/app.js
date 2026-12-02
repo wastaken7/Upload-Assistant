@@ -272,17 +272,36 @@ const uploadTabFormHasSelection = (form) =>
   );
 
 /**
- * Find another tab that runs or ran `path`. A running or scheduled tab wins
- * over a finished one; among equals the newest (rightmost) tab is used.
+ * Compare form for release paths: a typed "/media/Release/" matches the
+ * browser's "/media/Release", and Windows paths ignore case and slash style
+ * (the server reports them normalized that way).
  */
-const findUploadTabForPath = (tabs, runtimes, path, excludeId) => {
+const uploadPathKey = (path) => {
+  let key = String(path || "");
+  if (/^[A-Za-z]:|\\/.test(key)) key = key.replace(/\//g, "\\").toLowerCase();
+  const trimmed = key.replace(/[\\/]+$/, "");
+  return trimmed && !/^[a-z]:$/.test(trimmed) ? trimmed : key;
+};
+
+/** True when a tab's recorded release paths include `path`. */
+const uploadTabRanPath = (runtime, path) => {
+  const key = uploadPathKey(path);
+  return Boolean(runtime?.paths?.some((item) => uploadPathKey(item) === key));
+};
+
+/**
+ * Find the tab that runs or ran `path`. A running or scheduled tab wins over a
+ * finished one; among equals the newest (rightmost) tab is used. A tab whose
+ * run never started (no result) does not count.
+ */
+const findUploadTabForPath = (tabs, runtimes, path) => {
   let finished = "";
   for (let i = tabs.length - 1; i >= 0; i -= 1) {
     const { id } = tabs[i];
     const runtime = runtimes.get(id);
-    if (id === excludeId || !runtime?.paths?.includes(path)) continue;
+    if (!uploadTabRanPath(runtime, path)) continue;
     if (runtime.run.isExecuting) return id;
-    if (!finished) finished = id;
+    if (!finished && runtime.result) finished = id;
   }
   return finished;
 };
@@ -3451,6 +3470,9 @@ function AudionutsUAGUI() {
   const runGuiAnswerRef = useRef(null);
   const isSendingInputRef = useRef(false);
   const activeTabIdRef = useRef("tab-1");
+  // The tab list as last rendered, for code that runs after an await.
+  const uploadTabsRef = useRef(uploadTabs);
+  uploadTabsRef.current = uploadTabs;
   const uploadTabCounterRef = useRef(1);
   // Saved drafts that did not fit in the tab limit when the page loaded; kept
   // in storage so a later load restores them once tabs are free.
@@ -6967,6 +6989,24 @@ function AudionutsUAGUI() {
     }).catch((error) => console.error("Failed to dismiss session:", error));
   };
 
+  /** Why --descfile / --desclink cannot be used as entered, or "" when they can. */
+  const getDescriptionArgsError = () => {
+    if (hasDescFile) {
+      if (!descFilePath)
+        return "Error: Please select or enter a description file path when using --descfile";
+      const pathValidation = isValidDescFilePath(descFilePath);
+      if (!pathValidation.valid)
+        return `Error: Invalid description file: ${pathValidation.error}`;
+    }
+    if (hasDescLink) {
+      if (!descLinkUrl)
+        return "Error: Please enter a description URL when using --desclink";
+      if (!isValidUrl(descLinkUrl))
+        return "Error: Please enter a valid paste URL for --desclink (pastebin, hastebin, etc.)";
+    }
+    return "";
+  };
+
   const executeSinglePath = async (
     path,
     newSessionId,
@@ -6979,34 +7019,8 @@ function AudionutsUAGUI() {
       appendSystemMessage(message, "error", tabId);
       return false;
     };
-    // Validate --descfile: must have a valid description file path
-    if (hasDescFile) {
-      if (!descFilePath) {
-        return reportError(
-          "Error: Please select or enter a description file path when using --descfile",
-        );
-      }
-      const pathValidation = isValidDescFilePath(descFilePath);
-      if (!pathValidation.valid) {
-        return reportError(
-          `Error: Invalid description file: ${pathValidation.error}`,
-        );
-      }
-    }
-
-    // Validate --desclink: must have a valid URL
-    if (hasDescLink) {
-      if (!descLinkUrl) {
-        return reportError(
-          "Error: Please enter a description URL when using --desclink",
-        );
-      }
-      if (!isValidUrl(descLinkUrl)) {
-        return reportError(
-          "Error: Please enter a valid paste URL for --desclink (pastebin, hastebin, etc.)",
-        );
-      }
-    }
+    const descriptionError = getDescriptionArgsError();
+    if (descriptionError) return reportError(descriptionError);
 
     const runtime = getTabRuntime(tabId);
     // The tab was closed while its queue was being prepared.
@@ -7172,6 +7186,10 @@ function AudionutsUAGUI() {
         isExecuting: Boolean(session.running),
       };
       runtime.sessionRecord = String(session.session_id);
+      // The release paths it ran, so a file browser click still finds this tab.
+      runtime.paths = Array.isArray(session.paths)
+        ? session.paths.map(String)
+        : [];
       runtime.scheduled = Boolean(session.scheduled);
       runtime.awaiting = Boolean(session.awaiting_input);
       if (!session.running)
@@ -7329,6 +7347,12 @@ function AudionutsUAGUI() {
       }
       const runtime = getTabRuntime(tabId);
       if (!runtime) return;
+      // A run that is refused here never starts, so the tab keeps its old paths.
+      const descriptionError = getDescriptionArgsError();
+      if (descriptionError) {
+        appendSystemMessage(descriptionError, "error", tabId);
+        return;
+      }
       runtime.paths = items.map((item) => item.path);
       runtime.output.replaceChildren();
       resetRunGui(tabId);
@@ -7378,8 +7402,20 @@ function AudionutsUAGUI() {
           sessionId: "",
           progressItems: [],
         });
-        // Stopping an upload early closes its tab; its items stay selected.
-        await closeUploadTab(tabId, { keepArguments: true });
+        // Stopping an upload early closes its tab; its items and arguments stay
+        // selected. The kill request took time, so if another tab is shown now,
+        // keep what this tab had parked when it was left.
+        const form =
+          tabId === activeTabIdRef.current
+            ? {
+                selectedPath,
+                selectedPaths,
+                manualPathsText,
+                customArgs,
+                selectedArgumentPreset,
+              }
+            : runtime.view.form;
+        await closeUploadTab(tabId, { form });
         return;
       } catch (error) {
         console.error("Failed to kill process:", error);
@@ -7459,13 +7495,9 @@ function AudionutsUAGUI() {
   /** Jump to another tab that runs or ran `path`; true when it switched. */
   const openUploadTabForPath = (path) => {
     if (screenshotMode) return false;
-    const tabId = findUploadTabForPath(
-      uploadTabs,
-      tabRuntimeRef.current,
-      path,
-      activeTabIdRef.current,
-    );
-    if (!tabId) return false;
+    const tabId = findUploadTabForPath(uploadTabs, tabRuntimeRef.current, path);
+    // The visible tab is the best match: stay on it and let the click select.
+    if (!tabId || tabId === activeTabIdRef.current) return false;
     switchUploadTab(tabId);
     if (isMobile) setActivePanel("main");
     return true;
@@ -7481,17 +7513,62 @@ function AudionutsUAGUI() {
     const tabId = activeTabIdRef.current;
     const runtime = getTabRuntime(tabId);
     if (!runtime || runtime.run.isExecuting || !runtime.result) return;
-    if (runtime.paths.includes(path)) return;
-    const index = uploadTabs.findIndex((tab) => tab.id === tabId);
-    if (index === -1) return;
+    // Without its paths (a session from an older server) the tab may well have
+    // run this item, so its results are kept.
+    if (!runtime.paths.length || uploadTabRanPath(runtime, path)) return;
+    // A queue ticked for the next run (not the one that finished) goes along.
+    const queuedNext =
+      manualPathsText === null &&
+      selectedPaths.length > 1 &&
+      !(
+        selectedPaths.length === runtime.paths.length &&
+        selectedPaths.every((item) => uploadTabRanPath(runtime, item.path))
+      );
+    replaceUploadTabInPlace(tabId, {
+      // The next upload keeps the arguments typed for the last one (e.g. --anon).
+      args: { customArgs, selectedArgumentPreset },
+      selection: queuedNext
+        ? { selectedPath, selectedPaths, manualPathsText }
+        : null,
+    });
+  };
+
+  /**
+   * Swap a tab, in place, for a fresh one that gets `args` and `selection`;
+   * the fresh tab is shown if the old one was. Reads the current tab list, so
+   * it is safe after an await.
+   */
+  const replaceUploadTabInPlace = (
+    tabId,
+    { args = null, selection = null },
+  ) => {
+    const tab = uploadTabsRef.current.find((item) => item.id === tabId);
+    if (!tab) return;
     dismissTabSession(tabId);
-    const replacement = createEmptyUploadTab(uploadTabs[index].number);
-    // The next upload keeps the arguments typed for the last one (e.g. --anon).
-    carryTabArguments(replacement.id, { customArgs, selectedArgumentPreset });
-    switchUploadTab(replacement.id);
+    const replacement = createEmptyUploadTab(tab.number);
+    carryTabArguments(replacement.id, args);
+    carryTabSelection(replacement.id, selection);
+    if (tabId === activeTabIdRef.current) switchUploadTab(replacement.id);
     tabRuntimeRef.current.delete(tabId);
     setUploadTabs((tabs) =>
-      tabs.map((tab) => (tab.id === tabId ? replacement : tab)),
+      tabs.map((item) => (item.id === tabId ? replacement : item)),
+    );
+  };
+
+  /**
+   * True when tab `targetId` can take a closing tab's selection and arguments
+   * whole: it is free, with no selection, and no arguments of its own when
+   * arguments are being carried.
+   */
+  const canTakeTabForm = (targetId, selection, args) => {
+    const hasArgs = (form) =>
+      Boolean(form?.customArgs || form?.selectedArgumentPreset);
+    if (!uploadTabFormHasSelection(selection) && !hasArgs(args)) return true;
+    const target = getTabRuntime(targetId);
+    if (!target || target.run.isExecuting) return false;
+    const { form } = target.view;
+    return (
+      !uploadTabFormHasSelection(form) && !(hasArgs(args) && hasArgs(form))
     );
   };
 
@@ -7526,40 +7603,51 @@ function AudionutsUAGUI() {
   };
 
   /**
-   * Close a tab. `keepArguments` (used when Kill stops an upload) also moves its
-   * Additional Arguments to the tab shown next, so re-running keeps them; a
-   * plain close or reset clears them as before.
+   * Close a tab. Kill passes the tab's `form`: its items and Additional
+   * Arguments move to the tab shown next, or, when that tab cannot take them
+   * whole, the killed tab is reset in place so nothing is lost. A plain close
+   * keeps the visible selection but clears the arguments as before.
    */
-  const closeUploadTab = async (tabId, { keepArguments = false } = {}) => {
+  const closeUploadTab = async (tabId, { form = null } = {}) => {
     setPendingCloseTabId("");
     const runtime = getTabRuntime(tabId);
-    const index = uploadTabs.findIndex((tab) => tab.id === tabId);
+    // Read the current list: Kill gets here after an await.
+    const tabs = uploadTabsRef.current;
+    const index = tabs.findIndex((tab) => tab.id === tabId);
     if (!runtime || index === -1) return;
     if (!runtime.run.isExecuting) dismissTabSession(tabId);
     // Only the visible tab's selection is on screen; a background close changes nothing.
     const isActive = tabId === activeTabIdRef.current;
-    const selection = isActive
-      ? { selectedPath, selectedPaths, manualPathsText }
+    const source =
+      form ||
+      (isActive ? { selectedPath, selectedPaths, manualPathsText } : null);
+    const selection = source
+      ? {
+          selectedPath: source.selectedPath || "",
+          selectedPaths: source.selectedPaths || [],
+          manualPathsText: source.manualPathsText ?? null,
+        }
       : null;
-    const args =
-      isActive && keepArguments ? { customArgs, selectedArgumentPreset } : null;
-    if (uploadTabs.length <= 1) {
+    const args = form
+      ? {
+          customArgs: form.customArgs || "",
+          selectedArgumentPreset: form.selectedArgumentPreset || "",
+        }
+      : null;
+    const neighbor = isActive ? tabs[index + 1] || tabs[index - 1] : null;
+    const keepInPlace =
+      form && !(neighbor && canTakeTabForm(neighbor.id, selection, args));
+    if (tabs.length <= 1 || keepInPlace) {
       // The bar always keeps one tab, so "closing" the last one resets it.
-      const replacement = createEmptyUploadTab(uploadTabs[index].number);
-      carryTabArguments(replacement.id, args);
-      carryTabSelection(replacement.id, selection);
-      switchUploadTab(replacement.id);
-      tabRuntimeRef.current.delete(tabId);
-      setUploadTabs([replacement]);
+      replaceUploadTabInPlace(tabId, { args, selection });
     } else {
-      if (tabId === activeTabIdRef.current) {
-        const neighbor = uploadTabs[index + 1] || uploadTabs[index - 1];
+      if (neighbor) {
         carryTabArguments(neighbor.id, args);
         carryTabSelection(neighbor.id, selection);
         switchUploadTab(neighbor.id);
       }
       tabRuntimeRef.current.delete(tabId);
-      setUploadTabs((tabs) => tabs.filter((tab) => tab.id !== tabId));
+      setUploadTabs((current) => current.filter((tab) => tab.id !== tabId));
     }
     if (!runtime.run.isExecuting) return;
     try {

@@ -121,10 +121,14 @@ function setup() {
     "saveUploadTabDrafts",
     "setUploadTabTitle",
     "uploadTabFormHasSelection",
+    "uploadPathKey",
+    "uploadTabRanPath",
     "findUploadTabForPath",
     "openUploadTabForPath",
     "carryTabSelection",
     "replaceFinishedUploadTab",
+    "replaceUploadTabInPlace",
+    "canTakeTabForm",
     "carryTabArguments",
     "clearTerminal",
   ]) {
@@ -137,6 +141,11 @@ function setup() {
   context.uploadTabs = [{ id: "tab-1", number: 1, title: "", status: "idle" }];
   context.activeTabId = "tab-1";
   context.activeTabIdRef = { current: "tab-1" };
+  context.uploadTabsRef = {
+    get current() {
+      return context.uploadTabs;
+    },
+  };
   context.uploadTabCounterRef = { current: 1 };
   context.tabRuntimeRef = {
     current: new Map([["tab-1", context.createUploadTabRuntime()]]),
@@ -387,23 +396,61 @@ const ranPaths = (context, id, paths, status) => {
   else runtime.result = status;
 };
 
-test("a running tab is preferred over a finished one, and the visible tab is skipped", () => {
+test("a running tab is preferred over a finished one, then the newest finished", () => {
   const context = setup();
   context.addUploadTab();
   context.addUploadTab();
   ranPaths(context, "tab-1", ["/media/a.mkv"], "done");
   ranPaths(context, "tab-2", ["/media/a.mkv"], "running");
-  ranPaths(context, "tab-3", ["/media/a.mkv"], "done");
-  const find = (path, exclude) =>
+  ranPaths(context, "tab-3", ["/media/a.mkv", "/media/b.mkv"], "done");
+  const find = (path) =>
     context.findUploadTabForPath(
       context.uploadTabs,
       context.tabRuntimeRef.current,
       path,
-      exclude,
     );
-  assert.equal(find("/media/a.mkv", "tab-1"), "tab-2");
-  assert.equal(find("/media/a.mkv", "tab-2"), "tab-3");
-  assert.equal(find("/media/other.mkv", "tab-1"), "");
+  assert.equal(find("/media/a.mkv"), "tab-2");
+  assert.equal(find("/media/b.mkv"), "tab-3");
+  assert.equal(find("/media/other.mkv"), "");
+});
+
+test("the newest finished tab stays shown instead of alternating with an older one", () => {
+  const context = setup();
+  context.addUploadTab();
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "done");
+  ranPaths(context, "tab-2", ["/media/a.mkv"], "done");
+
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), false);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+  context.switchUploadTab("tab-1");
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), true);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+});
+
+test("a typed trailing separator still matches the tab that ran the folder", () => {
+  const context = setup();
+  context.addUploadTab();
+  ranPaths(context, "tab-2", ["/media/Release/"], "done");
+  context.switchUploadTab("tab-1");
+  assert.equal(context.openUploadTabForPath("/media/Release"), true);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+
+  assert.equal(context.uploadPathKey("/"), "/");
+  assert.equal(
+    context.uploadPathKey("C:/Media/Release/"),
+    "c:\\media\\release",
+  );
+  assert.equal(context.uploadPathKey("C:\\"), "c:\\");
+});
+
+test("a tab whose run never started does not claim the paths", () => {
+  const context = setup();
+  context.addUploadTab();
+  // Paths without a result or a running session: the run was refused.
+  context.getTabRuntime("tab-2").paths = ["/media/a.mkv"];
+  context.switchUploadTab("tab-1");
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), false);
+  assert.equal(context.activeTabIdRef.current, "tab-1");
 });
 
 test("clicking an item jumps to the tab that ran it, including a queue tab", () => {
@@ -583,6 +630,101 @@ test("killing an upload never overwrites a neighbour's own arguments", async () 
   ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
 
   await context.clearTerminal();
-  assert.equal(context.activeTabIdRef.current, "tab-2");
-  assert.equal(context.customArgs, "--debug");
+  // tab-2 cannot take --anon whole, so the killed tab is reset in place.
+  assert.equal(context.uploadTabs.length, 2);
+  assert.equal(context.uploadTabs[1].id, "tab-2");
+  assert.notEqual(context.activeTabIdRef.current, "tab-1");
+  assert.notEqual(context.activeTabIdRef.current, "tab-2");
+  assert.equal(context.customArgs, "--anon");
+  assert.equal(context.getTabRuntime("tab-2").view.form.customArgs, "--debug");
+});
+
+test("killing an upload next to a busy tab keeps its items and arguments in place", async () => {
+  const context = setup();
+  context.addUploadTab();
+  ranPaths(context, "tab-2", ["/media/other.mkv"], "running");
+  context.switchUploadTab("tab-1");
+  context.selectedPath = "/media/a.mkv";
+  context.selectedPaths = [{ path: "/media/a.mkv", args: "" }];
+  context.customArgs = "--anon";
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+  await context.clearTerminal();
+  const ids = context.uploadTabs.map((tab) => tab.id);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[1], "tab-2");
+  assert.equal(context.activeTabIdRef.current, ids[0]);
+  assert.equal(context.uploadTabs[0].number, 1);
+  assert.equal(context.selectedPath, "/media/a.mkv");
+  assert.equal(context.customArgs, "--anon");
+  assert.equal(context.getTabRuntime("tab-2").run.isExecuting, true);
+});
+
+test("a tab added while a kill is pending stays in the tab bar", async () => {
+  const context = setup();
+  context.selectedPath = "/media/a.mkv";
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+  let finishKill;
+  context.apiFetch = (url, options) => {
+    context.kills.push([url, JSON.parse(options.body).session_id]);
+    return new Promise((resolve) => {
+      finishKill = () => resolve({ ok: true });
+    });
+  };
+
+  const killing = context.clearTerminal();
+  context.addUploadTab();
+  const added = context.activeTabIdRef.current;
+  finishKill();
+  await killing;
+
+  const ids = context.uploadTabs.map((tab) => tab.id);
+  assert.equal(ids.length, 2);
+  assert.ok(ids.includes(added));
+  assert.ok(!ids.includes("tab-1"));
+  // The new tab stays shown; the killed tab keeps its item in the background.
+  assert.equal(context.activeTabIdRef.current, added);
+  const reset = context.getTabRuntime(ids.find((id) => id !== added));
+  assert.equal(reset.view.form.selectedPath, "/media/a.mkv");
+});
+
+test("a queue ticked on a finished tab moves to the replacement tab", () => {
+  const context = setup();
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "done");
+  context.selectedPath = "/media/b.mkv";
+  context.selectedPaths = [
+    { path: "/media/b.mkv", args: "" },
+    { path: "/media/c.mkv", args: "" },
+  ];
+
+  context.replaceFinishedUploadTab("/media/folder");
+  assert.notEqual(context.activeTabIdRef.current, "tab-1");
+  assert.deepEqual(plain(context.selectedPaths.map((item) => item.path)), [
+    "/media/b.mkv",
+    "/media/c.mkv",
+  ]);
+});
+
+test("the queue that just finished is not carried to the replacement tab", () => {
+  const context = setup();
+  ranPaths(context, "tab-1", ["/media/a.mkv", "/media/b.mkv"], "done");
+  context.selectedPaths = [
+    { path: "/media/a.mkv", args: "" },
+    { path: "/media/b.mkv", args: "" },
+  ];
+
+  context.replaceFinishedUploadTab("/media/c.mkv");
+  assert.notEqual(context.activeTabIdRef.current, "tab-1");
+  assert.deepEqual(plain(context.selectedPaths), []);
+});
+
+test("a restored tab without its paths keeps its results when an item is picked", () => {
+  const context = setup();
+  const runtime = context.getTabRuntime("tab-1");
+  runtime.result = "done";
+  runtime.sessionRecord = "restored-session";
+
+  context.replaceFinishedUploadTab("/media/a.mkv");
+  assert.equal(context.activeTabIdRef.current, "tab-1");
+  assert.deepEqual(plain(context.kills), []);
 });
