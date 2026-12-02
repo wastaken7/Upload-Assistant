@@ -14,6 +14,7 @@ from rich.markup import escape
 
 from src import webui_events
 from src.console import logger
+from src.exceptions import TrackerRuleError
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.release_locks import release_image_lock
@@ -83,8 +84,7 @@ class Cinematik(UNIT3D):
 
     async def get_additional_checks(self, meta: Meta) -> bool:
         if not meta.is_disc:
-            logger.info(f"{self.tracker}: [red]Only disc-based content allowed at Cinematik")
-            return False
+            raise TrackerRuleError("not a disc; tracker only accepts disc-based content")
 
         return True
 

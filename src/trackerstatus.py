@@ -13,6 +13,7 @@ from src import webui_events
 from src.cleanup import cleanup_manager
 from src.console import logger, prompt_in_thread
 from src.dupe_checking import DupeChecker
+from src.exceptions import TrackerRuleError
 from src.imdb import imdb_manager
 from src.manual_input import is_interactive
 from src.meta import Meta
@@ -33,16 +34,30 @@ def merge_tracker_status(processed: dict[str, dict[str, Any]], existing: Mapping
     return merged
 
 
-async def run_tracker_checks(tracker: Any, meta: Meta) -> bool:
-    """Run a tracker's own upload rules (``get_additional_checks``); trackers without them pass.
-
-    The checks only report: they log why a release breaks a rule and return False.
-    Whether to upload anyway is decided by the caller.
-    """
+async def _call_tracker_checks(tracker: Any, meta: Meta) -> bool:
+    """Call ``get_additional_checks`` (sync or async); trackers without it pass. May raise TrackerRuleError."""
     check = getattr(tracker, "get_additional_checks", None)
     if check is None:
         return True
     return bool(await check(meta) if inspect.iscoroutinefunction(check) else check(meta))
+
+
+def _log_rule_skip(tracker_name: str, failure: TrackerRuleError) -> None:
+    logger.info(f"{tracker_name}: [yellow]skipped — {failure.reason}[/yellow]")
+
+
+async def run_tracker_checks(tracker: Any, meta: Meta) -> bool:
+    """Run a tracker's own upload rules (``get_additional_checks``); trackers without them pass.
+
+    The checks only report: they log why a release breaks a rule and return False,
+    or raise TrackerRuleError when the rule is certainly broken.
+    Whether to upload anyway is decided by the caller.
+    """
+    try:
+        return await _call_tracker_checks(tracker, meta)
+    except TrackerRuleError as failure:
+        _log_rule_skip(str(getattr(tracker, "tracker", type(tracker).__name__)), failure)
+        return False
 
 
 class TrackerStatusManager:
@@ -57,8 +72,14 @@ class TrackerStatusManager:
         and explaining failures.  The upload decision belongs here so every
         tracker gets the same attended/unattended behaviour.
         """
-        with webui_events.capture_tracker_checks(tracker_name, logger) as messages:
-            result = await run_tracker_checks(tracker, meta)
+        try:
+            with webui_events.capture_tracker_checks(tracker_name, logger) as messages:
+                result = await _call_tracker_checks(tracker, meta)
+        except TrackerRuleError as failure:
+            # Certain failures are not worth a question: skip like an unattended run would.
+            _log_rule_skip(tracker_name, failure)
+            meta.tracker_status.setdefault(tracker_name, {})["status_message"] = failure.reason
+            return False
         if result:
             return True
 
