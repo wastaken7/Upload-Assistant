@@ -124,6 +124,7 @@ function setup() {
     "findUploadTabForPath",
     "openUploadTabForPath",
     "carryTabSelection",
+    "replaceFinishedUploadTab",
     "clearTerminal",
   ]) {
     const node = declarations.get(name);
@@ -498,4 +499,50 @@ test("clearing a finished tab keeps it open but forgets the run", async () => {
   assert.equal(context.activeTabIdRef.current, "tab-2");
   context.switchUploadTab("tab-1");
   assert.equal(context.openUploadTabForPath("/media/a.mkv"), false);
+});
+
+test("picking a new item on a finished tab replaces that tab in place", () => {
+  const context = setup();
+  context.addUploadTab();
+  context.addUploadTab();
+  context.switchUploadTab("tab-2");
+  ranPaths(context, "tab-2", ["/media/a.mkv"], "done");
+  context.getTabRuntime("tab-2").sessionRecord = "finished-session";
+
+  context.replaceFinishedUploadTab("/media/b.mkv");
+  const ids = context.uploadTabs.map((tab) => tab.id);
+  assert.equal(ids.length, 3);
+  assert.equal(ids[0], "tab-1");
+  assert.equal(ids[2], "tab-3");
+  const fresh = context.uploadTabs[1];
+  assert.notEqual(fresh.id, "tab-2");
+  assert.equal(fresh.number, 2);
+  assert.equal(context.activeTabIdRef.current, fresh.id);
+  assert.equal(context.getTabRuntime("tab-2"), undefined);
+  assert.deepEqual(plain(context.kills), [
+    ["/api/session_dismiss", "finished-session"],
+  ]);
+});
+
+test("a failed tab is replaced too, but picking its own release keeps the results", () => {
+  const context = setup();
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "error");
+
+  context.replaceFinishedUploadTab("/media/a.mkv");
+  assert.equal(context.activeTabIdRef.current, "tab-1");
+
+  context.replaceFinishedUploadTab("/media/b.mkv");
+  assert.notEqual(context.activeTabIdRef.current, "tab-1");
+  assert.equal(context.uploadTabs.length, 1);
+});
+
+test("running and idle tabs are never replaced by picking an item", () => {
+  const context = setup();
+  context.replaceFinishedUploadTab("/media/b.mkv");
+  assert.equal(context.activeTabIdRef.current, "tab-1");
+
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+  context.replaceFinishedUploadTab("/media/b.mkv");
+  assert.equal(context.activeTabIdRef.current, "tab-1");
+  assert.deepEqual(plain(context.kills), []);
 });
