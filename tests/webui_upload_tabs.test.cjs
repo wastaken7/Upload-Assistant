@@ -688,6 +688,38 @@ test("a tab added while a kill is pending stays in the tab bar", async () => {
   assert.equal(reset.view.form.selectedPath, "/media/a.mkv");
 });
 
+test("a kill that completes late leaves a newer run in the same tab alone", async () => {
+  for (const newerSessionId of ["", "tab-1-newer"]) {
+    const context = setup();
+    context.selectedPath = "/media/a.mkv";
+    ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+    let finishKill;
+    context.apiFetch = (url, options) => {
+      context.kills.push([url, JSON.parse(options.body).session_id]);
+      return new Promise((resolve) => {
+        finishKill = () => resolve({ ok: true });
+      });
+    };
+
+    const killing = context.clearTerminal();
+    // The aborted run ends in the browser, then a new one starts in this tab
+    // (still preparing its queue, or already running).
+    context.updateTabRun("tab-1", { isExecuting: false, sessionId: "" });
+    context.updateTabRun("tab-1", {
+      isExecuting: true,
+      sessionId: newerSessionId,
+    });
+    finishKill();
+    await killing;
+
+    assert.deepEqual(plain(context.kills), [["/api/kill", "tab-1-run"]]);
+    assert.deepEqual(plain(context.uploadTabs.map((tab) => tab.id)), ["tab-1"]);
+    const runtime = context.getTabRuntime("tab-1");
+    assert.equal(runtime.run.isExecuting, true);
+    assert.equal(runtime.run.sessionId, newerSessionId);
+  }
+});
+
 test("a queue ticked on a finished tab moves to the replacement tab", () => {
   const context = setup();
   ranPaths(context, "tab-1", ["/media/a.mkv"], "done");

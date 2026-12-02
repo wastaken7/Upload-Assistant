@@ -7377,6 +7377,7 @@ function AudionutsUAGUI() {
     if (!runtime) return;
     // If a process is running, kill it first
     if (isExecuting && sessionId) {
+      const killedSessionId = sessionId;
       try {
         // Abort the SSE fetch so the client stops processing incoming events
         try {
@@ -7387,8 +7388,14 @@ function AudionutsUAGUI() {
         await apiFetch(`${API_BASE}/kill`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ session_id: sessionId }),
+          body: JSON.stringify({ session_id: killedSessionId }),
         });
+
+        // The abort ends the run in the browser at once, so a new run can start
+        // in this tab while the kill request is pending; leave that run alone.
+        const newerRun =
+          runtime.run.isExecuting && runtime.run.sessionId !== killedSessionId;
+        if (getTabRuntime(tabId) !== runtime || newerRun) return;
 
         appendSystemMessage(
           "Error: Process terminated by user",
