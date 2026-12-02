@@ -69,6 +69,8 @@ function setup() {
     setSessionId: () => {},
     setIsTerminalView: () => {},
     resetRunGui: () => {},
+    // --descfile / --desclink are not in use in these tests.
+    getDescriptionArgsError: () => "",
   });
   context.tabRuntimeRef = {
     current: new Map([
