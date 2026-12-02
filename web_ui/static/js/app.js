@@ -6221,6 +6221,7 @@ function AudionutsUAGUI() {
         separatorIdx > 0 ? item.path.substring(0, separatorIdx) : "";
       const activateSearchResult = () => {
         if (openUploadTabForPath(item.path)) return;
+        replaceFinishedUploadTab(item.path);
         setManualPathsText(null);
         setPathInputError("");
         if (manualPathsText !== null || selectedPaths.length <= 1)
@@ -6314,6 +6315,7 @@ function AudionutsUAGUI() {
           toggleFolder(item.path);
         }
         if (openUploadTabForPath(item.path)) return;
+        replaceFinishedUploadTab(item.path);
         setManualPathsText(null);
         setPathInputError("");
         if (manualPathsText !== null || selectedPaths.length <= 1)
@@ -7467,6 +7469,28 @@ function AudionutsUAGUI() {
     switchUploadTab(tabId);
     if (isMobile) setActivePanel("main");
     return true;
+  };
+
+  /**
+   * Picking a new item while the visible tab shows a finished upload replaces
+   * that tab, in place, with a fresh one for the new item. Picking the release
+   * it uploaded keeps its results; running or scheduled tabs are never touched.
+   */
+  const replaceFinishedUploadTab = (path) => {
+    if (screenshotMode) return;
+    const tabId = activeTabIdRef.current;
+    const runtime = getTabRuntime(tabId);
+    if (!runtime || runtime.run.isExecuting || !runtime.result) return;
+    if (runtime.paths.includes(path)) return;
+    const index = uploadTabs.findIndex((tab) => tab.id === tabId);
+    if (index === -1) return;
+    dismissTabSession(tabId);
+    const replacement = createEmptyUploadTab(uploadTabs[index].number);
+    switchUploadTab(replacement.id);
+    tabRuntimeRef.current.delete(tabId);
+    setUploadTabs((tabs) =>
+      tabs.map((tab) => (tab.id === tabId ? replacement : tab)),
+    );
   };
 
   /**
