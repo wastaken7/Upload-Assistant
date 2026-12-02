@@ -1395,6 +1395,7 @@ const trackerNameMap = {
   MAKINGOFF: "MakingOff",
   MIDNIGHTSCENE: "MidnightScene",
   MTEAM: "M-Team",
+  MYANONAMOUSE: "MyAnonamouse",
   NEBULANCE: "Nebulance",
   NIGHTBLOOM: "Nightbloom",
   NORDICQUALITY: "NordicQuality",
