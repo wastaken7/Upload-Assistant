@@ -170,3 +170,22 @@ async def test_check_release_name_never_touches_the_filesystem(monkeypatch):
 
     assert calls == []
     assert result["ua"]["release_group"] == "GROUP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Movie.2020.1080p.WEB-DL.x264-YTS.MX", "YTS.MX"),
+        ("Movie.2020.1080p.WEB-DL.x264-YTS.MX.mp4", "YTS.MX"),
+        ("Movie.2020.1080p.WEB-DL.x264-YTS.MX.mkv", "YTS.MX"),
+        ("Movie.2020.1080p.WEB-DL-GROUP.Name", "GROUP.Name"),
+        ("Movie.2020.1080p.WEB-DL-GROUP", "GROUP"),
+        ("Movie.2020.1080p.WEB-DL-GROUP.mkv", "GROUP"),
+    ],
+)
+async def test_check_release_name_keeps_dotted_group_names(name, expected):
+    """A typed name has no extension unless it ends in a known one, so a dotted group stays whole."""
+    result = await check_release_name(name)
+
+    assert result["ua"]["release_group"] == expected

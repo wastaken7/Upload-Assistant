@@ -75,8 +75,11 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False, check
             # If video is a file, use the filename without extension
             basename_no_path = Path(video).name
             name, ext = Path(basename_no_path).stem, Path(basename_no_path).suffix
-            # If the extension contains a hyphen, it's not a real extension
-            basename_stripped = basename_no_path if ext and "-" in ext else name
+            # If the extension contains a hyphen, it's not a real extension.
+            # A typed name (check_filesystem=False) may have no extension at all, so
+            # keep it whole and let the known-extension check below strip a real one;
+            # otherwise a dotted group such as "YTS.MX" would lose its last part.
+            basename_stripped = basename_no_path if (ext and "-" in ext) or not check_filesystem else name
         # Strip common file extensions if present (e.g. from directories or custom uuid paths)
         known_extensions = {
             ".mkv",
