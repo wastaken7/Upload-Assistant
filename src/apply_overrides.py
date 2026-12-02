@@ -129,52 +129,58 @@ class ApplyOverrides:
 
     async def apply_args_to_meta(self, meta: Meta, args: list[str]) -> Meta:
         try:
-            arg_keys_to_track: set[str] = set()
-            arg_values: dict[str, str] = {}
-            given_flags: list[str] = []
-
-            i = 0
-            while i < len(args):
-                arg = args[i]
-                if arg.startswith("--"):
-                    # Remove '--' prefix and convert dashes to underscores; accept --key=value too
-                    flag, has_inline_value, inline_value = arg[2:].partition("=")
-                    given_flags.append(f"--{flag}")
-                    key = flag.replace("-", "_")
-                    arg_keys_to_track.add(key)
-
-                    if has_inline_value:
-                        arg_values[key] = inline_value
-                    # Store the value if it exists
-                    elif i + 1 < len(args) and not args[i + 1].startswith("--"):
-                        arg_values[key] = args[i + 1]  # Store the value with its key
-                        i += 1
-                i += 1
-
-            logger.debug(f"[Debug] Tracking changes for keys: {', '.join(arg_keys_to_track)}")
-
             # Parse once without the overrides and once with them. A flag's meta key often
             # differs from its name (--category -> manual_category, --season -> manual_season),
             # so the keys to apply are the ones whose parsed value the overrides changed.
             arg_processor = Args(self.config)
-            baseline_meta, _, _ = arg_processor.parse(["upload.py"], self._parse_input(meta))
-            updated_meta, parser, _ = arg_processor.parse(["upload.py", *args], self._parse_input(meta))
+            baseline_meta, parser, _ = arg_processor.parse(["upload.py"], self._parse_input(meta))
+            updated_meta, _, _ = arg_processor.parse(["upload.py", *args], self._parse_input(meta))
             modified_keys: list[str] = []
+
+            # Find the rule's flags by the option strings the parser knows, so a single-dash
+            # alias (-tmdb) counts the same as its double-dash form (--tmdb), "-flag=value" and
+            # "--flag=value" work too, and values such as negative numbers are never flags.
+            option_actions = parser._option_string_actions  # argparse has no public flag lookup
+            given_dests: list[str] = []
+            arg_values: dict[str, str] = {}
+
+            i = 0
+            while i < len(args):
+                arg = args[i]
+                option, has_inline_value, inline_value = arg.partition("=")
+                if arg in option_actions:
+                    action = option_actions[arg]
+                    has_inline_value = False
+                elif has_inline_value and option in option_actions:
+                    action = option_actions[option]
+                else:
+                    i += 1
+                    continue
+
+                given_dests.append(action.dest)
+                if has_inline_value:
+                    arg_values[action.dest] = inline_value
+                # Store the value if the option takes one
+                elif action.nargs != 0 and i + 1 < len(args) and args[i + 1].partition("=")[0] not in option_actions:
+                    arg_values[action.dest] = args[i + 1]
+                    i += 1
+                i += 1
+
+            logger.debug(f"[Debug] Tracking changes for options: {', '.join(given_dests)}")
 
             # Flags the rule gives explicitly win even when their value matches the default
             # (e.g. --screens 6 with six configured screens after launching with --screens 2).
-            option_actions = parser._option_string_actions  # argparse has no public flag lookup
             dest_to_meta_key = {"season": "manual_season", "episode": "manual_episode"}
-            explicit_keys = {dest_to_meta_key.get(option_actions[flag].dest, option_actions[flag].dest) for flag in given_flags if flag in option_actions}
+            explicit_keys = {dest_to_meta_key.get(dest, dest) for dest in given_dests}
 
-            # Handle ID arguments specifically
+            # Handle ID arguments specifically, keyed by the option's dest
             id_mappings = {
-                "tmdb": ["tmdb_id", "tmdb", "tmdb_manual"],
-                "tvmaze": ["tvmaze_id", "tvmaze", "tvmaze_manual"],
-                "imdb": ["imdb_id", "imdb", "imdb_manual"],
-                "tvdb": ["tvdb_id", "tvdb", "tvdb_manual"],
+                "tmdb_manual": ["tmdb_id", "tmdb", "tmdb_manual"],
+                "tvmaze_manual": ["tvmaze_id", "tvmaze", "tvmaze_manual"],
+                "imdb_manual": ["imdb_id", "imdb", "imdb_manual"],
+                "tvdb_manual": ["tvdb_id", "tvdb", "tvdb_manual"],
             }
-            id_keys = {related_key for key in arg_keys_to_track if key in id_mappings for related_key in id_mappings[key]}
+            id_keys = {related_key for dest in given_dests if dest in id_mappings for related_key in id_mappings[dest]}
 
             for key in updated_meta.keys():  # noqa: SIM118 - Meta does not iterate over its keys
                 # Skip path to preserve original; ID fields are handled below
@@ -189,25 +195,27 @@ class ApplyOverrides:
 
             # --category is only read into meta.category early in prep, so apply it here
             # the same way (sports is a tracker classification; metadata keeps TV/MOVIE).
-            manual_category = str(meta.manual_category or "").strip().upper() if "manual_category" in modified_keys else ""
+            # An explicit --category re-syncs even when manual_category already held its value.
+            category_given = "manual_category" in modified_keys or "manual_category" in explicit_keys
+            manual_category = str(meta.manual_category or "").strip().upper() if category_given else ""
             if manual_category and manual_category != "SPORTS" and meta.category != manual_category:
                 old_value = meta.category
                 meta.category = manual_category
                 modified_keys.append("category")
                 logger.debug(f"[Debug] Override: category changed from {old_value} to {manual_category}")
 
-            for key in arg_keys_to_track:
+            for key in dict.fromkeys(given_dests):
                 # Special handling for ID fields
                 if key in id_mappings and key in arg_values:
                     value: Any = arg_values[key]
                     # Convert to int if possible
                     try:
-                        if key == "tmdb":
+                        if key == "tmdb_manual":
                             # Use the ID the args parser extracted (handles movie/ and tv/ prefixes)
                             value = updated_meta.tmdb_manual
                         elif isinstance(value, str) and value.isdigit():
                             value = int(value)
-                        elif isinstance(value, str) and key == "imdb" and value.startswith("tt"):
+                        elif isinstance(value, str) and key == "imdb_manual" and value.startswith("tt"):
                             value = int(value[2:])  # Remove 'tt' prefix and convert to int
                     except ValueError:
                         pass

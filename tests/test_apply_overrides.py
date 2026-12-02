@@ -104,3 +104,32 @@ async def test_tmdb_override_with_category_prefix_stores_parsed_id():
     assert (meta.tmdb, meta.tmdb_id, meta.tmdb_manual) == (1396, 1396, 1396)
     assert meta.tmdb_manual_category == "TV"
     assert meta.category == "TV"
+
+
+@pytest.mark.asyncio
+async def test_single_dash_id_flags_match_their_double_dash_form():
+    single = _meta()
+    single.tmdb_id = single.tmdb = 603
+    double = _meta()
+    double.tmdb_id = double.tmdb = 603
+
+    single = await ApplyOverrides(CONFIG).apply_args_to_meta(single, ["-tmdb", "1396", "-imdb=tt0133093"])
+    double = await ApplyOverrides(CONFIG).apply_args_to_meta(double, ["--tmdb", "1396", "--imdb=tt0133093"])
+
+    assert (single.tmdb, single.tmdb_id, single.tmdb_manual) == (1396, 1396, 1396)
+    assert (single.imdb, single.imdb_id, single.imdb_manual) == (133093, 133093, 133093)
+    assert (double.tmdb, double.tmdb_id, double.tmdb_manual) == (1396, 1396, 1396)
+    assert (double.imdb, double.imdb_id, double.imdb_manual) == (133093, 133093, 133093)
+
+
+@pytest.mark.asyncio
+async def test_explicit_category_resyncs_after_tmdb_prefix_changed_it():
+    overrides = ApplyOverrides(CONFIG)
+    meta = await overrides.apply_args_to_meta(_meta(), ["--category", "tv"])
+    assert meta.category == "TV"
+    meta = await overrides.apply_args_to_meta(meta, ["--tmdb", "movie/603"])
+    assert meta.category == "MOVIE"
+
+    meta = await overrides.apply_args_to_meta(meta, ["--category", "tv"])
+
+    assert meta.category == "TV"
