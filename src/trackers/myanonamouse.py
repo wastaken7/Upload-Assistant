@@ -2,8 +2,10 @@
 """
 MyAnonamouse has no upload API, and rule 1.7 forbids automating any site
 function that its API documentation does not list, explicitly including AI
-assistants and browser agents. This tracker therefore makes no requests to the
-site at all. It creates the .torrent with the user's personal announce URL,
+assistants and browser agents. This tracker therefore never sends the upload
+form. Its only requests go to "Torrent Search (JSON)", which that documentation
+lists: at most five searches, one at a time with a pause, to find duplicates.
+It creates the .torrent with the user's personal announce URL,
 asks the user every question whose answer needs judgment, and writes the
 site's "JSON fast fillout" object. The user pastes it into the upload page,
 reviews the form and submits it themselves.
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +26,27 @@ from src.console import logger
 from src.manual_input import Choice, Question, ask, confirm_override, is_interactive
 from src.mediainfo import run_mediainfo
 from src.meta import Meta
+from src.myanonamouse import mam_session_cookie, search_torrents
 from src.trackers import myanonamouse_rules as rules
 from src.trackers.common import Common
 
 SKIP = object()
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    candidates: list[rules.Candidate]
+    complete: bool
+    total: int
+
+
+# Search results per release, so the upload step shows them without searching again.
+_SEARCH_RESULTS: dict[str, SearchResult] = {}
+
+
+def _is_clear_duplicate(candidate: rules.Candidate, audiobook: bool) -> bool:
+    reasons = set(candidate.reasons)
+    return "same title" in reasons and "same author" in reasons and candidate.main_cat == (13 if audiobook else 14)
 
 
 class MyAnonamouse:
@@ -95,12 +115,101 @@ class MyAnonamouse:
         }
         return payload_preview.describe(self.tracker, data, name=(await self.get_name(meta))["name"])
 
-    async def search_existing(self, _meta: Meta, _disctype: str | None = None) -> list[str]:
-        """No search is made: the user checks the site for duplicates and requests by hand."""
-        self._log(
-            "[yellow]Duplicates are not searched automatically. Search the site (Search All, title and author) before uploading; you will be asked to confirm you did.[/yellow]"
-        )
-        return []
+    async def search_existing(self, meta: Meta, _disctype: str | None = None) -> list[dict[str, Any]]:
+        """Search for copies of this book; every result is also shown again before the fast fillout is made."""
+        result = await self._search(meta)
+        if result is None:
+            return []
+        return [
+            {
+                "name": f"{c.title} by {', '.join(c.authors)}" if c.authors else c.title,
+                "size": c.size,
+                "link": c.link,
+                "id": c.id,
+                "type": "audiobook" if c.main_cat == 13 else (c.filetypes[0] if c.filetypes else ""),
+                "flags": ["VIP"] if c.vip else [],
+            }
+            for c in rules.likely_duplicates(result.candidates)
+        ]
+
+    def _search_inputs(self, meta: Meta) -> tuple[str, list[str], str, str, str]:
+        """Title, authors, series, a file name and ISBN to search with, from the release metadata."""
+        title = (meta.book_title or meta.title or "").strip()
+        authors = [a["name"] for a in meta.audible_authors if a.get("name")] or ([meta.author] if meta.author else [])
+        stems = [Path(path).stem for path in sorted(meta.filelist, key=lambda p: len(Path(p).stem), reverse=True)]
+        # A file name only helps when it says something ("01" or "Chapter 3" does not).
+        stem = next((s for s in stems if len(rules.search_text(s).split()) >= 3), "")
+        return title, authors, (meta.book_series or "").strip(), stem, (meta.isbn or "").strip()
+
+    async def _search(self, meta: Meta) -> SearchResult | None:
+        """Run the duplicate searches once per release; None when they cannot run."""
+        key = f"{meta.base_dir}|{meta.uuid}"
+        if key in _SEARCH_RESULTS:
+            return _SEARCH_RESULTS[key]
+        api_key = mam_session_cookie(self.config)
+        if not api_key:
+            self._log("[yellow]DEFAULT > mam_api_key is not set, so duplicates are not searched. Search the site yourself before uploading.[/yellow]")
+            return None
+        title, authors, series, stem, isbn = self._search_inputs(meta)
+        queries = rules.build_queries(title=title, authors=authors, series=series, file_stem=stem)
+        if not queries:
+            self._log("[yellow]No title or author to search for; search the site yourself.[/yellow]")
+            return None
+
+        found: dict[int, rules.Candidate] = {}
+        complete = True
+        for index, query in enumerate(queries):
+            if index:
+                # One request at a time, with a pause, as the site asks of automation.
+                await asyncio.sleep(rules.SEARCH_PAUSE_SECONDS)
+            try:
+                items = await search_torrents(query.payload(), api_key)
+            except Exception as e:
+                self._log(f"[red]Search by {query.why} failed: {e}. The remaining searches were skipped.[/red]")
+                complete = False
+                break
+            for item in items:
+                parsed = rules.parse_candidate(item)
+                if parsed is not None and parsed.id not in found:
+                    found[parsed.id] = rules.score_candidate(parsed, title=title, authors=authors, isbn=isbn, audiobook=meta.audiobook)
+            logger.debug(f"{self.tracker}: search {index + 1}/{len(queries)} by {query.why}: {len(items)} result(s)")
+            if any(_is_clear_duplicate(c, meta.audiobook) for c in found.values()):
+                # The same book by the same author is already there: more searches add nothing.
+                break
+
+        result = SearchResult(list(found.values()), complete, len(found))
+        _SEARCH_RESULTS[key] = result
+        return result
+
+    def _show_candidates(self, meta: Meta, result: SearchResult) -> None:
+        likely = rules.likely_duplicates(result.candidates)
+        if not likely:
+            self._log(f"[green]No likely duplicate among {result.total} search result(s).[/green]")
+            return
+        lines: list[str] = []
+        for c in likely[:15]:
+            details = " | ".join(
+                part
+                for part in (
+                    ", ".join(c.authors),
+                    c.category,
+                    " ".join(c.filetypes),
+                    c.language,
+                    "VIP" if c.vip else "not VIP",
+                    f"added {c.added}" if c.added else "",
+                    ", ".join(c.reasons),
+                )
+                if part
+            )
+            lines.append(f"  {c.link}  {c.title}\n      {details}")
+        more = f"\n  ...and {len(likely) - 15} more" if len(likely) > 15 else ""
+        self._log(f"[yellow]Possible duplicates ({len(likely)} of {result.total} results):[/yellow]\n" + "\n".join(lines) + more)
+        main_cat = 13 if meta.audiobook else 14
+        if earliest := rules.earliest_in_main_cat(likely, main_cat):
+            self._log(
+                f"[yellow]Earliest {earliest.main_cat_name} copy: {earliest.link} ({'VIP' if earliest.vip else 'not VIP'}). "
+                "If this is the same title, your upload's VIP status must match it (rule 6.1).[/yellow]"
+            )
 
     async def get_additional_checks(self, meta: Meta) -> bool:
         if not is_interactive(meta):
@@ -451,15 +560,19 @@ class MyAnonamouse:
         return True
 
     async def _collect(self, meta: Meta, files: list[str]) -> dict[str, object] | None:
+        result = await self._search(meta)
+        if result is not None:
+            self._show_candidates(meta, result)
+        if result is None or not result.complete:
+            prompt = "Did you search the site (Search All) and check that this upload is allowed and not a forbidden duplicate (rule 8.3)?"
+        else:
+            prompt = (
+                "Checking the results above (and the site if in doubt), is this upload allowed: no copy in the same "
+                "format, or a different edition, translation, narrator or noted improvement (rule 8.3)?"
+            )
         searched = await self._ask(
             meta,
-            self._question(
-                "searched",
-                "confirm",
-                "Did you search the site (Search All) and check that this upload is allowed and not a forbidden duplicate (rule 8.3)?",
-                title="Duplicate check",
-                default=False,
-            ),
+            self._question("searched", "confirm", prompt, title="Duplicate check", default=False),
         )
         if searched is not True:
             self._log("[yellow]Search the site for duplicates and open requests first.[/yellow]")

@@ -9,9 +9,14 @@ for the user to paste into the upload page and submit by hand.
 
 from __future__ import annotations
 
+import html
+import json
 import re
+import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
+from typing import cast
 
 UPLOAD_PAGE = "https://www.myanonamouse.net/tor/upload.php"
 RULES_PAGE = "https://www.myanonamouse.net/rules.php"
@@ -430,3 +435,209 @@ def fast_fillout(
         "mediaInfo": media_info,
     }
     return {key: value for key, value in data.items() if value not in ("", [], None)}
+
+
+# ---------------------------------------------------------------- duplicate search
+# The "Torrent Search (JSON)" endpoint is on the site's list of what may be automated.
+# Its main categories differ from the upload form's media types.
+SEARCH_MAIN_CATS: dict[int, str] = {13: "AudioBooks", 14: "E-Books", 15: "Musicology", 16: "Radio"}
+MAX_SEARCHES = 5
+SEARCH_PAUSE_SECONDS = 3.0
+# Characters the site's text search may treat as operators, and "_", which file names use for spaces.
+_SEARCH_OPERATORS = re.compile(r"""[-|!@()~"/^$=:;,.?*&+\[\]{}<>#'_]""")
+
+
+@dataclass(frozen=True)
+class SearchQuery:
+    text: str
+    fields: tuple[str, ...]
+    why: str
+
+    def payload(self, perpage: int = 100) -> dict[str, object]:
+        return {
+            "tor": {
+                "text": self.text,
+                "srchIn": list(self.fields),
+                "searchType": "all",
+                "searchIn": "torrents",
+                "cat": ["0"],
+                "sortType": "default",
+                "startNumber": "0",
+            },
+            "perpage": perpage,
+            "isbn": "",
+        }
+
+
+@dataclass(frozen=True)
+class Candidate:
+    id: int
+    title: str
+    authors: tuple[str, ...]
+    narrators: tuple[str, ...]
+    series: tuple[str, ...]
+    main_cat: int
+    category: str
+    filetypes: tuple[str, ...]
+    language: str
+    vip: bool
+    added: str
+    size: int
+    isbn: str
+    score: int = 0
+    reasons: tuple[str, ...] = ()
+
+    @property
+    def link(self) -> str:
+        return f"https://www.myanonamouse.net/t/{self.id}"
+
+    @property
+    def main_cat_name(self) -> str:
+        return SEARCH_MAIN_CATS.get(self.main_cat, str(self.main_cat))
+
+
+def search_text(value: str) -> str:
+    """Text without the search's operator characters, so a title searches as plain words."""
+    return " ".join(_SEARCH_OPERATORS.sub(" ", value).split())
+
+
+def main_title(title: str) -> str:
+    """The title before a subtitle separator (":" or " - ")."""
+    return re.split(r":|\s-\s", title, maxsplit=1)[0].strip() or title.strip()
+
+
+def build_queries(*, title: str, authors: list[str], series: str = "", file_stem: str = "") -> list[SearchQuery]:
+    """Up to MAX_SEARCHES different searches, most specific first."""
+    short = search_text(main_title(title))
+    full = search_text(title)
+    author = search_text(authors[0]) if authors else ""
+    queries: list[SearchQuery] = []
+    if short and author:
+        queries.append(SearchQuery(f"{short} {author}", ("title", "author"), "title and author"))
+    if short:
+        queries.append(SearchQuery(short, ("title",), "title"))
+    if full and full.casefold() != short.casefold():
+        queries.append(SearchQuery(full, ("title",), "full title with subtitle"))
+    if series and author:
+        queries.append(SearchQuery(f"{search_text(series)} {author}", ("series", "author"), "series and author"))
+    if stem := search_text(file_stem):
+        queries.append(SearchQuery(stem, ("filenames",), "file name"))
+    if author:
+        queries.append(SearchQuery(author, ("author",), "other titles by the author"))
+    unique: list[SearchQuery] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    for query in queries:
+        key = (query.text.casefold(), query.fields)
+        if key not in seen:
+            seen.add(key)
+            unique.append(query)
+    return unique[:MAX_SEARCHES]
+
+
+def _json_names(value: object) -> tuple[str, ...]:
+    """Names from the site's id:name JSON strings; series values are [name, number]."""
+    data: object = value
+    if isinstance(value, str):
+        try:
+            data = json.loads(value) if value.strip() else {}
+        except ValueError:
+            return ()
+    if not isinstance(data, dict):
+        return ()
+    names: list[str] = []
+    for item in cast(dict[object, object], data).values():
+        if isinstance(item, list) and item:
+            parts = cast(list[object], item)
+            name = str(parts[0])
+            number = str(parts[1]) if len(parts) > 1 and parts[1] else ""
+            names.append(f"{name} #{number}" if number else name)
+        elif item:
+            names.append(str(item))
+    return tuple(html.unescape(name).strip() for name in names)
+
+
+def _int(value: object) -> int:
+    try:
+        return int(str(value or 0))
+    except ValueError:
+        return 0
+
+
+def parse_candidate(item: dict[str, object]) -> Candidate | None:
+    tid = _int(item.get("id"))
+    if not tid:
+        return None
+    filetypes = str(item.get("filetypes") or item.get("filetype") or "")
+    return Candidate(
+        id=tid,
+        title=html.unescape(str(item.get("title") or item.get("name") or "")).strip(),
+        authors=_json_names(item.get("author_info")),
+        narrators=_json_names(item.get("narrator_info")),
+        series=_json_names(item.get("series_info")),
+        main_cat=_int(item.get("main_cat")),
+        category=html.unescape(str(item.get("catname") or "")),
+        filetypes=tuple(sorted({part.lower() for part in filetypes.split() if part})),
+        language=str(item.get("lang_code") or ""),
+        vip=str(item.get("vip") or "0").strip().lower() not in ("0", "false", ""),
+        added=str(item.get("added") or ""),
+        size=_int(item.get("size")),
+        isbn=re.sub(r"[^0-9X]", "", str(item.get("isbn") or "").upper()),
+    )
+
+
+def _words(value: str) -> list[str]:
+    folded = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii").casefold()
+    return re.findall(r"[a-z0-9]+", folded)
+
+
+def title_similarity(a: str, b: str) -> float:
+    """0..1 similarity of two main titles, ignoring case, accents and punctuation."""
+    left = " ".join(_words(main_title(a)))
+    right = " ".join(_words(main_title(b)))
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    ratio = SequenceMatcher(None, left, right).ratio()
+    # A title of 3+ words found whole inside the other ("Dune" in "Dune Messiah" is not enough).
+    shorter, longer = sorted((left, right), key=len)
+    if len(shorter.split()) >= 3 and f" {shorter} " in f" {longer} ":
+        ratio = max(ratio, 0.9)
+    return ratio
+
+
+def score_candidate(candidate: Candidate, *, title: str, authors: list[str], isbn: str = "", audiobook: bool) -> Candidate:
+    """How likely a search result is the same book: title, author, ISBN and main category."""
+    reasons: list[str] = []
+    score = 0
+    similarity = title_similarity(title, candidate.title)
+    if similarity >= 0.95:
+        score += 50
+        reasons.append("same title")
+    elif similarity >= 0.8:
+        score += 30
+        reasons.append("similar title")
+    wanted = {name_key(a) for a in authors if a.strip()}
+    if wanted & {name_key(a) for a in candidate.authors}:
+        score += 30
+        reasons.append("same author")
+    clean_isbn = re.sub(r"[^0-9X]", "", isbn.upper())
+    if clean_isbn and clean_isbn == candidate.isbn:
+        score += 50
+        reasons.append("same ISBN")
+    if candidate.main_cat == (13 if audiobook else 14):
+        score += 10
+        reasons.append(f"same main category ({candidate.main_cat_name})")
+    return replace(candidate, score=score, reasons=tuple(reasons))
+
+
+def likely_duplicates(candidates: Iterable[Candidate], threshold: int = 40) -> list[Candidate]:
+    """Results with a same or similar title (or ISBN) plus another signal, best first."""
+    kept = [c for c in candidates if c.score >= threshold and any("title" in r or "ISBN" in r for r in c.reasons)]
+    return sorted(kept, key=lambda c: (-c.score, c.added))
+
+
+def earliest_in_main_cat(candidates: Iterable[Candidate], main_cat: int) -> Candidate | None:
+    """The oldest copy in the same main category: a new upload must match its VIP status (rule 6.1)."""
+    same = [c for c in candidates if c.main_cat == main_cat and c.added]
+    return min(same, key=lambda c: c.added) if same else None

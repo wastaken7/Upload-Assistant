@@ -8,13 +8,25 @@ import httpx
 import pytest
 from torf import Torrent
 
+from src import myanonamouse as mam_api
 from src.meta import Meta
+from src.trackers import myanonamouse as mam_module
 from src.trackers import myanonamouse_rules as rules
 from src.trackers.myanonamouse import MyAnonamouse, torrent_errors
 from src.trackersetup import STATIC_AUTH_TYPES, tracker_class_map
 
 ANNOUNCE = "https://t.myanonamouse.net/tracker.php/FictionalKey_123/announce"
 CONFIG: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": ANNOUNCE}}}
+SEARCH_CONFIG: dict[str, Any] = {"DEFAULT": {"mam_api_key": "fictional-session"}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": ANNOUNCE}}}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No session cookie from the environment and no search results left over from another test."""
+    monkeypatch.delenv("MAM_API_KEY", raising=False)
+    monkeypatch.delenv("MAM_ID", raising=False)
+    monkeypatch.setattr(mam_module, "_SEARCH_RESULTS", {})
+    monkeypatch.setattr(rules, "SEARCH_PAUSE_SECONDS", 0.0)
 
 
 def test_registered_as_a_book_only_tracker() -> None:
@@ -268,3 +280,182 @@ def test_forbidden_author_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyP
     tracker = MyAnonamouse(CONFIG)
     _fake_torrent_creation(tracker, content)
     assert asyncio.run(tracker.upload(meta)) is False
+
+
+# ------------------------------------------------------------------ duplicate search
+
+
+def _item(tid: int, title: str, author: str, *, main_cat: int = 14, vip: str = "0", added: str = "2024-01-01 10:00:00", isbn: str = "") -> dict[str, Any]:
+    return {
+        "id": str(tid),
+        "title": title,
+        "author_info": json.dumps({"1": author}),
+        "narrator_info": "",
+        "series_info": json.dumps({"7": ["The Orchard Cycle", "2"]}),
+        "main_cat": str(main_cat),
+        "catname": "Ebooks - Fantasy",
+        "filetypes": "epub pdf",
+        "lang_code": "ENG",
+        "vip": vip,
+        "added": added,
+        "size": "1000",
+        "isbn": isbn,
+    }
+
+
+def test_build_queries_are_distinct_and_capped() -> None:
+    queries = rules.build_queries(
+        title="The Clockwork Orchard: A Gardener's Guide",
+        authors=["Jane Fictional"],
+        series="The Orchard Cycle",
+        file_stem="Jane Fictional - The Clockwork Orchard (retail)",
+    )
+    assert len(queries) == rules.MAX_SEARCHES
+    assert queries[0] == rules.SearchQuery("The Clockwork Orchard Jane Fictional", ("title", "author"), "title and author")
+    assert [q.why for q in queries] == ["title and author", "title", "full title with subtitle", "series and author", "file name"]
+    assert all(not set(q.text) & set(":()'-") for q in queries)
+    payload = queries[0].payload()
+    assert payload["tor"]["srchIn"] == ["title", "author"]  # type: ignore[index]
+    assert rules.build_queries(title="", authors=[]) == []
+    assert rules.search_text("Jane_Fictional-The_Clockwork_Orchard") == "Jane Fictional The Clockwork Orchard"
+
+
+def test_parse_and_score_candidates() -> None:
+    parsed = rules.parse_candidate(_item(11, "The Clockwork Orchard", "Jane Fictional", isbn="978-0-00-000000-2"))
+    assert parsed is not None
+    assert parsed.authors == ("Jane Fictional",)
+    assert parsed.series == ("The Orchard Cycle #2",)
+    assert parsed.filetypes == ("epub", "pdf")
+    assert parsed.link == "https://www.myanonamouse.net/t/11"
+    scored = rules.score_candidate(parsed, title="The Clockwork Orchard: A Guide", authors=["Jane  Fictional"], isbn="9780000000002", audiobook=False)
+    assert set(scored.reasons) == {"same title", "same author", "same ISBN", "same main category (E-Books)"}
+    other = rules.score_candidate(
+        rules.parse_candidate(_item(12, "A Different Book", "Jane Fictional")), title="The Clockwork Orchard", authors=["Jane Fictional"], audiobook=False
+    )  # type: ignore[arg-type]
+    assert rules.likely_duplicates([scored, other]) == [scored]
+    assert rules.parse_candidate({"id": "x"}) is None
+
+
+def test_title_similarity_ignores_accents_and_needs_three_words_to_contain() -> None:
+    assert rules.title_similarity("A Noite em que Te Conheci", "a noite em que te conheci") == 1.0
+    assert rules.title_similarity("Coração Fictício", "Coracao Ficticio") == 1.0
+    assert rules.title_similarity("Dune", "Dune Messiah") < 0.8
+    assert rules.title_similarity("The Clockwork Orchard Garden", "The Clockwork Orchard Garden Omnibus Edition") >= 0.9
+
+
+def test_earliest_copy_decides_vip() -> None:
+    older = rules.parse_candidate(_item(1, "T", "A", vip="1", added="2020-01-01 00:00:00"))
+    newer = rules.parse_candidate(_item(2, "T", "A", added="2023-01-01 00:00:00"))
+    audio = rules.parse_candidate(_item(3, "T", "A", main_cat=13, added="2010-01-01 00:00:00"))
+    assert rules.earliest_in_main_cat([newer, older, audio], 14) == older  # type: ignore[list-item]
+
+
+def _fake_search(monkeypatch: pytest.MonkeyPatch, replies: list[list[dict[str, Any]] | Exception]) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+
+    async def search(payload: dict[str, Any], api_key: str) -> list[dict[str, Any]]:
+        assert api_key == "fictional-session"
+        sent.append(payload)
+        reply = replies[len(sent) - 1] if len(sent) <= len(replies) else []
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(mam_module, "search_torrents", search)
+    return sent
+
+
+def _search_meta() -> Meta:
+    return Meta(
+        category="BOOK",
+        uuid="search",
+        title="The Clockwork Orchard",
+        author="Jane Fictional",
+        book_series="The Orchard Cycle",
+        filelist=["/media/Jane Fictional - The Clockwork Orchard.epub"],
+    )
+
+
+def test_search_runs_at_most_five_queries_and_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _fake_search(monkeypatch, [])
+    tracker = MyAnonamouse(SEARCH_CONFIG)
+    meta = _search_meta()
+    assert asyncio.run(tracker.search_existing(meta)) == []
+    assert 1 <= len(sent) <= rules.MAX_SEARCHES
+    asyncio.run(tracker.search_existing(meta))
+    assert len(sent) <= rules.MAX_SEARCHES  # the second call reuses the results
+
+
+def test_search_stops_at_a_clear_duplicate(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _fake_search(monkeypatch, [[_item(21, "The Clockwork Orchard", "Jane Fictional", vip="1")]])
+    dupes = asyncio.run(MyAnonamouse(SEARCH_CONFIG).search_existing(_search_meta()))
+    assert len(sent) == 1
+    assert dupes == [
+        {
+            "name": "The Clockwork Orchard by Jane Fictional",
+            "size": 1000,
+            "link": "https://www.myanonamouse.net/t/21",
+            "id": 21,
+            "type": "epub",
+            "flags": ["VIP"],
+        }
+    ]
+
+
+def test_refused_session_stops_the_searches(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _fake_search(monkeypatch, [PermissionError("not signed in")])
+    tracker = MyAnonamouse(SEARCH_CONFIG)
+    meta = _search_meta()
+    assert asyncio.run(tracker.search_existing(meta)) == []
+    assert len(sent) == 1
+    result = asyncio.run(tracker._search(meta))
+    assert result is not None and not result.complete
+
+
+def test_no_session_cookie_means_no_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _fake_search(monkeypatch, [])
+    assert asyncio.run(MyAnonamouse(CONFIG).search_existing(_search_meta())) == []
+    assert sent == []
+
+
+def test_search_endpoint_reply_handling(monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = iter(
+        [
+            httpx.Response(200, json={"data": [_item(5, "T", "A")], "total": 1}),
+            httpx.Response(200, json={"error": "Nothing returned, out of 0"}),
+            httpx.Response(403, text="Error, you are not signed in <br />Other error"),
+            httpx.Response(200, text="Error, you are not signed in"),
+            httpx.Response(200, json={"error": "Something else"}),
+        ]
+    )
+    requests: list[httpx.Request] = []
+    real_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return next(replies)
+
+    monkeypatch.setattr(mam_api.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    payload = rules.SearchQuery("T", ("title",), "title").payload()
+    assert [i["id"] for i in asyncio.run(mam_api.search_torrents(payload, "fictional-session"))] == ["5"]
+    assert requests[0].url == mam_api.SEARCH_URL
+    assert "mam_id=fictional-session" in requests[0].headers["cookie"]
+    assert json.loads(requests[0].content)["tor"]["text"] == "T"
+    assert asyncio.run(mam_api.search_torrents(payload, "fictional-session")) == []
+    for _ in range(2):
+        with pytest.raises(PermissionError):
+            asyncio.run(mam_api.search_torrents(payload, "fictional-session"))
+    with pytest.raises(RuntimeError):
+        asyncio.run(mam_api.search_torrents(payload, "fictional-session"))
+
+
+def test_upload_reuses_the_duplicate_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _fake_search(monkeypatch, [[_item(31, "The Clockwork Orchard", "Jane Fictional", vip="1")]])
+    meta, content = _ebook_meta(tmp_path)
+    tracker = MyAnonamouse(SEARCH_CONFIG)
+    _fake_torrent_creation(tracker, content)
+
+    dupes = asyncio.run(tracker.search_existing(meta))
+    assert [d["id"] for d in dupes] == [31]
+    assert asyncio.run(tracker.upload(meta)) is True
+    assert len(sent) == 1

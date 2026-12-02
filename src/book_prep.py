@@ -616,12 +616,9 @@ async def gather_book_prep(
     mam_data = None
     if mam_id:
         try:
-            api_key = ""
-            if config and "DEFAULT" in config:
-                api_key = config["DEFAULT"].get("mam_api_key", "").strip() or config["DEFAULT"].get("mam_id", "").strip()
-            api_key = api_key or os.environ.get("MAM_API_KEY", "").strip() or os.environ.get("MAM_ID", "").strip()
+            from src.myanonamouse import mam_session_cookie, myanonamouse_manager
 
-            from src.myanonamouse import myanonamouse_manager
+            api_key = mam_session_cookie(config)
 
             mam_data = await myanonamouse_manager.search_by_id(mam_id, base_dir=base_dir, api_key=api_key)
             if mam_data:

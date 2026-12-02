@@ -1,8 +1,9 @@
 # Upload Assistant © 2026 Audionut & wastaken7 — Licensed under UAPL v1.0
 import html
 import json
+import os
 import re
-from typing import Any, TypeIs
+from typing import Any, TypeIs, cast
 
 import httpx
 
@@ -11,6 +12,47 @@ from src.console import logger
 from src.metadata_cache import cache_for, is_cache_miss
 
 mam_color = "[#eac117]MyAnonamouse[/#eac117]"
+
+# "Torrent Search (JSON)", an endpoint the site's API documentation lists as allowed to automate.
+SEARCH_URL = "https://www.myanonamouse.net/tor/js/loadSearchJSONbasic.php"
+SEARCH_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Content-Type": "application/json",
+}
+
+
+def mam_session_cookie(config: dict[str, Any] | None) -> str:
+    """The mam_id session cookie from DEFAULT.mam_api_key (or mam_id), or the MAM_API_KEY/MAM_ID environment variables."""
+    raw_default: object = (config or {}).get("DEFAULT")
+    default: dict[str, Any] = raw_default if _is_str_dict(raw_default) else {}
+    value = str(default.get("mam_api_key", "") or "").strip() or str(default.get("mam_id", "") or "").strip()
+    return value or os.environ.get("MAM_API_KEY", "").strip() or os.environ.get("MAM_ID", "").strip()
+
+
+async def search_torrents(payload: dict[str, Any], api_key: str) -> list[dict[str, Any]]:
+    """One request to the search endpoint; raises on an HTTP or network error so the caller can report it."""
+    async with httpx.AsyncClient(follow_redirects=True, cookies={"mam_id": api_key}) as client:
+        resp = await client.post(SEARCH_URL, json=payload, headers=SEARCH_HEADERS, timeout=45.0)
+    # A session the site does not accept gets "Error, you are not signed in" as HTML (seen with a 403).
+    if resp.status_code in (401, 403) or "not signed in" in resp.text[:200].lower():
+        raise PermissionError(f"the site did not accept the mam_id session (status {resp.status_code}); a mam_id is locked to the IP or ASN it was created for")
+    resp.raise_for_status()
+    try:
+        data: object = resp.json()
+    except ValueError as e:
+        raise RuntimeError("search returned a reply that is not JSON") from e
+    if not _is_str_dict(data):
+        raise RuntimeError("search returned an unexpected reply")
+    if error := data.get("error"):
+        # Assumed wording of an empty search (not yet seen live). Any other error stops the
+        # searches, and the user is then asked to search the site by hand.
+        if "nothing returned" in str(error).lower():
+            return []
+        raise RuntimeError(f"search error: {error}")
+    items: object = data.get("data")
+    if not isinstance(items, list):
+        return []
+    return [item for item in cast(list[object], items) if _is_str_dict(item)]
 
 
 def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:
@@ -153,12 +195,9 @@ class MyAnonamouseManager:
             logger.debug(f"{mam_color}: [yellow]API key/session cookie not configured, skipping search[/yellow]")
             return None
 
-        url = "https://www.myanonamouse.net/tor/js/loadSearchJSONbasic.php"
+        url = SEARCH_URL
         payload: dict[str, object] = {"tor": {"id": int(clean_id)}, "description": "", "isbn": ""}
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Content-Type": "application/json",
-        }
+        headers = SEARCH_HEADERS
         cookies = {"mam_id": api_key}
 
         logger.debug(f"{mam_color}: Searching API for ID: {clean_id}")
