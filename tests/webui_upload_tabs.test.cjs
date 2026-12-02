@@ -125,6 +125,7 @@ function setup() {
     "openUploadTabForPath",
     "carryTabSelection",
     "replaceFinishedUploadTab",
+    "carryTabArguments",
     "clearTerminal",
   ]) {
     const node = declarations.get(name);
@@ -545,4 +546,43 @@ test("running and idle tabs are never replaced by picking an item", () => {
   context.replaceFinishedUploadTab("/media/b.mkv");
   assert.equal(context.activeTabIdRef.current, "tab-1");
   assert.deepEqual(plain(context.kills), []);
+});
+
+test("a replaced finished tab keeps the arguments typed for the last upload", () => {
+  const context = setup();
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "done");
+  context.customArgs = "--anon --trackers BLU";
+  context.selectedArgumentPreset = "my-preset";
+
+  context.replaceFinishedUploadTab("/media/b.mkv");
+  assert.notEqual(context.activeTabIdRef.current, "tab-1");
+  assert.equal(context.customArgs, "--anon --trackers BLU");
+  assert.equal(context.selectedArgumentPreset, "my-preset");
+});
+
+test("killing the only upload keeps its arguments; a plain reset clears them", async () => {
+  const context = setup();
+  context.selectedPath = "/media/a.mkv";
+  context.customArgs = "--anon";
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+  await context.clearTerminal();
+  assert.equal(context.customArgs, "--anon");
+  assert.equal(context.selectedPath, "/media/a.mkv");
+
+  await context.closeUploadTab(context.activeTabIdRef.current);
+  assert.equal(context.customArgs, "");
+});
+
+test("killing an upload never overwrites a neighbour's own arguments", async () => {
+  const context = setup();
+  context.addUploadTab();
+  context.switchUploadTab("tab-1");
+  context.getTabRuntime("tab-2").view.form.customArgs = "--debug";
+  context.customArgs = "--anon";
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+  await context.clearTerminal();
+  assert.equal(context.activeTabIdRef.current, "tab-2");
+  assert.equal(context.customArgs, "--debug");
 });
