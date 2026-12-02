@@ -104,16 +104,32 @@ def get_config_dir() -> Path:
             p.mkdir(parents=True, exist_ok=True)
             return p
             # Fall through to repo/data or home-based fallback
-    return _unix_fallback_dir(repo_dir, Path.home() / ".config" / "upload-assistant")
+    return _unix_fallback_dir(repo_dir, _home_config_dir())
 
 
-def _unix_fallback_dir(repo_dir: Path, home_cfg: Path) -> Path:
-    """Choose between the repository data/ dir and ~/.config/upload-assistant."""
-    # Use repository data/ when available (developer mode). Keep using it
-    # when it already holds WebUI state, so existing accounts are preserved,
-    # but skip it for new setups that cannot write there (e.g. a read-only
-    # system install) and use the per-user directory instead.
-    if repo_dir.exists() and (_has_webui_state(repo_dir) or os.access(repo_dir, os.W_OK)):
+def _home_config_dir() -> Path | None:
+    """Return ~/.config/upload-assistant, or None when the home directory cannot be resolved."""
+    try:
+        return Path.home() / ".config" / "upload-assistant"
+    except RuntimeError:
+        return None
+
+
+def _unix_fallback_dir(repo_dir: Path, home_cfg: Path | None) -> Path:
+    """Choose between the repository data/ dir and ~/.config/upload-assistant.
+
+    Existing WebUI state wins, so an account is never left behind when
+    permissions change: data/ with state, then the home dir with state, then a
+    writable data/ (developer mode), then the home dir for new setups that
+    cannot write to data/ (e.g. a read-only system install).
+    """
+    if repo_dir.exists() and _has_webui_state(repo_dir):
+        return repo_dir
+    if home_cfg is not None and _has_webui_state(home_cfg):
+        return home_cfg
+    if repo_dir.exists() and os.access(repo_dir, os.W_OK):
+        return repo_dir
+    if home_cfg is None:
         return repo_dir
     # Final fallback: try to create ~/.config/upload-assistant, but if that
     # fails, fall back to repo_dir to avoid attempting to write to '/.config'.
