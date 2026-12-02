@@ -146,7 +146,10 @@ def parse_tmdb_reference(value: object) -> tuple[str | None, int]:
     """
     text = str(value or "").strip().lower()
     if text.startswith("http"):
-        text = urllib.parse.urlparse(text).path
+        try:
+            text = urllib.parse.urlparse(text).path
+        except ValueError:
+            return None, 0
     text = text.strip("/")
     typed = _TMDB_TYPED_ID.search(text)
     if typed:
