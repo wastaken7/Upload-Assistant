@@ -339,6 +339,54 @@ def _resolve_gui_item_artwork(session_id: str, process_state: dict[str, object],
     return event
 
 
+TRACKER_DOWNLOAD_SUFFIXES = frozenset({".json"})
+TRACKER_DOWNLOAD_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _validated_tracker_download(download_file: str) -> Path | None:
+    """Accept a tracker's download only as a small JSON file in the app's temp storage."""
+    try:
+        candidate = Path(download_file).resolve()
+        if candidate.suffix.casefold() not in TRACKER_DOWNLOAD_SUFFIXES or not candidate.is_file():
+            return None
+        if candidate.stat().st_size > TRACKER_DOWNLOAD_MAX_BYTES:
+            return None
+        root = (context_mod.STATE_DIR / "tmp").resolve()
+    except OSError, ValueError:
+        return None
+    return candidate if candidate.is_relative_to(root) else None
+
+
+def _resolve_gui_tracker_download(session_id: str, process_state: dict[str, object], event: dict[str, object]) -> dict[str, object]:
+    """Swap a tracker result's local file path for an authenticated download URL.
+
+    Like item covers, the path never reaches the browser or the session log.
+    """
+    if event.get("kind") != "tracker" or "download_file" not in event:
+        return event
+    event = dict(event)
+    download_file = event.pop("download_file")
+    item = event.get("item")
+    tracker = event.get("tracker")
+    if not isinstance(download_file, str) or not isinstance(tracker, str) or not tracker:
+        return event
+    item_index = item if isinstance(item, int) and not isinstance(item, bool) else -1
+    target = _validated_tracker_download(download_file)
+    if target is None:
+        return event
+    with active_processes_lock:
+        files = cast(dict[str, Path], process_state.setdefault("tracker_downloads", {}))
+        files[f"{item_index}:{tracker}"] = target
+    query = urllib.parse.urlencode({"session_id": session_id, "item": item_index, "tracker": tracker})
+    event["download"] = f"/api/execution_tracker_download?{query}"
+    return event
+
+
+def resolve_gui_event_files(session_id: str, process_state: dict[str, object], event: dict[str, object]) -> dict[str, object]:
+    """Replace local file paths in a GUI event with authenticated URLs."""
+    return _resolve_gui_tracker_download(session_id, process_state, _resolve_gui_item_artwork(session_id, process_state, event))
+
+
 def _execution_preview_cover_cache_key(session_id: str, fallback: str) -> str:
     cover_file = _find_execution_preview_cover_file(session_id)
     if cover_file is None:

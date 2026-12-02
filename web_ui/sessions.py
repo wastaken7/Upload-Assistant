@@ -23,7 +23,7 @@ from web_ui import session_state as session_state_mod
 from web_ui.context import ansi_to_html, console
 from web_ui.flask_compat import _WebUIProcess
 from web_ui.paths import _generated_queues_lock, _remove_generated_queue_file, _remove_generated_queue_logs
-from web_ui.preview import _music_preview_from_meta, _resolve_gui_item_artwork, _stringify_preview_value
+from web_ui.preview import _music_preview_from_meta, _stringify_preview_value, resolve_gui_event_files
 from web_ui.processes import STRUCTURED_STDOUT_PREFIXES, _ConPtyProcess, _is_blank_output, _subprocess_gui_event, _subprocess_progress_event, _subprocess_prompt_type
 from web_ui.request_utils import _as_dict
 from web_ui.session_state import (
@@ -596,7 +596,7 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
             gui_event = _subprocess_gui_event(chunk)
             if gui_event is not None:
                 if gui_event:
-                    _publish_session_event(process_state, {"type": "gui", "data": _resolve_gui_item_artwork(session_id, process_state, gui_event)})
+                    _publish_session_event(process_state, {"type": "gui", "data": resolve_gui_event_files(session_id, process_state, gui_event)})
                 continue
 
             progress_event = _subprocess_progress_event(chunk)

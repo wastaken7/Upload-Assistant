@@ -221,7 +221,7 @@ def _refuse_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncClient, "send", refuse)
 
 
-def test_upload_writes_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upload_writes_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     _refuse_network(monkeypatch)
     meta, content = _ebook_meta(tmp_path)
     tracker = MyAnonamouse(CONFIG)
@@ -229,7 +229,11 @@ def test_upload_writes_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkey
 
     assert asyncio.run(tracker.upload(meta)) is True
 
-    saved = json.loads((tmp_path / "tmp" / "mam" / "[MYANONAMOUSE]fast_fillout.json").read_text(encoding="utf-8"))
+    fillout = tmp_path / "tmp" / "mam" / "[MYANONAMOUSE]fast_fillout.json"
+    text = fillout.read_text(encoding="utf-8")
+    # The saved JSON is printed whole on one line, so it can be copied as is.
+    assert text in capsys.readouterr().out.splitlines()
+    saved = json.loads(text)
     assert saved == {
         "title": "The Clockwork Orchard",
         "authors": ["Jane Fictional"],
@@ -245,6 +249,7 @@ def test_upload_writes_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkey
     status = meta.tracker_status["MYANONAMOUSE"]
     assert status["skip_client_injection"] is True
     assert "Nothing was sent" in status["status_message"]
+    assert status["download_file"] == str(fillout)
     # Answers are not remembered: the next run asks again.
     assert not any(key.startswith("myanonamouse.") for key in meta.manual_answers)
 

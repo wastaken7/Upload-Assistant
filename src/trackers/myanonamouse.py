@@ -22,7 +22,7 @@ from typing import Any
 from torf import Torrent
 
 from src import payload_preview
-from src.console import logger
+from src.console import console, logger
 from src.manual_input import Choice, Question, ask, confirm_override, is_interactive
 from src.mediainfo import run_mediainfo
 from src.meta import Meta
@@ -539,7 +539,9 @@ class MyAnonamouse:
             return False
 
         fillout_path = self._tmp_dir(meta) / f"[{self.tracker}]fast_fillout.json"
-        await asyncio.to_thread(fillout_path.write_text, json.dumps(data, ensure_ascii=False), "utf-8")
+        fillout_text = json.dumps(data, ensure_ascii=False)
+        await asyncio.to_thread(fillout_path.write_text, fillout_text, "utf-8")
+        status["download_file"] = str(fillout_path)
         self._print_instructions(meta, torrent_path, fillout_path)
 
         if not meta.debug:
@@ -556,6 +558,7 @@ class MyAnonamouse:
             if seed is True:
                 status["skip_client_injection"] = False
 
+        self._print_fillout(fillout_text)
         status["status_message"] = f"Nothing was sent. Fast fillout and .torrent saved for a manual upload: {fillout_path}"
         return True
 
@@ -691,6 +694,13 @@ class MyAnonamouse:
             "  - submit, then start or restart the torrent in your client and check it shows Actively Seeding.\n"
             f"Check the forbidden authors list before each upload: {rules.RULES_PAGE}"
         )
+
+    def _print_fillout(self, fillout_text: str) -> None:
+        """Print the saved fast fillout as one plain line, so it can be copied as is."""
+        self._log("Fast fillout JSON (copy the whole line below into the upload page):")
+        # No markup, highlighting or wrapping: any of them would change the text that gets copied.
+        console.print(fillout_text, markup=False, highlight=False, soft_wrap=True, emoji=False)
+        self._log("End of the fast fillout JSON.")
 
 
 def torrent_errors(metainfo: Any, announce_url: str, size: int) -> list[str]:

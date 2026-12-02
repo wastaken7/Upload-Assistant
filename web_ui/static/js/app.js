@@ -11279,6 +11279,17 @@ function AudionutsUAGUI() {
               entry.torrentId ? `#${entry.torrentId}` : "Open",
               "text-xs",
             )}
+          {entry.download?.startsWith("/api/") && (
+            <a
+              href={entry.download}
+              download
+              className="ua-run-gui-link inline-flex items-center gap-1 text-xs"
+              title="Download the file this tracker prepared"
+            >
+              <LucideIcon name="download" className="h-3.5 w-3.5 shrink-0" />
+              JSON
+            </a>
+          )}
         </div>
         {entry.message && (
           <p className="ua-run-gui-muted mt-0.5 break-words text-xs">

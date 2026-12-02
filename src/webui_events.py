@@ -674,10 +674,18 @@ def tracker_result(
     torrent_id: Any = None,
     message: Any = None,
     duration: float | None = None,
+    download_file: str | None = None,
 ) -> None:
+    """``download_file`` is a local file the user may download from the results panel.
+
+    The Web UI server replaces the path with an authenticated download link
+    (web_ui.preview); the path itself never reaches the browser.
+    """
     if not _wants_details() or status not in TRACKER_STATUSES:
         return
     payload: dict[str, Any] = {"tracker": plain_text(tracker, 64), "status": status}
+    if download_file:
+        payload["download_file"] = str(download_file)
     # Some sites use a hash as the torrent ID (an info hash or a release GUID); it is public.
     url = _http_link(link, public_ids=(torrent_id,))
     if url:

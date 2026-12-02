@@ -354,6 +354,7 @@ test("tracker results merge the live result with the final snapshot", () => {
       status: "success",
       link: "https://tracker.invalid/torrents/7",
       torrent_id: "7",
+      download: "/api/execution_tracker_download?session_id=s&item=1&tracker=FAKE",
       duration: 2.5,
       item: 1,
     }),
@@ -364,6 +365,10 @@ test("tracker results merge the live result with the final snapshot", () => {
 
   assert.equal(fake.link, "https://tracker.invalid/torrents/7");
   assert.equal(fake.torrentId, "7");
+  assert.equal(
+    fake.download,
+    "/api/execution_tracker_download?session_id=s&item=1&tracker=FAKE",
+  );
   assert.equal(fake.duration, 2.5);
   assert.deepEqual(plain(view.counts), {
     success: 1,

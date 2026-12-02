@@ -144,3 +144,51 @@ def test_item_cover_endpoint_serves_only_recorded_covers(state_tmp, monkeypatch)
     assert served.mimetype == "image/png"
     assert missing.status_code == 404
     assert invalid.status_code == 400
+
+
+def test_tracker_result_hands_its_download_to_the_server_only(gui_env, capsys) -> None:
+    webui_events.tracker_result("FICTIONAL", "success", download_file="/state/tmp/x/[FICTIONAL]fast_fillout.json")
+
+    prefix = webui_events.event_prefix(TEST_NONCE)
+    events = [json.loads(line.removeprefix(prefix)) for line in capsys.readouterr().out.splitlines() if line.startswith(prefix)]
+    assert events[-1]["download_file"] == "/state/tmp/x/[FICTIONAL]fast_fillout.json"
+
+
+def test_server_swaps_a_tracker_download_for_a_url(state_tmp, tmp_path) -> None:
+    fillout = state_tmp.parent / "[FICTIONAL]fast_fillout.json"
+    fillout.write_text("{}", encoding="utf-8")
+    outside = tmp_path / "private.json"
+    outside.write_text("{}", encoding="utf-8")
+    wrong_type = state_tmp.parent / "notes.txt"
+    wrong_type.write_text("x", encoding="utf-8")
+    process_state: dict[str, object] = {}
+
+    event = webui_preview.resolve_gui_event_files("session 1", process_state, {"kind": "tracker", "tracker": "FICTIONAL", "item": 3, "download_file": str(fillout)})
+    rejected = [
+        webui_preview.resolve_gui_event_files("s", process_state, {"kind": "tracker", "tracker": "OTHER", "download_file": str(path)})
+        for path in (outside, wrong_type, tmp_path / "missing.json")
+    ]
+
+    assert event["download"] == "/api/execution_tracker_download?session_id=session+1&item=3&tracker=FICTIONAL"
+    assert "download_file" not in event
+    assert all("download" not in item and "download_file" not in item for item in rejected)
+    assert process_state["tracker_downloads"] == {"3:FICTIONAL": fillout.resolve()}
+
+
+def test_tracker_download_endpoint_serves_only_recorded_files(state_tmp, monkeypatch) -> None:
+    fillout = state_tmp.parent / "[FICTIONAL]fast_fillout.json"
+    fillout.write_text('{"title": "Fictional"}', encoding="utf-8")
+    monkeypatch.setattr(webui_security, "_webui_auth_ok", lambda: True)
+    monkeypatch.setitem(webui_session_state.active_processes, "session-1", {"tracker_downloads": {"-1:FICTIONAL": fillout}})
+    client = server.app.test_client()
+
+    served = client.get("/api/execution_tracker_download?session_id=session-1&item=-1&tracker=FICTIONAL")
+    missing = client.get("/api/execution_tracker_download?session_id=session-1&item=0&tracker=FICTIONAL")
+    invalid = client.get("/api/execution_tracker_download?session_id=session-1&item=x&tracker=FICTIONAL")
+
+    assert served.status_code == 200
+    assert served.data == b'{"title": "Fictional"}'
+    assert served.mimetype == "application/json"
+    assert 'filename=FICTIONAL_fast_fillout.json' in served.headers["Content-Disposition"]
+    assert missing.status_code == 404
+    assert invalid.status_code == 400

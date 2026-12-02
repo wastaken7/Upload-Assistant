@@ -328,6 +328,7 @@
               status: text(data.status) || previous.status || "pending",
               link: text(data.link) || previous.link || "",
               torrentId: text(data.torrent_id) || previous.torrentId || "",
+              download: text(data.download) || previous.download || "",
               message:
                 data.status === "success"
                   ? text(data.message)
