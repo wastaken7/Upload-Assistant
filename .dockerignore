@@ -45,6 +45,9 @@ data/session_secret
 data/session_key
 data/sessions
 data/access_log.log
+# Saved upload arguments (can hold values such as --archive-password)
+data/templates/user-args.json
+data/argument_presets.json
 
 # Runtime artifacts that should not leak into the build context
 tmp
