@@ -7379,7 +7379,7 @@ function AudionutsUAGUI() {
           progressItems: [],
         });
         // Stopping an upload early closes its tab; its items stay selected.
-        await closeUploadTab(tabId);
+        await closeUploadTab(tabId, { keepArguments: true });
         return;
       } catch (error) {
         console.error("Failed to kill process:", error);
@@ -7486,11 +7486,32 @@ function AudionutsUAGUI() {
     if (index === -1) return;
     dismissTabSession(tabId);
     const replacement = createEmptyUploadTab(uploadTabs[index].number);
+    // The next upload keeps the arguments typed for the last one (e.g. --anon).
+    carryTabArguments(replacement.id, { customArgs, selectedArgumentPreset });
     switchUploadTab(replacement.id);
     tabRuntimeRef.current.delete(tabId);
     setUploadTabs((tabs) =>
       tabs.map((tab) => (tab.id === tabId ? replacement : tab)),
     );
+  };
+
+  /**
+   * Give a tab the arguments of the one it replaces, but only a free tab (not
+   * running, nothing selected) with no arguments of its own; call it before
+   * carryTabSelection.
+   */
+  const carryTabArguments = (targetId, args) => {
+    const target = getTabRuntime(targetId);
+    if (!args?.customArgs && !args?.selectedArgumentPreset) return;
+    if (!target || target.run.isExecuting) return;
+    const { form } = target.view;
+    if (uploadTabFormHasSelection(form)) return;
+    if (form.customArgs || form.selectedArgumentPreset) return;
+    target.view.form = {
+      ...form,
+      customArgs: args.customArgs || "",
+      selectedArgumentPreset: args.selectedArgumentPreset || "",
+    };
   };
 
   /**
@@ -7504,20 +7525,28 @@ function AudionutsUAGUI() {
     target.view.form = { ...target.view.form, ...selection };
   };
 
-  const closeUploadTab = async (tabId) => {
+  /**
+   * Close a tab. `keepArguments` (used when Kill stops an upload) also moves its
+   * Additional Arguments to the tab shown next, so re-running keeps them; a
+   * plain close or reset clears them as before.
+   */
+  const closeUploadTab = async (tabId, { keepArguments = false } = {}) => {
     setPendingCloseTabId("");
     const runtime = getTabRuntime(tabId);
     const index = uploadTabs.findIndex((tab) => tab.id === tabId);
     if (!runtime || index === -1) return;
     if (!runtime.run.isExecuting) dismissTabSession(tabId);
     // Only the visible tab's selection is on screen; a background close changes nothing.
-    const selection =
-      tabId === activeTabIdRef.current
-        ? { selectedPath, selectedPaths, manualPathsText }
-        : null;
+    const isActive = tabId === activeTabIdRef.current;
+    const selection = isActive
+      ? { selectedPath, selectedPaths, manualPathsText }
+      : null;
+    const args =
+      isActive && keepArguments ? { customArgs, selectedArgumentPreset } : null;
     if (uploadTabs.length <= 1) {
       // The bar always keeps one tab, so "closing" the last one resets it.
       const replacement = createEmptyUploadTab(uploadTabs[index].number);
+      carryTabArguments(replacement.id, args);
       carryTabSelection(replacement.id, selection);
       switchUploadTab(replacement.id);
       tabRuntimeRef.current.delete(tabId);
@@ -7525,6 +7554,7 @@ function AudionutsUAGUI() {
     } else {
       if (tabId === activeTabIdRef.current) {
         const neighbor = uploadTabs[index + 1] || uploadTabs[index - 1];
+        carryTabArguments(neighbor.id, args);
         carryTabSelection(neighbor.id, selection);
         switchUploadTab(neighbor.id);
       }
