@@ -53,15 +53,23 @@ const PREVIEW_ARGS = [
 const quoteArg = (value) =>
   /\s/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
 
+// The last value of a repeated flag wins, so the order sets precedence: a
+// --trackers typed in the extra arguments overrides the tracker field, and the
+// preview's fixed flags come last so extra arguments cannot undo them.
 const buildPreviewArgs = (trackers, extraArgs) => {
-  const args = [...PREVIEW_ARGS];
   const trackerList = trackers
     .split(/[\s,]+/)
     .map((tracker) => tracker.trim().toUpperCase())
     .filter(Boolean);
-  if (trackerList.length) args.push("--trackers", trackerList.join(","));
+  const trackerArgs = trackerList.length
+    ? ["--trackers", trackerList.join(",")]
+    : [];
   const extra = extraArgs.trim();
-  return [...args.map(quoteArg), ...(extra ? [extra] : [])].join(" ");
+  return [
+    ...trackerArgs.map(quoteArg),
+    ...(extra ? [extra] : []),
+    ...PREVIEW_ARGS.map(quoteArg),
+  ].join(" ");
 };
 
 const UA_FIELDS = [
