@@ -383,6 +383,17 @@ with contextlib.suppress(Exception):
             markup=False,
         )
 with contextlib.suppress(Exception):
+    # The account file location depends on platform, container and
+    # XDG_CONFIG_HOME, so print the real path for password resets. Print it
+    # on first run too: the account is created later in this same run, and
+    # the login page's reset help points to this line.
+    console.print(
+        f"WebUI account file: {context_mod.cfg_dir / 'webui_auth.json'} (stop Upload Assistant and delete it to reset a forgotten password)",
+        markup=False,
+        soft_wrap=True,
+    )
+# Separate block: a failed print must not skip the first-run setup code.
+with contextlib.suppress(Exception):
     if _load_user_record() is None:
         _first_run_setup_code()
 
