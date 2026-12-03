@@ -70,14 +70,26 @@ def test_parse_finds_movie(monkeypatch: pytest.MonkeyPatch) -> None:
     assert requests[0].headers["X-Api-Key"] == "first-key"  # noqa: S101
 
 
-def test_parse_prefers_movie_file_release_group(monkeypatch: pytest.MonkeyPatch) -> None:
-    movie = _movie(movieFile={"releaseGroup": "FILEGROUP"})
+def test_parse_prefers_uploaded_release_group_over_library_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Radarr's library copy came from another group than the release being uploaded.
+    movie = _movie(movieFile={"releaseGroup": "LIBRARYGROUP"})
     _install(monkeypatch, lambda _request: httpx.Response(200, json={"movie": movie, "parsedMovieInfo": {"releaseGroup": "GROUP"}}))
 
     result = asyncio.run(_manager().get_radarr_data(filename=RELEASE))
 
     assert result is not None  # noqa: S101
-    assert result["release_group"] == "FILEGROUP"  # noqa: S101
+    assert result["release_group"] == "GROUP"  # noqa: S101
+
+
+@pytest.mark.parametrize("parsed_info", [{}, {"releaseGroup": ""}, {"releaseGroup": None}, None])
+def test_parse_falls_back_to_library_file_group_when_parse_has_none(monkeypatch: pytest.MonkeyPatch, parsed_info: Any) -> None:
+    movie = _movie(movieFile={"releaseGroup": "LIBRARYGROUP"})
+    _install(monkeypatch, lambda _request: httpx.Response(200, json={"movie": movie, "parsedMovieInfo": parsed_info}))
+
+    result = asyncio.run(_manager().get_radarr_data(filename="Example.Movie.1999.2160p.UHD.BluRay.x265"))
+
+    assert result is not None  # noqa: S101
+    assert result["release_group"] == "LIBRARYGROUP"  # noqa: S101
 
 
 def test_parse_without_movie_returns_none_after_trying_every_instance(monkeypatch: pytest.MonkeyPatch) -> None:

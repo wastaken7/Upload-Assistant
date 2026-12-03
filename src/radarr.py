@@ -152,9 +152,10 @@ class RadarrManager:
 
         movie_file = movie.get("movieFile")
         parsed_info = data.get("parsedMovieInfo")
-        release_group = cast(Mapping[str, Any], movie_file).get("releaseGroup") if isinstance(movie_file, Mapping) else None
-        if not release_group and isinstance(parsed_info, Mapping):
-            release_group = cast(Mapping[str, Any], parsed_info).get("releaseGroup")
+        # The parsed name is the release being uploaded; the library file may come from another group
+        release_group = cast(Mapping[str, Any], parsed_info).get("releaseGroup") if isinstance(parsed_info, Mapping) else None
+        if not release_group and isinstance(movie_file, Mapping):
+            release_group = cast(Mapping[str, Any], movie_file).get("releaseGroup")
 
         return self._movie_info(movie, release_group)
 
