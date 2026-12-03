@@ -2233,13 +2233,16 @@ config: dict[str, Any] = {
         },
         "MYANONAMOUSE": {
             # MyAnonamouse has no upload API and forbids automating its upload form, so nothing is ever sent to the site.
-            # Upload Assistant creates the .torrent, asks you for every form value and saves the site's
-            # "JSON fast fillout" for you to paste into the upload page and submit yourself. Runs must be attended.
+            # Upload Assistant creates the .torrent and saves the site's "JSON fast fillout", filled in from the release
+            # metadata, for you to paste into the upload page and submit yourself. The Web UI shows every value before the
+            # upload so you can change it; only values that cannot be detected are asked.
             "cli_alias": "MAM",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Your personal announce URL, from the upload page ("Info for creating torrent").
             "announce_url": "",
+            # Add the prepared .torrent to your client right away (it seeds once you submit the upload on the site).
+            "add_to_client": False,
             "inject_delay": 0,
         },
         "NEBULANCE": {

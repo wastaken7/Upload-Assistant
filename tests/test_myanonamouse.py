@@ -9,6 +9,7 @@ import pytest
 from torf import Torrent
 
 from src import myanonamouse as mam_api
+from src import payload_preview
 from src.meta import Meta
 from src.trackers import myanonamouse as mam_module
 from src.trackers import myanonamouse_rules as rules
@@ -160,48 +161,94 @@ def test_torrent_errors() -> None:
     assert torrent_errors(good, ANNOUNCE, rules.MAX_TORRENT_BYTES)
 
 
-def test_unattended_runs_and_missing_announce_are_refused() -> None:
-    assert not asyncio.run(MyAnonamouse(CONFIG).get_additional_checks(Meta(category="BOOK", unattended=True)))
-    no_announce = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": "https://example.invalid/announce"}}}
+def test_missing_announce_is_refused_and_unattended_runs_are_allowed() -> None:
+    no_announce: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": "https://example.invalid/announce"}}}
     assert not asyncio.run(MyAnonamouse(no_announce).get_additional_checks(Meta(category="BOOK")))
     assert asyncio.run(MyAnonamouse(CONFIG).get_additional_checks(Meta(category="BOOK")))
+    # Everything that can be detected is; a missing value stops an unattended run when it is asked.
+    assert asyncio.run(MyAnonamouse(CONFIG).get_additional_checks(Meta(category="BOOK", unattended=True)))
+
+
+# ------------------------------------------------------------------ detection
+
+
+def test_genres_name_categories_most_specific_first() -> None:
+    assert rules.genre_categories(["Fiction / Science Fiction / Space Opera"]) == [45]
+    assert rules.genre_categories(["Urban Fantasy", "Mystery & Thrillers"]) == [53, 34, 51]
+    assert rules.genre_categories(["litrpg"]) == [29]
+    assert rules.genre_categories(["Cookbooks"]) == [14]
+    assert rules.genre_categories(["General"]) == []
+
+
+@pytest.mark.parametrize(
+    ("genres", "main_type"),
+    [
+        (["Fiction / Fantasy / Epic"], 1),
+        (["Juvenile Nonfiction"], 2),
+        (["science fiction", "space opera"], 1),
+        (["Biographies & Memoirs"], 2),
+        (["Business", "Self-Help"], 2),
+        (["History"], None),
+        ([], None),
+    ],
+)
+def test_main_type_from_genres(genres: list[str], main_type: int | None) -> None:
+    assert rules.detect_main_type(genres) == main_type
+
+
+def test_detected_categories_are_valid_together() -> None:
+    # Urban Fantasy needs Fantasy; Comedy and Humor exclude each other.
+    assert rules.detect_categories(["urban fantasy"], 1, 2) == [13, 53]
+    assert rules.detect_categories(["humor", "comedy"], 1, 2) == [20]
+    # Literary Fiction excludes most genres, so the later one is dropped.
+    assert rules.detect_categories(["literary fiction", "mystery"], 1, 2) == [57]
+    # Nonfiction-only categories are not offered for fiction.
+    assert rules.detect_categories(["cooking", "fantasy"], 1, 2) == [13]
+    assert len(rules.detect_categories(["horror", "mystery", "romance", "western", "crime"], 1, 2)) == rules.MAX_DETECTED_CATEGORIES
+    assert not rules.category_errors(rules.detect_categories(["horror", "mystery", "romance", "western"], 1, 2), 1, 2)
+
+
+def test_language_variants_from_region_names() -> None:
+    assert rules.detect_language("Portuguese (Brazil)") == 52
+    assert rules.detect_language("Portuguese", "pt-BR") == 52
+    assert rules.detect_language("Portuguese") is None
+    assert rules.detect_language("Persian") == 39
+    assert rules.detect_language("German") == 37
+
+
+def test_subtitle_people_and_tags() -> None:
+    assert rules.split_subtitle("The Clockwork Orchard: A Novel of Gears") == ("The Clockwork Orchard", "A Novel of Gears")
+    assert rules.split_subtitle("No Subtitle Here") == ("No Subtitle Here", "")
+    assert rules.split_people("Jane Fictional, Rob Imaginary, Jr.; jane fictional") == ["Jane Fictional", "Rob Imaginary Jr."]
+    assert rules.default_tags(["Fiction / Fantasy", "epic"], [13]) == "Fantasy, Epic"
+    assert rules.default_tags([], [13, 53]) == "Fantasy, Urban Fantasy"
+    assert rules.parse_categories("Fantasy, 53", 1, 2) == [13, 53]
+    assert isinstance(rules.parse_categories("Cooking", 1, 2), str)
 
 
 def _ebook_meta(tmp_path: Path) -> tuple[Meta, Path]:
     content = tmp_path / "media" / "The Clockwork Orchard"
     content.mkdir(parents=True)
-    (content / "The Clockwork Orchard.epub").write_bytes(b"fictional epub" * 100)
+    epub = content / "The Clockwork Orchard.epub"
+    epub.write_bytes(b"fictional epub" * 100)
     (tmp_path / "tmp" / "mam").mkdir(parents=True)
     meta = Meta(
         category="BOOK",
         base_dir=str(tmp_path),
         uuid="mam",
         path=str(content),
-        title="The Clockwork Orchard",
+        filelist=[str(epub)],
+        book_title="The Clockwork Orchard: A Fictional Tale",
         author="Jane Fictional",
         book_language="English",
+        book_series="The Orchard Cycle",
+        book_series_index="2",
+        genres=["Fiction / Urban Fantasy"],
         overview="A fictional overview.",
         tracker_status={"MYANONAMOUSE": {}},
+        # A question would stop the run: these tests check that nothing needs one.
+        unattended=True,
     )
-    meta.answers = {
-        "myanonamouse.searched": "yes",
-        "myanonamouse.media_type": "2",
-        "myanonamouse.main_type": "1",
-        "myanonamouse.categories": "13, Urban Fantasy",
-        "myanonamouse.title": "The Clockwork Orchard",
-        "myanonamouse.authors": "Jane Fictional",
-        "myanonamouse.language": "English",
-        "myanonamouse.subtitle": "",
-        "myanonamouse.series": "The Orchard Cycle",
-        "myanonamouse.series_number": "2",
-        "myanonamouse.isbn": "",
-        "myanonamouse.tags": "Retail, first edition",
-        "myanonamouse.use_overview": "yes",
-        "myanonamouse.flags": "vio, clang",
-        "myanonamouse.thumbnail": "",
-        "myanonamouse.save": "yes",
-        "myanonamouse.add_to_client": "no",
-    }
     return meta, content
 
 
@@ -221,7 +268,11 @@ def _refuse_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncClient, "send", refuse)
 
 
-def test_upload_writes_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def _saved(tmp_path: Path) -> dict[str, Any]:
+    return json.loads((tmp_path / "tmp" / "mam" / "[MYANONAMOUSE]fast_fillout.json").read_text(encoding="utf-8"))
+
+
+def test_upload_fills_in_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     _refuse_network(monkeypatch)
     meta, content = _ebook_meta(tmp_path)
     tracker = MyAnonamouse(CONFIG)
@@ -233,36 +284,94 @@ def test_upload_writes_the_fast_fillout_and_sends_nothing(tmp_path: Path, monkey
     text = fillout.read_text(encoding="utf-8")
     # The saved JSON is printed whole on one line, so it can be copied as is.
     assert text in capsys.readouterr().out.splitlines()
-    saved = json.loads(text)
-    assert saved == {
+    assert json.loads(text) == {
         "title": "The Clockwork Orchard",
+        "subtitle": "A Fictional Tale",
         "authors": ["Jane Fictional"],
         "series": [{"name": "The Orchard Cycle", "number": "2"}],
         "main_cat": 1,
         "mediaType": 2,
         "categories": [13, 53],
         "language": 1,
-        "tags": "Retail, first edition",
+        "tags": "Urban Fantasy",
         "description": "A fictional overview.",
-        "flags": ["vio", "cLang"],
     }
     status = meta.tracker_status["MYANONAMOUSE"]
     assert status["skip_client_injection"] is True
     assert "Nothing was sent" in status["status_message"]
     assert status["download_file"] == str(fillout)
-    # Answers are not remembered: the next run asks again.
     assert not any(key.startswith("myanonamouse.") for key in meta.manual_answers)
 
 
-def test_upload_stops_without_the_duplicate_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_add_to_client_is_a_config_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _refuse_network(monkeypatch)
     meta, content = _ebook_meta(tmp_path)
-    meta.answers["myanonamouse.searched"] = "no"
+    config: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": ANNOUNCE, "add_to_client": True}}}
+    tracker = MyAnonamouse(config)
+    _fake_torrent_creation(tracker, content)
+    assert asyncio.run(tracker.upload(meta)) is True
+    assert meta.tracker_status["MYANONAMOUSE"]["skip_client_injection"] is False
+
+
+def test_preview_shows_editable_values_and_web_ui_edits_are_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_network(monkeypatch)
+    meta, content = _ebook_meta(tmp_path)
+    tracker = MyAnonamouse(CONFIG)
+    preview = asyncio.run(tracker.get_payload_preview(meta))
+
+    kinds = {item.key: item.kind for item in preview.fields}
+    assert kinds["title"] == kinds["categories"] == kinds["tags"] == "text"
+    assert kinds["mediaType"] == kinds["main_cat"] == kinds["language"] == "choice"
+    assert kinds["flag_vio"] == "flag"
+    assert "narrators" not in kinds and "flag_abridged" not in kinds  # audiobooks only
+    assert preview.name == "The Clockwork Orchard"
+    assert all(item.role == "" for item in preview.fields)
+
+    changes = payload_preview.accept_edits(
+        meta,
+        {"MYANONAMOUSE": preview},
+        {"MYANONAMOUSE": {"title": "The Clockwork Orchard Revised", "subtitle": "-", "categories": "Fantasy", "flag_vio": True, "language": "36", "tags": "Retail"}},
+    )
+    assert len(changes) == 6
+
+    _fake_torrent_creation(tracker, content)
+    assert asyncio.run(tracker.upload(meta)) is True
+    saved = _saved(tmp_path)
+    assert saved["title"] == "The Clockwork Orchard Revised"
+    assert "subtitle" not in saved  # "-" clears an optional value
+    assert saved["categories"] == [13]
+    assert saved["flags"] == ["vio"]
+    assert saved["language"] == 36
+    assert saved["tags"] == "Retail"
+
+
+def test_preview_notes_what_is_missing_or_breaks_a_rule(tmp_path: Path) -> None:
+    meta, _content = _ebook_meta(tmp_path)
+    meta.genres = []
+    meta.book_language = "Portuguese"
+    meta.author = "JANE FICTIONAL"
+    notes = {item.key: item.note for item in asyncio.run(MyAnonamouse(CONFIG).get_payload_preview(meta)).fields}
+    assert "not detected" in notes["main_cat"]
+    assert "not detected" in notes["categories"]
+    assert "variants" in notes["language"]
+    assert "upper- or lower-case" in notes["authors"]
+
+
+def test_only_undetected_values_are_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_network(monkeypatch)
+    meta, content = _ebook_meta(tmp_path)
+    meta.genres = ["Adventure"]  # Action/Adventure exists for both main types
     tracker = MyAnonamouse(CONFIG)
     _fake_torrent_creation(tracker, content)
-
+    # Unattended, the missing main type stops the run.
     assert asyncio.run(tracker.upload(meta)) is False
-    assert not (tmp_path / "tmp" / "mam" / "[MYANONAMOUSE]fast_fillout.json").exists()
+
+    meta.answers = {"myanonamouse.main_type": "1"}
+    assert asyncio.run(tracker.upload(meta)) is True
+    saved = _saved(tmp_path)
+    assert saved["main_cat"] == 1
+    # The categories are detected again for the answered main type.
+    assert saved["categories"] == [1]
 
 
 def test_upload_refuses_a_public_torrent_and_forbidden_formats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,7 +390,7 @@ def test_upload_refuses_a_public_torrent_and_forbidden_formats(tmp_path: Path, m
 def test_forbidden_author_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _refuse_network(monkeypatch)
     meta, content = _ebook_meta(tmp_path)
-    meta.answers["myanonamouse.authors"] = "Simon Scarrow"
+    meta.payload_edits = {"MYANONAMOUSE": {"authors": "Simon Scarrow"}}
     tracker = MyAnonamouse(CONFIG)
     _fake_torrent_creation(tracker, content)
     assert asyncio.run(tracker.upload(meta)) is False

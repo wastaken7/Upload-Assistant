@@ -5,10 +5,11 @@ function that its API documentation does not list, explicitly including AI
 assistants and browser agents. This tracker therefore never sends the upload
 form. Its only requests go to "Torrent Search (JSON)", which that documentation
 lists: at most five searches, one at a time with a pause, to find duplicates.
-It creates the .torrent with the user's personal announce URL,
-asks the user every question whose answer needs judgment, and writes the
-site's "JSON fast fillout" object. The user pastes it into the upload page,
-reviews the form and submits it themselves.
+It creates the .torrent with the user's personal announce URL and writes the
+site's "JSON fast fillout" object, filled in from the release metadata. The Web
+UI shows every value before the upload and can change it; only values that
+could not be detected are asked. The user pastes the JSON into the upload page,
+reviews the form (and can still change anything there) and submits it themselves.
 """
 
 from __future__ import annotations
@@ -17,13 +18,13 @@ import asyncio
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from torf import Torrent
 
 from src import payload_preview
 from src.console import console, logger
-from src.manual_input import Choice, Question, ask, confirm_override, is_interactive
+from src.manual_input import Choice, Question, ask
 from src.mediainfo import run_mediainfo
 from src.meta import Meta
 from src.myanonamouse import mam_session_cookie, search_torrents
@@ -31,6 +32,51 @@ from src.trackers import myanonamouse_rules as rules
 from src.trackers.common import Common
 
 SKIP = object()
+# Each flag is its own checkbox in the Web UI preview.
+FLAG_PREFIX = "flag_"
+
+LABELS: dict[str, str] = {
+    "mediaType": "Media type",
+    "main_cat": "Main type",
+    "categories": "Categories",
+    "title": "Title",
+    "subtitle": "Subtitle",
+    "authors": "Authors",
+    "narrators": "Narrators",
+    "series": "Series",
+    "series_number": "Series number",
+    "language": "Language",
+    "isbn": "ISBN/ASIN",
+    "tags": "Tags",
+    "description": "Description",
+    "thumbnail": "Poster URL",
+}
+HINTS: dict[str, str] = {
+    "title": "Only the full title in the book's language; English titles use MLA title case. No author, series number, format or bitrate.",
+    "series": "Official series only, in the book's language, MLA case, without the word 'series' or a book number. Periodicals use the publication title.",
+    "series_number": "Leave empty for an unnumbered series; never invent numbering.",
+    "isbn": "Must be the identifier of this exact edition.",
+    "tags": "Mandatory. Do not repeat fields such as author, narrator or file type. Note any quality improvement of a duplicate format (rule 8.3).",
+    "description": "Mandatory: a summary of the content, such as the publisher description.",
+    "thumbnail": "Must end in .jpg or similar and be hosted on a major book site; image hosts usually fail.",
+    "people": 'One person per entry, "First name Last name", separated by semicolons. No "Various"/"Unknown", honorifics or credentials.',
+}
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return 0
+
+
+# The Web UI cannot empty a field that had a value, so this clears an optional one.
+CLEAR = "-"
+
+
+def _cleared(value: Any) -> str:
+    text = str(value or "").strip()
+    return "" if text == CLEAR else text
 
 
 @dataclass(frozen=True)
@@ -90,30 +136,52 @@ class MyAnonamouse:
             return SKIP
         return answer
 
-    async def _confirm_heuristic(self, meta: Meta, what: str, value: str, errors: list[str]) -> bool:
-        """Show rule warnings from a format check and let the user keep the value only on purpose."""
-        if not errors:
-            return True
-        self._log(f"[yellow]{what} '{value}' may break the upload rules:[/yellow]\n  - " + "\n  - ".join(errors))
-        return await confirm_override(meta, f"{self.tracker}: Keep '{value}' anyway (No asks again)?", default=False)
-
     # ------------------------------------------------------------- tracker API
 
     async def get_name(self, meta: Meta) -> dict[str, str]:
         return {"name": (meta.book_title or meta.title or meta.name or "").strip()}
 
     async def get_payload_preview(self, meta: Meta) -> payload_preview.TrackerPreview:
-        """Nothing is sent to the site; every form value is asked at upload time."""
-        later = payload_preview.ASKED_NOTE
-        data: dict[str, Any] = {
-            "title": payload_preview.Later(later),
-            "authors": payload_preview.Later(later),
-            "mediaType": payload_preview.Later(later),
-            "categories": payload_preview.Later(later),
-            "language": payload_preview.Later(later),
-            "tags": payload_preview.Later(later),
+        """The fast fillout as detected: every value can be changed here, and empty ones are asked at upload."""
+        form = self._detect(meta)
+        none = "none"
+        missing = ("", "Not detected (asked at upload)")
+        specs = {
+            "mediaType": payload_preview.choice(LABELS["mediaType"], rules.MEDIA_TYPES, role=none),
+            "main_cat": payload_preview.choice(LABELS["main_cat"], [missing, *rules.MAIN_TYPES.items()], role=none),
+            "categories": payload_preview.text("Categories (names or ids, comma-separated)", role=none),
+            "title": payload_preview.text(LABELS["title"], role=none),
+            "subtitle": payload_preview.text(f"{LABELS['subtitle']} ({CLEAR} for none)", role=none),
+            "authors": payload_preview.text("Authors (semicolon-separated)", max_length=500, role=none),
+            "narrators": payload_preview.text(f"Narrators (semicolon-separated, {CLEAR} for none)", max_length=500, role=none),
+            "series": payload_preview.text(f"{LABELS['series']} ({CLEAR} for none)", role=none),
+            "series_number": payload_preview.text(f"{LABELS['series_number']} ({CLEAR} for none)", max_length=40, role=none),
+            "language": payload_preview.choice(LABELS["language"], [missing, *sorted(rules.LANGUAGES.items(), key=lambda item: item[1])], role=none),
+            "isbn": payload_preview.text(f"{LABELS['isbn']} ({CLEAR} for none)", max_length=40, role=none),
+            "tags": payload_preview.text(LABELS["tags"], max_length=500, role=none),
+            "description": payload_preview.text(LABELS["description"], max_length=4000, role=none),
+            "thumbnail": payload_preview.text(f"{LABELS['thumbnail']} ({CLEAR} for none)", max_length=500, role=none),
+            **{f"{FLAG_PREFIX}{key}": payload_preview.flag(f"Flag: {label}", role=none) for key, label in rules.FLAGS.items()},
         }
-        return payload_preview.describe(self.tracker, data, name=(await self.get_name(meta))["name"])
+        if form["mediaType"] != 1:
+            for key in ("narrators", f"{FLAG_PREFIX}abridged"):
+                form.pop(key)
+        preview = payload_preview.describe(
+            self.tracker,
+            form,
+            specs,
+            deferred={"mediaInfo": "Made from one audio file at upload time"} if form["mediaType"] == 1 else None,
+            name=str(form["title"]),
+        )
+        notes = {key: "; ".join(messages) for key, messages in self._warnings(form, list(meta.filelist)).items()}
+        if form["mediaType"] == 1:
+            notes["categories"] = "; ".join(filter(None, (notes.get("categories"), "full cast or dramatised audiobooks need Dramatization/Full Cast")))
+        for item in preview.fields:
+            if item.key == "description" and item.kind == "readonly" and "description" not in notes:
+                notes["description"] = "Kept as it is; change or format it in the saved JSON or the upload form"
+            if item.key in notes and not item.note:
+                item.note = notes[item.key]
+        return preview
 
     async def search_existing(self, meta: Meta, _disctype: str | None = None) -> list[dict[str, Any]]:
         """Search for copies of this book; every result is also shown again before the fast fillout is made."""
@@ -212,9 +280,6 @@ class MyAnonamouse:
             )
 
     async def get_additional_checks(self, meta: Meta) -> bool:
-        if not is_interactive(meta):
-            self._log("[bold red]MyAnonamouse needs answers from you and cannot run unattended.[/bold red]")
-            return False
         if not rules.ANNOUNCE_PATTERN.match(self._announce_url()):
             self._log("[bold red]Set TRACKERS > MYANONAMOUSE > announce_url to the personal announce URL shown on the upload page (Info for creating torrent).[/bold red]")
             return False
@@ -237,63 +302,241 @@ class MyAnonamouse:
         files = [str(Path(*file.parts)) for file in torrent.files]
         return path, files
 
-    # -------------------------------------------------------------- questions
+    # -------------------------------------------------------------- detection
 
-    async def _media_type(self, meta: Meta, files: list[str]) -> int | None:
-        detected = rules.default_media_type(audiobook=meta.audiobook, comic=meta.comic, manga=meta.manga, periodical=bool(meta.magazine or meta.newspaper))
-        answer = await self._ask(
-            meta,
-            self._question(
-                "media_type",
-                "choice",
-                "Media type of this upload:",
-                title="Media type",
-                choices=tuple(Choice(str(mid), name) for mid, name in rules.MEDIA_TYPES.items()),
-                summary={"Detected": rules.MEDIA_TYPES[detected]},
-                hint="Uploads of different media types must be separate torrents (rule 6.1).",
-            ),
-        )
-        if answer is SKIP:
-            return None
-        media_type = int(answer)
-        if errors := rules.format_errors(media_type, files):
-            self._log("[bold red]These files are not allowed (rules 6.5 and 8.2):[/bold red]\n  - " + "\n  - ".join(errors))
-            return None
-        return media_type
+    @staticmethod
+    def _genres(meta: Meta) -> list[str]:
+        items: list[str] = []
+        for source in (meta.genres, meta.keywords):
+            values = [source] if isinstance(source, str) else list(source or [])
+            items.extend(str(value).strip() for value in values if str(value).strip())
+        return list(dict.fromkeys(items))
 
-    async def _main_type(self, meta: Meta) -> int | None:
-        answer = await self._ask(
-            meta,
-            self._question(
-                "main_type",
-                "choice",
-                "Fiction or Nonfiction?",
-                title="Main type",
-                choices=tuple(Choice(str(tid), name) for tid, name in rules.MAIN_TYPES.items()),
-            ),
-        )
-        return None if answer is SKIP else int(answer)
+    @staticmethod
+    def _detected_authors(meta: Meta) -> list[str]:
+        names = [a["name"].strip() for a in meta.audible_authors if a.get("name", "").strip()]
+        return list(dict.fromkeys(names)) or rules.split_people(meta.author or "")
 
-    async def _categories(self, meta: Meta, main_type: int, media_type: int) -> list[int] | None:
+    def _detect(self, meta: Meta) -> dict[str, Any]:
+        """The upload form as the release metadata fills it in; empty values are asked at upload time.
+
+        Values are flat strings and ids, the same shape the Web UI preview shows
+        and edits, so its changes apply here unchanged.
+        """
+        genres = self._genres(meta)
+        media_type = rules.default_media_type(audiobook=meta.audiobook, comic=meta.comic, manga=meta.manga, periodical=bool(meta.magazine or meta.newspaper))
+        main_type = rules.detect_main_type(genres)
+        categories = rules.detect_categories(genres, main_type, media_type) if main_type else []
+        title, subtitle = rules.split_subtitle(meta.book_title or meta.title or "")
+        periodical = media_type == 7
+        isbn = (meta.isbn or "").strip() or (f"ASIN:{meta.asin.strip()}" if meta.asin else "")
+        abridged = media_type == 1 and (meta.edition or "").strip().casefold() == "abridged"
+        return {
+            "mediaType": media_type,
+            "main_cat": main_type or "",
+            "categories": rules.category_names(categories),
+            "title": title,
+            "subtitle": subtitle,
+            "authors": "" if periodical else "; ".join(self._detected_authors(meta)),
+            "narrators": "; ".join(rules.split_people(meta.narrator or "")) if media_type == 1 else "",
+            "series": (meta.book_series or "").strip(),
+            "series_number": str(meta.book_series_index or "").strip(),
+            "language": rules.detect_language(meta.book_language, meta.book_language_iso) or "",
+            "isbn": isbn,
+            "tags": rules.default_tags(genres, categories),
+            "description": (meta.overview or "").strip(),
+            "thumbnail": meta.artwork_url if meta.artwork_url.startswith("https://") else "",
+            **{f"{FLAG_PREFIX}{key}": "1" if key == "abridged" and abridged else "0" for key in rules.FLAGS},
+        }
+
+    def _form(self, meta: Meta) -> dict[str, Any]:
+        """The detected form with the changes made in the Web UI."""
+        return payload_preview.apply_payload_edits(meta, self.tracker, self._detect(meta))
+
+    @staticmethod
+    def _warnings(form: dict[str, Any], files: list[str]) -> dict[str, list[str]]:
+        """Rule warnings per field of a flat form: values to check, not reasons to stop."""
+        warnings: dict[str, list[str]] = {}
+
+        def add(key: str, messages: list[str]) -> None:
+            if messages:
+                warnings.setdefault(key, []).extend(messages)
+
+        media_type = _int(form.get("mediaType"))
+        main_type = _int(form.get("main_cat"))
+        if media_type in rules.MEDIA_TYPES and files:
+            add("mediaType", rules.format_errors(media_type, files))
+        if not main_type:
+            add("main_cat", ["not detected from the genres"])
+        categories_text = str(form.get("categories") or "")
+        if not categories_text:
+            add("categories", ["not detected from the genres"])
+        elif main_type in rules.MAIN_TYPES and media_type in rules.MEDIA_TYPES:
+            parsed = rules.parse_categories(categories_text, main_type, media_type)
+            add("categories", [parsed] if isinstance(parsed, str) else rules.category_errors(parsed, main_type, media_type))
+        title = str(form.get("title") or "")
+        add("title", rules.title_errors(title))
+        if forbidden := rules.forbidden_title(title):
+            add("title", [f"'{forbidden}' content is forbidden (rule 10.3)"])
+        authors = rules.split_people(str(form.get("authors") or ""))
+        narrators = rules.split_people(str(form.get("narrators") or ""))
+        for key, people in (("authors", authors), ("narrators", narrators)):
+            add(key, [f"{person}: {error}" for person in people for error in rules.person_errors(person)])
+        if not authors and media_type != 7:
+            add("authors", ["mandatory"])
+        if forbidden := rules.forbidden_author([*authors, *narrators]):
+            add("authors", [f"uploads of {forbidden} are forbidden (rule 10.2)"])
+        add("authors", [f"{author}: {reason} (rule 10.2)" for author, reason in rules.restricted_authors(authors).items()])
+        series = str(form.get("series") or "")
+        if series:
+            add("series", rules.series_errors(series))
+        elif media_type == 7:
+            add("series", ["periodicals use the publication title as the series name"])
+        if not form.get("language"):
+            add("language", ["not detected; MyAnonamouse splits some languages into variants"])
+        for key in ("tags", "description"):
+            if not str(form.get(key) or "").strip():
+                add(key, ["mandatory"])
+        thumbnail = str(form.get("thumbnail") or "")
+        if thumbnail and not thumbnail.startswith("https://"):
+            add("thumbnail", ["must be an https link to the image"])
+        return warnings
+
+    # ---------------------------------------------------------------- answers
+
+    @staticmethod
+    def _needs(meta: Meta, key: str, missing: bool) -> bool:
+        """Ask a question when its value is missing, or when --answer gave one for it."""
+        return missing or f"myanonamouse.{key}" in meta.answers
+
+    async def _resolve(self, meta: Meta, form: dict[str, Any]) -> dict[str, Any] | None:
+        """Ask only for the values that were neither detected nor set in the Web UI; None stops."""
+        media_type = _int(form.get("mediaType"))
+        if self._needs(meta, "media_type", media_type not in rules.MEDIA_TYPES):
+            answer = await self._ask(
+                meta,
+                self._question(
+                    "media_type",
+                    "choice",
+                    "Media type of this upload:",
+                    title="Media type",
+                    choices=tuple(Choice(str(mid), name) for mid, name in rules.MEDIA_TYPES.items()),
+                    hint="Uploads of different media types must be separate torrents (rule 6.1).",
+                ),
+            )
+            if answer is SKIP:
+                return None
+            media_type = int(answer)
+        form["mediaType"] = media_type
+
+        main_type = _int(form.get("main_cat"))
+        if self._needs(meta, "main_type", main_type not in rules.MAIN_TYPES):
+            answer = await self._ask(
+                meta,
+                self._question(
+                    "main_type",
+                    "choice",
+                    "Fiction or Nonfiction?",
+                    title="Main type",
+                    choices=tuple(Choice(str(tid), name) for tid, name in rules.MAIN_TYPES.items()),
+                    summary={"Title": form.get("title") or "", "Genres": ", ".join(self._genres(meta)) or "none found"},
+                ),
+            )
+            if answer is SKIP:
+                return None
+            main_type = int(answer)
+        form["main_cat"] = main_type
+
+        categories = rules.parse_categories(str(form.get("categories") or ""), main_type, media_type)
+        if categories == []:
+            # The main type was asked, or changed in the Web UI: detect again for it.
+            categories = rules.detect_categories(self._genres(meta), main_type, media_type)
+        invalid = isinstance(categories, str) or not categories or bool(rules.category_errors(categories, main_type, media_type))
+        if self._needs(meta, "categories", invalid):
+            asked = await self._ask_categories(meta, main_type, media_type, categories if isinstance(categories, str) else "")
+            if asked is None:
+                return None
+            categories = asked
+        form["categories"] = categories
+        if not str(form.get("tags") or "").strip():
+            form["tags"] = rules.default_tags(self._genres(meta), cast(list[int], categories))
+
+        for key, title, prompt, mandatory in (
+            ("title", "Title", "Title (Torrent Titles Guide):", True),
+            ("subtitle", "Subtitle", "Subtitle (empty for none):", False),
+            ("series", "Series", "Series name (empty for none):", media_type == 7),
+            ("series_number", "Series number", "Number(s) in the series (empty if unnumbered):", False),
+            ("isbn", "ISBN/ASIN", "ISBN, or ASIN:<id> (empty for none):", False),
+            ("tags", "Tags", "Tags:", True),
+            ("description", "Description", "Description (you can format it further in the upload form):", True),
+            ("thumbnail", "Poster URL", "Poster URL (empty to upload the image yourself):", False),
+        ):
+            value = _cleared(form.get(key))
+            if self._needs(meta, key, mandatory and not value):
+                answer = await self._ask(meta, self._question(key, "text", prompt, title=title, default=value or None, empty_ok=not mandatory, hint=HINTS.get(key, "")))
+                if answer is SKIP:
+                    return None
+                value = str(answer).strip()
+                if mandatory and not value:
+                    return None
+            form[key] = value
+
+        for key, title, mandatory in (("authors", "Authors", media_type != 7), ("narrators", "Narrators", False)):
+            people = rules.split_people(_cleared(form.get(key))) if key == "authors" or media_type == 1 else []
+            if (key == "authors" or media_type == 1) and self._needs(meta, key, mandatory and not people):
+                answer = await self._ask(
+                    meta,
+                    self._question(key, "list", f"{title} (semicolon-separated):", title=title, default=people or None, empty_ok=not mandatory, hint=HINTS["people"]),
+                )
+                if answer is SKIP:
+                    return None
+                people = [str(person) for person in answer]
+                if mandatory and not people:
+                    return None
+            form[key] = people
+
+        language = _int(form.get("language"))
+        if self._needs(meta, "language", language not in rules.LANGUAGES):
+            answer = await self._ask(
+                meta,
+                self._question(
+                    "language",
+                    "choice",
+                    "Language of the upload:",
+                    title="Language",
+                    choices=tuple(Choice(str(lid), name) for lid, name in sorted(rules.LANGUAGES.items(), key=lambda item: item[1])),
+                    summary={"Release language": meta.book_language or "unknown"},
+                    hint="Primary language of the upload. MyAnonamouse splits some languages into variants, so pick the exact one.",
+                ),
+            )
+            if answer is SKIP:
+                return None
+            language = int(answer)
+        form["language"] = language
+
+        flags = [key for key in rules.FLAGS if str(form.get(f"{FLAG_PREFIX}{key}")) == "1" and (key != "abridged" or media_type == 1)]
+        if "myanonamouse.flags" in meta.answers:
+            by_key = {key.casefold(): key for key in rules.FLAGS}
+
+            def validate(values: list[str]) -> str | None:
+                unknown = [value for value in values if value.casefold() not in by_key and value.casefold() != "none"]
+                return f"Unknown flag(s): {', '.join(unknown)}. Use {', '.join(rules.FLAGS)} or none" if unknown else None
+
+            answer = await self._ask(meta, self._question("flags", "list", "Flags (comma-separated, or none):", title="Flags", empty_ok=True, validate=validate))
+            if answer is SKIP:
+                return None
+            flags = [by_key[value.casefold()] for value in answer if value.casefold() in by_key]
+        form["flags"] = flags
+        return form
+
+    async def _ask_categories(self, meta: Meta, main_type: int, media_type: int, problem: str) -> list[int] | None:
         available = rules.categories_for(main_type, media_type)
+        if problem:
+            self._log(f"[yellow]Categories: {problem}.[/yellow]")
         self._log(f"Categories for {rules.MAIN_TYPES[main_type]} {rules.MEDIA_TYPES[media_type]}:\n" + "\n".join(f"  {c.id:>3}  {c.name}" for c in available))
-        if media_type == 1:
-            self._log("[yellow]Full cast or dramatised audiobooks must include Dramatization/Full Cast.[/yellow]")
-
-        def parse(values: list[str]) -> list[int] | str:
-            ids: list[int] = []
-            by_name = {c.name.casefold(): c.id for c in available}
-            for value in values:
-                if value.isdigit():
-                    ids.append(int(value))
-                elif value.casefold() in by_name:
-                    ids.append(by_name[value.casefold()])
-                else:
-                    return f"'{value}' is not a category id or name from the list"
-            return ids
 
         def validate(values: list[str]) -> str | None:
-            parsed = parse(values)
+            parsed = rules.parse_categories(values, main_type, media_type)
             if isinstance(parsed, str):
                 return parsed
             errors = rules.category_errors(parsed, main_type, media_type)
@@ -304,70 +547,30 @@ class MyAnonamouse:
             self._question(
                 "categories",
                 "list",
-                "Category ids (comma-separated):",
+                "Category ids or names (comma-separated):",
                 title="Categories",
                 hint="If the series is already on the site, match its categories.",
+                summary={"Genres": ", ".join(self._genres(meta)) or "none found"},
                 validate=validate,
             ),
         )
         if answer is SKIP:
             return None
-        parsed = parse(answer)
+        parsed = rules.parse_categories(answer, main_type, media_type)
         return parsed if isinstance(parsed, list) else None
 
-    async def _text(self, meta: Meta, key: str, title: str, prompt: str, *, default: str = "", empty_ok: bool = False, hint: str = "") -> str | None:
-        answer = await self._ask(
-            meta,
-            self._question(key, "text", prompt, title=title, default=default or None, empty_ok=empty_ok, hint=hint),
-        )
-        return None if answer is SKIP else str(answer).strip()
-
-    async def _title(self, meta: Meta) -> str | None:
-        default = (meta.book_title or meta.title or "").strip()
-        while True:
-            title = await self._text(
-                meta,
-                "title",
-                "Title",
-                "Title (Torrent Titles Guide):",
-                default=default,
-                hint="Only the full title in the book's language; English titles use MLA title case. No author, series number, format or bitrate.",
-            )
-            if title is None:
-                return None
-            if forbidden := rules.forbidden_title(title):
-                self._log(f"[bold red]'{forbidden}' content is forbidden (rule 10.3).[/bold red]")
-                return None
-            if await self._confirm_heuristic(meta, "Title", title, rules.title_errors(title)):
-                return title
-            default = title
-
-    async def _people(self, meta: Meta, key: str, title: str, defaults: list[str], *, mandatory: bool) -> list[str] | None:
-        hint = 'One person per entry, "First name Last name", separated by semicolons. No "Various"/"Unknown", honorifics or credentials.'
-        while True:
-            answer = await self._ask(
-                meta,
-                self._question(key, "list", f"{title} (semicolon-separated):", title=title, default=defaults or None, empty_ok=not mandatory, hint=hint),
-            )
-            if answer is SKIP:
-                return None
-            people: list[str] = [str(person) for person in answer]
-            if mandatory and not people:
-                continue
-            problems = {person: errors for person in people if (errors := rules.person_errors(person))}
-            if not problems:
-                return people
-            details = "\n".join(f"  - {person}: {'; '.join(errors)}" for person, errors in problems.items())
-            self._log(f"[yellow]{title} may break rule 6.2:[/yellow]\n{details}")
-            if await confirm_override(meta, f"{self.tracker}: Keep these {title.lower()} anyway (No asks again)?", default=False):
-                return people
-            defaults = people
-
-    async def _check_authors(self, meta: Meta, authors: list[str], narrators: list[str]) -> bool:
-        if forbidden := rules.forbidden_author([*authors, *narrators]):
+    async def _check_content(self, meta: Meta, form: dict[str, Any], files: list[str]) -> bool:
+        """Stop on what the rules forbid; everything else is only a warning."""
+        if errors := rules.format_errors(form["mediaType"], files):
+            self._log("[bold red]These files are not allowed (rules 6.5 and 8.2):[/bold red]\n  - " + "\n  - ".join(errors))
+            return False
+        if forbidden := rules.forbidden_title(form["title"]):
+            self._log(f"[bold red]'{forbidden}' content is forbidden (rule 10.3).[/bold red]")
+            return False
+        if forbidden := rules.forbidden_author([*form["authors"], *form["narrators"]]):
             self._log(f"[bold red]Uploads of {forbidden} are forbidden (rule 10.2).[/bold red]")
             return False
-        for author, reason in rules.restricted_authors(authors).items():
+        for author, reason in rules.restricted_authors(form["authors"]).items():
             self._log(f"[yellow]{author}: {reason} (rule 10.2).[/yellow]")
             answer = await self._ask(
                 meta,
@@ -376,128 +579,6 @@ class MyAnonamouse:
             if answer is not True:
                 return False
         return True
-
-    async def _series(self, meta: Meta) -> list[dict[str, str]] | None:
-        default = (meta.book_series or "").strip()
-        while True:
-            name = await self._text(
-                meta,
-                "series",
-                "Series",
-                "Series name (empty for none):",
-                default=default,
-                empty_ok=True,
-                hint="Official series only, in the book's language, MLA case, without the word 'series' or a book number. Periodicals use the publication title.",
-            )
-            if name is None:
-                return None
-            if not name:
-                return []
-            if await self._confirm_heuristic(meta, "Series", name, rules.series_errors(name)):
-                break
-            default = name
-        number = await self._text(
-            meta,
-            "series_number",
-            "Series number",
-            "Number(s) in the series (empty if the series is unnumbered):",
-            default=str(meta.book_series_index or "").strip(),
-            empty_ok=True,
-            hint="Leave empty for an unnumbered series; never invent numbering.",
-        )
-        if number is None:
-            return None
-        return [{"name": name, "number": number}] if number else [{"name": name}]
-
-    async def _language(self, meta: Meta) -> int | None:
-        default_id = rules.default_language(meta.book_language)
-        by_name = {name.casefold(): lid for lid, name in rules.LANGUAGES.items()}
-
-        def resolve(value: str) -> int | None:
-            text = value.strip()
-            if text.isdigit() and int(text) in rules.LANGUAGES:
-                return int(text)
-            return by_name.get(text.casefold())
-
-        hint = "Primary language of the upload. "
-        if meta.book_language and default_id is None:
-            hint += f"The release says '{meta.book_language}'; MyAnonamouse splits it into variants, so pick the exact one."
-        answer = await self._text(
-            meta,
-            "language",
-            "Language",
-            "Language (name or id):",
-            default=rules.LANGUAGES[default_id] if default_id else "",
-            hint=hint + " Options: " + ", ".join(sorted(rules.LANGUAGES.values())),
-        )
-        if answer is None:
-            return None
-        language = resolve(answer)
-        if language is None:
-            self._log(f"[bold red]'{answer}' is not a MyAnonamouse language.[/bold red]")
-        return language
-
-    async def _flags(self, meta: Meta, media_type: int) -> list[str] | None:
-        flags: list[str] = []
-        if media_type == 1:
-            answer = await self._ask(
-                meta,
-                self._question(
-                    "abridgement",
-                    "choice",
-                    "Is this audiobook abridged?",
-                    title="Abridgement",
-                    choices=(Choice("unabridged", "Unabridged (complete reading)"), Choice("abridged", "Abridged (shortened)")),
-                ),
-            )
-            if answer is SKIP:
-                return None
-            if answer == "abridged":
-                flags.append("abridged")
-        content_flags = {key: label for key, label in rules.FLAGS.items() if key != "abridged"}
-        by_key = {key.casefold(): key for key in content_flags}
-
-        def validate(values: list[str]) -> str | None:
-            if [value.casefold() for value in values] == ["none"]:
-                return None
-            unknown = [value for value in values if value.casefold() not in by_key]
-            return f"Unknown flag(s): {', '.join(unknown)}. Use {', '.join(content_flags)} or none" if unknown else None
-
-        answer = await self._ask(
-            meta,
-            self._question(
-                "flags",
-                "list",
-                "Content flags (comma-separated, or none):",
-                title="Flags",
-                hint="; ".join(f"{key} = {label}" for key, label in content_flags.items()) + ". Type none when no flag applies.",
-                validate=validate,
-            ),
-        )
-        if answer is SKIP:
-            return None
-        flags.extend(by_key[value.casefold()] for value in answer if value.casefold() in by_key)
-        return flags
-
-    async def _description(self, meta: Meta) -> str | None:
-        overview = (meta.overview or "").strip()
-        if overview:
-            self._log(f"Description found in the metadata:\n{overview}")
-            use = await self._ask(
-                meta,
-                self._question("use_overview", "confirm", "Use this description?", title="Description", default=False),
-            )
-            if use is SKIP:
-                return None
-            if use is True:
-                return overview
-        return await self._text(
-            meta,
-            "description",
-            "Description",
-            "Description (you can format it further in the upload form):",
-            hint="Mandatory: a summary of the content, such as the publisher description.",
-        )
 
     async def _media_info(self, meta: Meta, media_type: int) -> str | None:
         """MediaInfo JSON of one audio file, unedited (the site strips the path itself)."""
@@ -514,7 +595,7 @@ class MyAnonamouse:
 
     async def upload(self, meta: Meta) -> bool:
         status = meta.tracker_status.setdefault(self.tracker, {})
-        # The local .torrent is only seeded if the user asks for it below.
+        # The local .torrent is only seeded when add_to_client is set.
         status["skip_client_injection"] = True
         if not await self.get_additional_checks(meta):
             status["status_message"] = "Not prepared: see the messages above"
@@ -531,32 +612,16 @@ class MyAnonamouse:
             status["status_message"] = "Not prepared: stopped before the fast fillout was complete"
             return False
 
-        review = {key: value for key, value in data.items() if key != "mediaInfo"}
-        self._log("Fast fillout to save:\n" + json.dumps(review, ensure_ascii=False, indent=2))
-        save = await self._ask(meta, self._question("save", "confirm", "Save this fast fillout?", title="Save", default=True))
-        if save is not True:
-            status["status_message"] = "Not prepared: the fast fillout was not confirmed"
-            return False
-
         fillout_path = self._tmp_dir(meta) / f"[{self.tracker}]fast_fillout.json"
         fillout_text = json.dumps(data, ensure_ascii=False)
         await asyncio.to_thread(fillout_path.write_text, fillout_text, "utf-8")
         status["download_file"] = str(fillout_path)
+        review = {key: value for key, value in data.items() if key != "mediaInfo"}
+        self._log("Fast fillout:\n" + json.dumps(review, ensure_ascii=False, indent=2))
         self._print_instructions(meta, torrent_path, fillout_path)
 
-        if not meta.debug:
-            seed = await self._ask(
-                meta,
-                self._question(
-                    "add_to_client",
-                    "confirm",
-                    "Add the .torrent to your client now? (MyAnonamouse lets you seed the torrent made with your announce URL)",
-                    title="Seed",
-                    default=False,
-                ),
-            )
-            if seed is True:
-                status["skip_client_injection"] = False
+        if not meta.debug and self.tracker_config.get("add_to_client"):
+            status["skip_client_injection"] = False
 
         self._print_fillout(fillout_text)
         status["status_message"] = f"Nothing was sent. Fast fillout and .torrent saved for a manual upload: {fillout_path}"
@@ -567,117 +632,45 @@ class MyAnonamouse:
         if result is not None:
             self._show_candidates(meta, result)
         if result is None or not result.complete:
-            prompt = "Did you search the site (Search All) and check that this upload is allowed and not a forbidden duplicate (rule 8.3)?"
-        else:
-            prompt = (
-                "Checking the results above (and the site if in doubt), is this upload allowed: no copy in the same "
-                "format, or a different edition, translation, narrator or noted improvement (rule 8.3)?"
-            )
-        searched = await self._ask(
-            meta,
-            self._question("searched", "confirm", prompt, title="Duplicate check", default=False),
-        )
-        if searched is not True:
-            self._log("[yellow]Search the site for duplicates and open requests first.[/yellow]")
-            return None
+            self._log("[yellow]The duplicate search did not run in full: search the site (Search All) before submitting (rule 8.3).[/yellow]")
 
-        media_type = await self._media_type(meta, files)
-        if media_type is None:
+        form = await self._resolve(meta, self._form(meta))
+        if form is None:
             return None
-        main_type = await self._main_type(meta)
-        if main_type is None:
+        if not await self._check_content(meta, form, files):
             return None
-        categories = await self._categories(meta, main_type, media_type)
-        if categories is None:
-            return None
-        title = await self._title(meta)
-        if title is None:
-            return None
-        subtitle = await self._text(meta, "subtitle", "Subtitle", "Subtitle (empty for none):", empty_ok=True)
-        if subtitle is None:
-            return None
-
-        periodical = media_type == 7
-        default_authors = [a["name"] for a in meta.audible_authors if a.get("name")] or ([meta.author] if meta.author else [])
-        authors = await self._people(meta, "authors", "Authors", [] if periodical else default_authors, mandatory=not periodical)
-        if authors is None:
-            return None
-        narrators: list[str] = []
-        if media_type == 1:
-            default_narrators = [n.strip() for n in (meta.narrator or "").split(",") if n.strip()]
-            found = await self._people(meta, "narrators", "Narrators", default_narrators, mandatory=False)
-            if found is None:
-                return None
-            narrators = found
-        if not await self._check_authors(meta, authors, narrators):
-            return None
-
-        series = await self._series(meta)
-        if series is None:
-            return None
-        if periodical and not series:
-            self._log("[bold red]Periodicals must use the publication title as the series name (rule 6.2).[/bold red]")
-            return None
-        language = await self._language(meta)
-        if language is None:
-            return None
-        default_isbn = (meta.isbn or "").strip() or (f"ASIN:{meta.asin.strip()}" if meta.asin else "")
-        isbn = await self._text(
-            meta,
-            "isbn",
-            "ISBN/ASIN",
-            "ISBN, or ASIN:<id> (empty for none):",
-            default=default_isbn,
-            empty_ok=True,
-            hint="Must be the identifier of this exact edition.",
-        )
-        if isbn is None:
-            return None
-        tags = await self._text(
-            meta,
-            "tags",
-            "Tags",
-            "Tags:",
-            hint="Mandatory. Do not repeat fields such as author, narrator or file type. Note any quality improvement of a duplicate format (rule 8.3).",
-        )
-        if not tags:
-            return None
-        description = await self._description(meta)
-        if not description:
-            return None
-        flags = await self._flags(meta, media_type)
-        if flags is None:
-            return None
-        thumbnail = await self._text(
-            meta,
-            "thumbnail",
-            "Poster URL",
-            "Poster URL (empty to upload the image yourself):",
-            default=meta.artwork_url if meta.artwork_url.startswith("https://") else "",
-            empty_ok=True,
-            hint=f"Must end in .jpg or similar and be hosted on a major book site; image hosts usually fail. Local cover: {meta.artwork_path or 'none'}",
-        )
-        if thumbnail is None:
-            return None
-        media_info = await self._media_info(meta, media_type)
+        media_info = await self._media_info(meta, form["mediaType"])
         if media_info is None:
             return None
 
+        # What is left are values to check in the form, not reasons to stop.
+        flat: dict[str, Any] = {
+            **form,
+            "categories": rules.category_names(form["categories"]),
+            "authors": "; ".join(form["authors"]),
+            "narrators": "; ".join(form["narrators"]),
+        }
+        warnings = {key: messages for key, messages in self._warnings(flat, files).items() if key in ("categories", "title", "authors", "narrators", "series", "thumbnail")}
+        if warnings := {key: messages for key, messages in warnings.items() if messages}:
+            details = "\n".join(f"  - {LABELS.get(key, key)}: {'; '.join(messages)}" for key, messages in warnings.items())
+            self._log(f"[yellow]Check these values in the upload form before submitting:[/yellow]\n{details}")
+
+        series = [{"name": form["series"], "number": form["series_number"]} if form["series_number"] else {"name": form["series"]}] if form["series"] else []
         return rules.fast_fillout(
-            title=title,
-            subtitle=subtitle,
-            authors=authors,
-            narrators=narrators,
+            title=form["title"],
+            subtitle=form["subtitle"],
+            authors=form["authors"],
+            narrators=form["narrators"],
             series=series,
-            main_type=main_type,
-            media_type=media_type,
-            categories=categories,
-            language=language,
-            isbn=isbn,
-            tags=tags,
-            description=description,
-            flags=flags,
-            thumbnail=thumbnail,
+            main_type=form["main_cat"],
+            media_type=form["mediaType"],
+            categories=form["categories"],
+            language=form["language"],
+            isbn=form["isbn"],
+            tags=form["tags"],
+            description=form["description"],
+            flags=form["flags"],
+            thumbnail=form["thumbnail"],
             media_info=media_info,
         )
 

@@ -395,6 +395,225 @@ def default_language(book_language: str) -> int | None:
     return matches[0]
 
 
+# ------------------------------------------------------------------ detection
+# What the release metadata can fill in. Every detected value is shown in the
+# Web UI preview (and in the saved JSON) for the user to change; values that
+# cannot be detected are asked at upload time.
+
+# Language names from the release metadata that are not MyAnonamouse names.
+LANGUAGE_ALIASES: dict[str, int] = {
+    "portuguese (brazil)": 52,
+    "brazilian portuguese": 52,
+    "portuguese (portugal)": 34,
+    "european portuguese": 34,
+    "spanish (spain)": 55,
+    "castilian": 55,
+    "cantonese": 44,
+    "chinese (cantonese)": 44,
+    "yue chinese": 44,
+    "modern greek": 26,
+    "greek (modern)": 26,
+    "ancient greek": 59,
+    "persian": 39,
+    "filipino": 29,
+    "gaelic": 24,
+    "norwegian bokmål": 48,
+    "norwegian nynorsk": 48,
+}
+
+# Genre and keyword words that point to a category, most specific first: a
+# matched phrase is removed before shorter ones are tried, so "science fiction"
+# is not also read as "science".
+_GENRE_PATTERNS: tuple[tuple[str, int], ...] = (
+    (r"urban fantasy", 53),
+    (r"progression fantasy|cultivation", 58),
+    (r"science[ -]fiction|sci[ -]?fi|space opera|dystopian|cyberpunk", 45),
+    (r"literary fiction", 57),
+    (r"contemporary fiction|contemporary", 59),
+    (r"slice of life", 62),
+    (r"young adult|teen(?:s|agers?)?", 55),
+    (r"self[ -]help|personal development|personal growth", 46),
+    (r"true crime|crime", 9),
+    (r"current events|journalism", 12),
+    (r"full[ -]cast|dramati[sz]ations?|audio performances?|radio dramas?", 10),
+    (r"literary classics|classics?", 28),
+    (r"litrpg|gamelit", 29),
+    (r"rpg|role[ -]playing games?", 43),
+    (r"superheroe?s?", 56),
+    (r"lgbt\w*|gay|lesbian|queer", 25),
+    (r"erotica|erotic", 26),
+    (r"juvenile|children'?s?|kids", 23),
+    (r"biograph(?:y|ies|ical)|autobiograph(?:y|ies)|memoirs?", 3),
+    (r"business|money|finance|economics|investing|entrepreneurship", 4),
+    (r"computers?|internet|programming|software", 7),
+    (r"crafts?", 8),
+    (r"education|textbooks?", 11),
+    (r"cooking|cookbooks?|food|wine", 14),
+    (r"health|fitness|diet|nutrition", 16),
+    (r"histor(?:y|ical)", 17),
+    (r"gardening|home & garden|home and garden", 18),
+    (r"horror", 19),
+    (r"humou?r", 20),
+    (r"comedy", 5),
+    (r"language learning|linguistics|languages?", 24),
+    (r"mathematics|math", 30),
+    (r"medicine|medical|psychology", 31),
+    (r"military|war", 63),
+    (r"music", 32),
+    (r"myster(?:y|ies)|detective", 34),
+    (r"nature|animals|environment", 35),
+    (r"occult|metaphysical|esoteric", 61),
+    (r"paranormal|supernatural", 36),
+    (r"philosophy", 37),
+    (r"plays|drama", 60),
+    (r"poetry", 38),
+    (r"politics|political|sociology", 39),
+    (r"reference", 40),
+    (r"religions?|religious|spirituality|christian\w*", 41),
+    (r"romance|romantic", 42),
+    (r"science", 44),
+    (r"sports?|hobbies", 49),
+    (r"technology", 50),
+    (r"thrillers?|suspense", 51),
+    (r"travel", 52),
+    (r"westerns?", 54),
+    (r"fantasy", 13),
+    (r"action|adventure", 1),
+    (r"art|photography", 2),
+)
+_GENRE_REGEX = tuple((re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE), cid) for pattern, cid in _GENRE_PATTERNS)
+_NONFICTION = re.compile(r"\bnon[ -]?fiction\b", re.IGNORECASE)
+_FICTION = re.compile(r"\bfiction\b", re.IGNORECASE)
+# Categories that only exist for one main type say which one the book is.
+# Biographies are listed under both, but are nearly always nonfiction.
+_NONFICTION_HINTS = frozenset({3})
+MAX_DETECTED_CATEGORIES = 4
+_NAME_SUFFIX = re.compile(r"^(?:jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
+
+
+def genre_categories(genres: Iterable[str]) -> list[int]:
+    """Category ids named by the release's genres and keywords, in the order found."""
+    found: list[int] = []
+    for genre in genres:
+        text = str(genre)
+        for regex, cid in _GENRE_REGEX:
+            if regex.search(text):
+                text = regex.sub(" ", text)
+                if cid not in found:
+                    found.append(cid)
+    return found
+
+
+def detect_main_type(genres: Iterable[str]) -> int | None:
+    """Fiction (1) or Nonfiction (2) from the genres; None when they do not say or disagree."""
+    items = [str(genre) for genre in genres]
+    fiction = nonfiction = 0
+    for item in items:
+        if _NONFICTION.search(item):
+            nonfiction += 1
+        elif _FICTION.search(item):
+            fiction += 1
+    for cid in genre_categories(items):
+        main_types = CATEGORIES[cid].main_types
+        if main_types == frozenset({1}):
+            fiction += 1
+        elif main_types == frozenset({2}) or cid in _NONFICTION_HINTS:
+            nonfiction += 1
+    if fiction == nonfiction:
+        return None
+    return 1 if fiction > nonfiction else 2
+
+
+def detect_categories(genres: Iterable[str], main_type: int, media_type: int) -> list[int]:
+    """Up to MAX_DETECTED_CATEGORIES categories that are valid together for this main and media type."""
+    allowed = {c.id for c in categories_for(main_type, media_type)}
+    chosen: list[int] = []
+    for cid in genre_categories(genres):
+        if cid not in allowed or len(chosen) >= MAX_DETECTED_CATEGORIES:
+            continue
+        candidate = [*chosen, *sorted(CATEGORIES[cid].required - set(chosen)), cid]
+        if all(r in allowed for r in CATEGORIES[cid].required) and not category_errors(candidate, main_type, media_type):
+            chosen = candidate
+    return chosen
+
+
+def detect_language(book_language: str, iso: str = "") -> int | None:
+    """The MyAnonamouse language for the release's language, unless it is ambiguous."""
+    value = book_language.strip().casefold()
+    if value in LANGUAGE_ALIASES:
+        return LANGUAGE_ALIASES[value]
+    region = iso.strip().replace("_", "-").casefold()
+    if region in ("pt-br",):
+        return 52
+    if region in ("pt-pt",):
+        return 34
+    if region in ("es-es",):
+        return 55
+    return default_language(book_language)
+
+
+def split_subtitle(title: str) -> tuple[str, str]:
+    """ "Title: Subtitle" as the separate title and subtitle the form asks for."""
+    head, sep, tail = title.partition(": ")
+    if sep and head.strip() and tail.strip():
+        return head.strip(), tail.strip()
+    return title.strip(), ""
+
+
+def split_people(value: str) -> list[str]:
+    """People from a comma or semicolon separated list; a "Jr" suffix stays with its name."""
+    people: list[str] = []
+    for part in re.split(r"[;,]", value):
+        name = part.strip()
+        if not name:
+            continue
+        if people and _NAME_SUFFIX.match(name):
+            people[-1] = f"{people[-1]} {name}"
+        elif name.casefold() not in (person.casefold() for person in people):
+            people.append(name)
+    return people
+
+
+def parse_categories(value: str | Iterable[str], main_type: int, media_type: int) -> list[int] | str:
+    """Category ids from ids or names; an error message for anything else."""
+    parts = [part.strip() for part in value.split(",")] if isinstance(value, str) else [str(part).strip() for part in value]
+    by_name = {c.name.casefold(): c.id for c in categories_for(main_type, media_type)}
+    ids: list[int] = []
+    for part in filter(None, parts):
+        if part.isdigit():
+            cid = int(part)
+        elif part.casefold() in by_name:
+            cid = by_name[part.casefold()]
+        else:
+            return f"'{part}' is not a {MAIN_TYPES.get(main_type, '')} {MEDIA_TYPES.get(media_type, '')} category id or name"
+        if cid not in ids:
+            ids.append(cid)
+    return ids
+
+
+def category_names(ids: Iterable[int]) -> str:
+    return ", ".join(CATEGORIES[cid].name if cid in CATEGORIES else str(cid) for cid in ids)
+
+
+def default_tags(genres: Iterable[str], categories: Iterable[int], limit: int = 250) -> str:
+    """Tags from the release's genres and keywords, or the category names when it has none."""
+    tags: list[str] = []
+    for genre in genres:
+        for part in re.split(r"[;,/|]", str(genre)):
+            tag = " ".join(part.split())
+            if tag and tag.casefold() not in (t.casefold() for t in tags) and tag.casefold() not in ("fiction", "nonfiction", "non-fiction", "general"):
+                tags.append(tag[:1].upper() + tag[1:])
+    if not tags:
+        tags = [CATEGORIES[cid].name for cid in categories if cid in CATEGORIES]
+    text = ""
+    for tag in tags:
+        joined = f"{text}, {tag}" if text else tag
+        if len(joined) > limit:
+            break
+        text = joined
+    return text
+
+
 def fast_fillout(
     *,
     title: str,
