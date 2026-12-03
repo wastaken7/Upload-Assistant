@@ -10,11 +10,11 @@ from src.meta import Meta
 @pytest.mark.parametrize(
     ("name", "title", "year"),
     [
-        ("Blade Runner 2049 (2017) [1080p]", "Blade Runner 2049", "2017"),
-        ("Wonder Woman 1984 (2020) 2160p", "Wonder Woman 1984", "2020"),
-        ("[Coalgirls]_Show_01_(1920x1080_Blu-ray_FLAC)", "[Coalgirls] Show 01", None),
+        ("Neon Harbor 2049 (2017) [1080p]", "Neon Harbor 2049", "2017"),
+        ("Copper Falcon 1984 (2020) 2160p", "Copper Falcon 1984", "2020"),
+        ("[FakeSubs]_Show_01_(1920x1080_Blu-ray_FLAC)", "[FakeSubs] Show 01", None),
         ("[Grp] Show - 05 [1080p][AB2015CD]", "[Grp] Show - 05 [", None),
-        ("The.Matrix.1999.1080p.BluRay.x264-GRP", "The Matrix", "1999"),
+        ("The.Glass.Orchard.1999.1080p.BluRay.x264-GRP", "The Glass Orchard", "1999"),
         ("Movie_2020_1080p_WEB", "Movie", "2020"),
         ("Show.Name.2024.S01E01.1080p.WEB", "Show Name", "2024"),
         ("Show.S01E01.2020", "Show", "2020"),
