@@ -390,6 +390,8 @@ with contextlib.suppress(Exception):
         markup=False,
         soft_wrap=True,
     )
+# Separate block: a failed print must not skip the first-run setup code.
+with contextlib.suppress(Exception):
     if _load_user_record() is None:
         _first_run_setup_code()
 
