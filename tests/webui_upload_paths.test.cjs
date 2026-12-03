@@ -64,6 +64,8 @@ function setup() {
       context.isExecuting = value;
     },
     setSessionId: () => {},
+    // --descfile / --desclink are not in use in these tests.
+    getDescriptionArgsError: () => "",
   });
   context.tabRuntimeRef = {
     current: new Map([
