@@ -203,12 +203,14 @@ def _require_auth_for_webui():  # pyright: ignore[reportUnusedFunction]
                 if username:
                     g.username = username
             return None
+        # Only rejected credentials count towards the IP blacklist. A request that sent
+        # none (a logged-out tab still polling, an expired session) is not a guess, and
+        # counting it would lock the owner out of the login page.
+        if _request_header("Authorization"):
+            _handle_failed_auth(client_ip)
         # If request accepts HTML (browser), redirect to login; else 401 for API clients
         if "text/html" in (_request_header("Accept") or ""):
-            if _request_header("Authorization"):
-                _handle_failed_auth(client_ip)
             return redirect(url_for("pages.login_page"))
-        _handle_failed_auth(client_ip)
         return jsonify({"error": "Authentication required", "success": False}), 401
 
     # For web routes
