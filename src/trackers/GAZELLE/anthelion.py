@@ -2,6 +2,7 @@
 import asyncio
 import json
 import platform
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -158,12 +159,18 @@ class Anthelion:
         return flags
 
     async def get_release_group(self, meta: Meta) -> str:
-        if meta.tag:
-            tag = meta.tag
-
-            return tag[1:]  # Remove leading character
-
-        return ""
+        group = str(meta.tag or "")[1:]  # Remove leading hyphen
+        if not group or group != group.lower():
+            return group
+        # A lowercase file name lost the group's casing; another name of the release may still have it
+        names = [meta.scene_name, meta.uuid, Path(str(meta.path or "")).name, *(Path(name).name for name in meta.filelist or [])]
+        pattern = re.compile(rf"-({re.escape(group)})(?![A-Za-z0-9])", re.IGNORECASE)
+        for name in names:
+            for match in reversed(list(pattern.finditer(str(name or "")))):
+                if match.group(1) != group:
+                    return match.group(1)
+        # Most groups are named in capitals
+        return group.upper()
 
     @staticmethod
     def get_disc_country(meta: Meta) -> str:
