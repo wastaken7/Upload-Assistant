@@ -560,7 +560,8 @@ class NameManager:
             if parsed_title:
                 return str(parsed_title), None, None
 
-        year_pattern = r"(18|19|20)\d{2}"
+        # A year stands alone: not part of 1920x1080, a CRC such as [AB2015CD], or a longer number.
+        year_pattern = r"(?<![A-Za-z0-9])(18|19|20)\d{2}(?![A-Za-z0-9])"
         res_pattern = r"\b(480|576|720|1080|2160)[pi]\b"
         type_pattern = r"(WEBDL|BluRay|REMUX|HDRip|Blu-Ray|Web-DL|webrip|web-rip|DVD|BD100|BD50|BD25|HDTV|UHD|HDR|DOVI|REPACK|Season)(?=[._\-\s]|$)"
         season_pattern = r"\bS(\d{1,3})\b"
@@ -609,12 +610,21 @@ class NameManager:
 
         else:
             date_match = re.search(date_pattern, folder_name)
-            year_match = re.search(year_pattern, folder_name)
-            res_match = re.search(res_pattern, folder_name, re.IGNORECASE)
+            res_match = re.search(res_pattern, folder_name, re.IGNORECASE) or re.search(r"(?<![A-Za-z0-9])\d{3,4}x\d{3,4}(?![A-Za-z0-9])", folder_name)
             season_pattern_match = re.search(season_pattern, folder_name, re.IGNORECASE)
             season_episode_match = re.search(season_episode_pattern, folder_name, re.IGNORECASE)
             extension_match = re.search(extension_pattern, folder_name, re.IGNORECASE)
             type_match = re.search(type_pattern, folder_name, re.IGNORECASE)
+
+            # The release year is the last year before the technical part of the name, so a
+            # year in the title is kept ("Blade Runner 2049 (2017)" -> year 2017).
+            year_matches = list(re.finditer(year_pattern, folder_name))
+            details_start = min(
+                (m.start() for m in (res_match, season_pattern_match, season_episode_match, extension_match, type_match) if m),
+                default=len(folder_name),
+            )
+            years_before_details = [m for m in year_matches if m.start() < details_start]
+            year_match = years_before_details[-1] if years_before_details else (year_matches[0] if year_matches else None)
 
             indices: list[tuple[str, int, str]] = []
             if date_match:
