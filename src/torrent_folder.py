@@ -61,5 +61,5 @@ def link_into_folder(file: Path, folder: str) -> Path:
     try:
         os.link(file, target)
     except OSError:
-        target.symlink_to(file)
+        target.symlink_to(Path(os.pardir) / file.name)
     return target

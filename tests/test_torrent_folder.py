@@ -1,6 +1,7 @@
 # ruff: noqa: S101
 """Torrents wrapped in a top-level folder for trackers that require one."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -109,3 +110,18 @@ def test_link_into_folder_links_once_and_never_replaces_another_file(tmp_path):
     (tmp_path / "taken" / other.name).write_bytes(b"a different file")
     with pytest.raises(FileExistsError):
         link_into_folder(other, "taken")
+
+
+def test_link_into_folder_falls_back_to_a_relative_symlink(tmp_path, monkeypatch):
+    video = tmp_path / "Film.2024.1080p.WEB-DL-GRP.mkv"
+    video.write_bytes(b"film")
+
+    def refuse(*_args):
+        raise OSError("cross-device link")
+
+    monkeypatch.setattr(os, "link", refuse)
+    link = link_into_folder(video, video.stem)
+
+    assert link.is_symlink()
+    assert link.readlink() == Path(os.pardir) / video.name
+    assert link.samefile(video)

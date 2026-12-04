@@ -2,6 +2,7 @@
 """SeedCore tracker tests."""
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from src.slot_rules.registry import evaluate_slots
 from src.slot_rules.trackers.seedcore import SLOT_DECISION_KEY
 from src.trackers.UNIT3D import UNIT3D
 from src.trackers.UNIT3D.seedcore import SeedCore
-from src.trackersetup import tracker_class_map
+from src.trackersetup import TrackerSetup, tracker_class_map
 
 
 def tracker(**options: Any) -> SeedCore:
@@ -62,6 +63,7 @@ def test_registered_under_its_full_name_and_sc_alias():
         ({"genres": ["Animation", "Family"]}, "34"),
         ({"genres": "Documentary, History"}, "42"),
         ({"basename_no_ext": "Planet.Earth.Docu.2006.1080p.BluRay.x264-GRP", "subtitle_languages": ["Romanian"]}, "43"),
+        ({"basename_no_ext": "Undocumented.2010.1080p.BluRay.x264-GRP"}, "12"),
     ],
 )
 def test_movie_type_ids(fields, expected):
@@ -382,8 +384,30 @@ def upload_with(monkeypatch: pytest.MonkeyPatch, wrap: Any) -> tuple[bool, list[
     monkeypatch.setattr("src.trackers.UNIT3D.seedcore.select_folder_variant", wrap)
     seedcore = tracker()
     monkeypatch.setattr(seedcore.common, "get_base_torrent_path", base_path)
-    meta = video()
+    meta = video(image_list=[screenshot(n) for n in range(1, 7)])
     return asyncio.run(seedcore.upload(meta)), uploaded, meta
+
+
+def test_upload_stops_with_fewer_than_six_screenshots(monkeypatch):
+    async def base_upload(_self: Any, _meta: Meta) -> bool:
+        raise AssertionError("uploaded")
+
+    monkeypatch.setattr(UNIT3D, "upload", base_upload)
+    meta = video(image_list=[screenshot(n) for n in range(1, 5)])
+
+    assert asyncio.run(tracker().upload(meta)) is False
+    assert meta.tracker_status["SEEDCORE"]["status_message"] == "data error: SeedCore needs 6 screenshots, only 4 were uploaded"
+
+
+def test_claims_match_seedcores_own_type_ids(tmp_path, monkeypatch):
+    setup = TrackerSetup(config={})
+    monkeypatch.setattr(setup, "_create_tracker_instance", lambda _name: tracker())
+    claims = tmp_path / "data" / "banned" / "SEEDCORE_claimed_releases.json"
+    claims.parent.mkdir(parents=True)
+    claims.write_text(json.dumps({"extracted_data": [{"title": "Film", "season": None, "tmdb_id": 123, "resolutions": ["3"], "types": ["12"]}]}))
+    meta = video(base_dir=str(tmp_path), tmdb=123)
+
+    assert asyncio.run(setup.check_tracker_claims(meta, "SEEDCORE"))
 
 
 def test_upload_wraps_the_torrent_in_a_folder_first(monkeypatch):

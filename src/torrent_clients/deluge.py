@@ -21,7 +21,8 @@ class DelugeClientMixin:
             options: dict[str, Any] = {"seed_mode": True}
             wrapped = wrapped_release_file(torrent, filelist or [])
             if wrapped is not None and wrapped.parent.name == torrent.name:
-                path = map_save_path(str(wrapped.parent.parent), local_path, remote_path, trailing_slash=False)
+                path = map_save_path(str(wrapped.parent), local_path, remote_path, trailing_slash=False)
+                path = Path(path).parent.as_posix()
             elif wrapped is not None:
                 # Seed a loose file in place.
                 path = map_save_path(str(wrapped.parent), local_path, remote_path, trailing_slash=False)

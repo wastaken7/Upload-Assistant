@@ -5737,6 +5737,9 @@ function TrackerDefaultOverrides({
       onValueChange,
     });
   const activeCount = items.filter((item) => fieldState(item).enabled).length;
+  // Injection Delay is not a description setting.
+  const isLocked = (item) => locked && item.key !== "inject_delay";
+  const unlockedItems = items.filter((item) => !isLocked(item));
   const groups = [
     {
       title: "Images & Screenshots",
@@ -5795,7 +5798,7 @@ function TrackerDefaultOverrides({
           </span>
           <span className="ua-config-service-description mt-1 block text-xs font-normal">
             {locked
-              ? "Not used while Standard Description is on."
+              ? "Description settings are not used while Standard Description is on."
               : activeCount > 0
                 ? `${activeCount} ${activeCount === 1 ? "field overrides" : "fields override"} DEFAULT. All others inherit.`
                 : "All fields inherit DEFAULT settings."}
@@ -5809,120 +5812,121 @@ function TrackerDefaultOverrides({
         <div className="ua-config-accordion-panel space-y-5 border-t p-4">
           {locked && (
             <p className="ua-config-service-description text-xs leading-relaxed">
-              Standard Description is on, so these settings are not used.
-              Turn it off to use them.
+              Standard Description is on, so the description settings are not
+              used. Turn it off to use them.
             </p>
           )}
-          <fieldset
-            disabled={locked}
-            className={`min-w-0 space-y-5 ${locked ? "opacity-50" : ""}`}
-          >
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              <p className="ua-config-service-description min-w-0 flex-1 text-xs leading-relaxed">
-                Tick a field to override DEFAULT for this tracker. Untick it to
-                restore inheritance when you save. Matching release group
-                overrides still take priority for description text.
-              </p>
-              <div className="flex shrink-0 items-center justify-end gap-2">
-                <button
-                  type="button"
-                  className="ua-config-service-action rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label={`Enable all DEFAULT overrides for ${pathParts[1]}`}
-                  disabled={activeCount === items.length}
-                  onClick={() =>
-                    items.forEach((item) => setFieldEnabled(item, true))
-                  }
-                >
-                  Enable all
-                </button>
-                <button
-                  type="button"
-                  className="ua-config-service-action rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label={`Disable all DEFAULT overrides for ${pathParts[1]}`}
-                  disabled={activeCount === 0}
-                  onClick={() =>
-                    items.forEach((item) => setFieldEnabled(item, false))
-                  }
-                >
-                  Disable all
-                </button>
-              </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <p className="ua-config-service-description min-w-0 flex-1 text-xs leading-relaxed">
+              Tick a field to override DEFAULT for this tracker. Untick it to
+              restore inheritance when you save. Matching release group
+              overrides still take priority for description text.
+            </p>
+            <div className="flex shrink-0 items-center justify-end gap-2">
+              <button
+                type="button"
+                className="ua-config-service-action rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label={`Enable all DEFAULT overrides for ${pathParts[1]}`}
+                disabled={unlockedItems.every(
+                  (item) => fieldState(item).enabled,
+                )}
+                onClick={() =>
+                  unlockedItems.forEach((item) => setFieldEnabled(item, true))
+                }
+              >
+                Enable all
+              </button>
+              <button
+                type="button"
+                className="ua-config-service-action rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label={`Disable all DEFAULT overrides for ${pathParts[1]}`}
+                disabled={unlockedItems.every(
+                  (item) => !fieldState(item).enabled,
+                )}
+                onClick={() =>
+                  unlockedItems.forEach((item) => setFieldEnabled(item, false))
+                }
+              >
+                Disable all
+              </button>
             </div>
-            {groups.map((group) => {
-              const groupItems = group.keys
-                .map((key) => itemByKey.get(key))
-                .filter(Boolean);
-              if (!groupItems.length) return null;
-              return (
-                <section key={group.title} className="space-y-3">
-                  <h4 className="ua-config-section-heading border-b py-1 text-xs font-semibold">
-                    {group.title}
-                  </h4>
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-                    {groupItems.map((item) => {
-                      const state = fieldState(item);
-                      const label = formatConfigFieldLabel(item.key, pathParts);
-                      const helpText = getConfigHelpText(item, pathParts);
-                      const displayValue = state.enabled
-                        ? state.value
-                        : state.inherited;
-                      // Pending numeric edits arrive as strings from ConfigLeaf.
-                      // Retain the field type so booleans keep their toggle control.
-                      const coerceValue = (value) =>
-                        coerceFieldValue(item, value);
-                      return (
-                        <div
-                          key={item.key}
-                          className="flex min-w-0 flex-col gap-2"
-                        >
-                          <div className="flex items-center gap-2">
-                            <label className="flex min-w-0 cursor-pointer items-center gap-2 text-sm font-medium">
-                              <input
-                                type="checkbox"
-                                checked={state.enabled}
-                                aria-label={`Override ${label} for ${pathParts[1]}`}
-                                className="ua-theme-checkbox h-4 w-4 shrink-0"
-                                onChange={(event) =>
-                                  setFieldEnabled(item, event.target.checked)
-                                }
-                              />
-                              <span>{label}</span>
-                            </label>
-                            {helpText && (
-                              <Tooltip content={helpText}>
-                                <InfoIcon className="ua-config-service-description h-4 w-4 shrink-0" />
-                              </Tooltip>
-                            )}
-                          </div>
-                          <fieldset
-                            disabled={!state.enabled}
-                            className={`min-w-0 ${state.enabled ? "" : "opacity-50"}`}
-                          >
-                            <ConfigLeaf
-                              item={{ ...item, value: coerceValue(displayValue) }}
-                              pathParts={pathParts}
-                              isDarkMode={isDarkMode}
-                              fullWidth={true}
-                              hideLabel={true}
-                              hideHelp={true}
-                              onValueChange={(_path, value) =>
-                                updateField(item, coerceValue(value))
+          </div>
+          {groups.map((group) => {
+            const groupItems = group.keys
+              .map((key) => itemByKey.get(key))
+              .filter(Boolean);
+            if (!groupItems.length) return null;
+            return (
+              <section key={group.title} className="space-y-3">
+                <h4 className="ua-config-section-heading border-b py-1 text-xs font-semibold">
+                  {group.title}
+                </h4>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+                  {groupItems.map((item) => {
+                    const state = fieldState(item);
+                    const itemLocked = isLocked(item);
+                    const label = formatConfigFieldLabel(item.key, pathParts);
+                    const helpText = getConfigHelpText(item, pathParts);
+                    const displayValue = state.enabled
+                      ? state.value
+                      : state.inherited;
+                    // Pending numeric edits arrive as strings from ConfigLeaf.
+                    // Retain the field type so booleans keep their toggle control.
+                    const coerceValue = (value) =>
+                      coerceFieldValue(item, value);
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex min-w-0 flex-col gap-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <label className="flex min-w-0 cursor-pointer items-center gap-2 text-sm font-medium">
+                            <input
+                              type="checkbox"
+                              checked={state.enabled}
+                              disabled={itemLocked}
+                              aria-label={`Override ${label} for ${pathParts[1]}`}
+                              className="ua-theme-checkbox h-4 w-4 shrink-0"
+                              onChange={(event) =>
+                                setFieldEnabled(item, event.target.checked)
                               }
                             />
-                          </fieldset>
-                          <span className="ua-config-service-description text-xs">
-                            {state.enabled
-                              ? "Overrides DEFAULT"
-                              : "Inherits DEFAULT"}
-                          </span>
+                            <span>{label}</span>
+                          </label>
+                          {helpText && (
+                            <Tooltip content={helpText}>
+                              <InfoIcon className="ua-config-service-description h-4 w-4 shrink-0" />
+                            </Tooltip>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              );
-            })}
-          </fieldset>
+                        <fieldset
+                          disabled={!state.enabled || itemLocked}
+                          className={`min-w-0 ${state.enabled && !itemLocked ? "" : "opacity-50"}`}
+                        >
+                          <ConfigLeaf
+                            item={{ ...item, value: coerceValue(displayValue) }}
+                            pathParts={pathParts}
+                            isDarkMode={isDarkMode}
+                            fullWidth={true}
+                            hideLabel={true}
+                            hideHelp={true}
+                            onValueChange={(_path, value) =>
+                              updateField(item, coerceValue(value))
+                            }
+                          />
+                        </fieldset>
+                        <span className="ua-config-service-description text-xs">
+                          {state.enabled
+                            ? "Overrides DEFAULT"
+                            : "Inherits DEFAULT"}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
         </div>
       )}
     </section>

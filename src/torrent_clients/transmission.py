@@ -32,10 +32,10 @@ class TransmissionClientMixin:
             if wrapped.parent.name != torrent.name:
                 # Transmission cannot drop a torrent's folder, so link a loose file into it.
                 link_into_folder(wrapped, str(torrent.name))
-                path = str(wrapped.parent)
+                path = map_save_path(str(wrapped.parent), local_path, remote_path, trailing_slash=False)
             else:
-                path = str(wrapped.parent.parent)
-            path = map_save_path(path, local_path, remote_path, trailing_slash=False)
+                path = map_save_path(str(wrapped.parent), local_path, remote_path, trailing_slash=False)
+                path = Path(path).parent.as_posix()
         else:
             # Remote path mount
             path = map_save_path(path, local_path, remote_path, trailing_slash=False)

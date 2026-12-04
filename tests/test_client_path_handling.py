@@ -382,6 +382,29 @@ def test_transmission_seeds_a_folder_wrapped_single_file_in_place(tmp_path: Path
         assert (folder / EPISODE / video.name).samefile(video)
 
 
+def test_deluge_and_transmission_map_a_torrent_folder_that_is_the_local_path(tmp_path: Path) -> None:
+    folder, video, torrent = wrapped_episode(tmp_path, in_folder=True)
+    deluge = Mock(connected=True)
+    transmission = Mock()
+    deluge_client = {"deluge_url": "localhost", "deluge_port": "58846", "deluge_user": "user", "deluge_pass": "pass"}
+    transmission_client = {
+        "transmission_protocol": "http",
+        "transmission_host": "localhost",
+        "transmission_port": "9091",
+        "transmission_username": "",
+        "transmission_password": "",
+    }
+    with (
+        patch("src.torrent_clients.deluge.DelugeRPCClient", return_value=deluge),
+        patch("src.torrent_clients.transmission.transmission_rpc.Client", return_value=transmission),
+    ):
+        Clients({}).deluge(str(folder), str(tmp_path / "wrapped.torrent"), torrent, str(folder), f"/remote/{EPISODE}", deluge_client, [str(video)])
+        Clients({}).transmission(str(folder), torrent, str(folder), f"/remote/{EPISODE}", transmission_client, Meta({"filelist": [str(video)]}))
+
+    assert deluge.call.call_args.args[3]["download_location"] == "/remote"
+    assert transmission.add_torrent.call_args.kwargs["download_dir"] == "/remote"
+
+
 def test_rtorrent_seeds_a_folder_wrapped_loose_file_from_its_directory(tmp_path: Path) -> None:
     downloads, video, torrent = wrapped_episode(tmp_path, in_folder=False)
     start_verbose = Mock()

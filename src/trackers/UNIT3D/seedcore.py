@@ -74,7 +74,7 @@ _SD = frozenset({"360p", "480i", "480p", "540p", "576i", "576p"})
 _ROMANIAN = frozenset({"romanian", "ro", "ron", "rum", "moldavian", "moldovan"})
 _REJECTED_SOURCES = frozenset({"CAM", "HDCAM", "CAMRIP", "TS", "HDTS", "TELESYNC", "TC", "HDTC", "TELECINE", "SCR", "SCREENER", "DVDSCR", "BDSCR", "WEBSCREENER"})
 _ARCHIVE = re.compile(r"\.(?:rar|r\d{2}|zip|7z|tar|gz|bz2|xz)$", re.IGNORECASE)
-_DOCUMENTARY = re.compile(r"docu|documentary", re.IGNORECASE)
+_DOCUMENTARY = re.compile(r"\bdocu(?:mentary)?\b", re.IGNORECASE)
 _YOUTUBE_ID = re.compile(r"(?:v=|youtu\.be/|embed/|shorts/)([A-Za-z0-9_-]{11})")
 _JOINED_CHANNELS = re.compile(r"\b(DDP|DD|AAC|FLAC|OPUS|AC3|EAC3) (\d\.\d)\b", re.IGNORECASE)
 
@@ -249,6 +249,10 @@ class SeedCore(UNIT3D):
 
     async def upload(self, meta: Meta) -> bool:
         """SeedCore requires a top-level folder, even around a single file."""
+        uploaded = len(self.screenshots(meta))
+        if uploaded < SCREENSHOTS:
+            meta.tracker_status.setdefault(self.tracker, {})["status_message"] = f"data error: SeedCore needs {SCREENSHOTS} screenshots, only {uploaded} were uploaded"
+            return False
         current = await self.common.get_base_torrent_path(meta, self.tracker, self.tracker_config)
         if current is not None:
             try:
