@@ -125,3 +125,21 @@ def test_link_into_folder_falls_back_to_a_relative_symlink(tmp_path, monkeypatch
     assert link.is_symlink()
     assert link.readlink() == Path(os.pardir) / video.name
     assert link.samefile(video)
+
+
+def test_link_into_folder_symlink_follows_a_symlinked_folder(tmp_path, monkeypatch):
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    video = downloads / "Film.2024.1080p.WEB-DL-GRP.mkv"
+    video.write_bytes(b"film")
+    elsewhere = tmp_path / "elsewhere" / video.stem
+    elsewhere.mkdir(parents=True)
+    (downloads / video.stem).symlink_to(elsewhere, target_is_directory=True)
+
+    def refuse(*_args):
+        raise OSError("cross-device link")
+
+    monkeypatch.setattr(os, "link", refuse)
+    link = link_into_folder(video, video.stem)
+
+    assert link.samefile(video)
