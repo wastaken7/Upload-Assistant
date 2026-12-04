@@ -230,7 +230,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     # when a one-video folder was turned into a single-file torrent.
                     content_path = single_file_content_path(meta.path, torrent.name, torrent.mode == "singlefile", meta.filelist)
                     if torrent_client.lower() == "deluge":
-                        self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client)
+                        self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client, meta.filelist)
                     else:
                         self.transmission(content_path, torrent, local_path, remote_path, client, meta)
                 elif torrent_client.lower() == "watch":

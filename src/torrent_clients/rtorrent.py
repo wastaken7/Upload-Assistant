@@ -294,6 +294,9 @@ class RtorrentClientMixin:
                 }
             ]
         else:
+            if Path(datapath).is_file():
+                # A single file in a folder torrent is seeded from its directory.
+                datapath = str(Path(datapath).parent)
             files = cast(list[dict[str, Any]], files_value)
 
         # Prepare resume data

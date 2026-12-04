@@ -22,6 +22,7 @@ _TRACKER_ID_ALIASES = {
     "OE": "ONLYENCODES",
     "PTP": "PASSTHEPOPCORN",
     "RHD": "ROCKETHD",
+    "SC": "SEEDCORE",
     "FLD": "FLOOD",
 }
 

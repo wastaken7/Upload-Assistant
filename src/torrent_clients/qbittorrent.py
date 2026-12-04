@@ -32,6 +32,7 @@ from src.torrent_clients.existing_content import (
     torrent_file_entries,
 )
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, tracker_directory
+from src.torrent_folder import wrapped_release_file
 from src.torrentcreate import TorrentCreator
 
 
@@ -1112,6 +1113,14 @@ class QbittorrentClientMixin:
                 return False
         elif cross and not existing_match:
             logger.info("[cyan]Using original content path for cross-seed (no linking required).[/cyan]")
+
+        if not existing_match and multi_file and not (use_symlink or use_hardlink) and content_layout != "NoSubfolder":
+            wrapped_file = wrapped_release_file(torrent, meta.filelist)
+            if wrapped_file is not None and wrapped_file.parent.name != torrent.name:
+                # Seed a loose file in place.
+                content_layout = "NoSubfolder"
+                path = str(wrapped_file.parent)
+                logger.info(f"[cyan]{label}: seeding {wrapped_file.name} in place without the torrent's folder {torrent.name!r}.[/cyan]")
 
         if (
             not existing_match
