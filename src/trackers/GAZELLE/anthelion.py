@@ -164,13 +164,18 @@ class Anthelion:
             return group
         # A lowercase file name lost the group's casing; another name of the release may still have it
         names = [meta.scene_name, meta.uuid, Path(str(meta.path or "")).name, *(Path(name).name for name in meta.filelist or [])]
-        pattern = re.compile(rf"-({re.escape(group)})(?![A-Za-z0-9])", re.IGNORECASE)
+        # Only the end of a name holds the group, so a title word such as "Ruby-Sparks" is never used
+        pattern = re.compile(rf"-({re.escape(group)})(?:\.(?:mkv|mp4|m2ts|ts|avi|m4v))?$", re.IGNORECASE)
         for name in names:
-            for match in reversed(list(pattern.finditer(str(name or "")))):
-                if match.group(1) != group:
-                    return match.group(1)
+            match = pattern.search(str(name or ""))
+            if match and match.group(1) != group:
+                return match.group(1)
         # Most groups are named in capitals
         return group.upper()
+
+    def is_banned_group(self, group: str) -> bool:
+        """Banned groups match whatever the casing, since a group's casing may have been restored."""
+        return group.casefold() in {banned.casefold() for banned in self.banned_groups}
 
     @staticmethod
     def get_disc_country(meta: Meta) -> str:
@@ -309,7 +314,7 @@ class Anthelion:
         if meta.scene:
             data["scene"] = 1
         release_group = await self.get_release_group(meta)
-        if release_group and release_group not in self.banned_groups:
+        if release_group and not self.is_banned_group(release_group):
             data["releasegroup"] = release_group
         if meta.anon or self.tracker_config.get("anon", False):
             data["anonymous"] = 1
@@ -374,7 +379,7 @@ class Anthelion:
 
         release_group = await self.get_release_group(meta)
         # Without releasegroup the site reads it from the MediaInfo file name or the torrent
-        if release_group and release_group not in self.banned_groups:
+        if release_group and not self.is_banned_group(release_group):
             data.update({"releasegroup": release_group})
 
         if meta.anon or self.tracker_config.get("anon", False):

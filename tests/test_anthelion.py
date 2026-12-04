@@ -389,6 +389,25 @@ def test_anthelion_uppercases_lowercase_group_without_cased_name() -> None:
 
 def test_anthelion_ignores_group_text_inside_longer_words() -> None:
     tracker = object.__new__(Anthelion)
-    meta = _group_meta("-evo", uuid="Some.Movie-EVOLVED.2020.1080p.WEB-DL-evo")
+    meta = _group_meta("-evo", uuid="Some.Movie-eVoLVED.2020.1080p.WEB-DL-evo")
 
     assert asyncio.run(tracker.get_release_group(meta)) == "EVO"  # noqa: S101
+
+
+def test_anthelion_does_not_take_group_casing_from_title() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-sparks",
+        uuid="Ruby-Sparks.2012.1080p.BluRay.x264-sparks",
+        filelist=["/media/Ruby-Sparks.2012.1080p.BluRay.x264-sparks.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "SPARKS"  # noqa: S101
+
+
+def test_anthelion_bans_groups_whatever_the_casing() -> None:
+    tracker = object.__new__(Anthelion)
+
+    assert tracker.is_banned_group("D3G")  # noqa: S101
+    assert tracker.is_banned_group("AXXO")  # noqa: S101
+    assert not tracker.is_banned_group("SPARKS")  # noqa: S101
