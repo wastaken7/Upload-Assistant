@@ -170,12 +170,12 @@ class Swarmazon:
                 return False
             except Exception:
                 logger.error(f"{self.tracker}: [red]Error! It may have uploaded, go check")
-                logger.info(Redaction.redact_private_info(data))
+                logger.info(Redaction.redact_private_info(data), extra={"markup": False})
                 console.print_exception()
                 return False
         else:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info(data))
+            logger.info(Redaction.redact_private_info(data), extra={"markup": False})
             tracker_status = meta.tracker_status
             tracker_status.setdefault(self.tracker, {})
             tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading."

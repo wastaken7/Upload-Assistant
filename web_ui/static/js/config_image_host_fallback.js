@@ -3,6 +3,7 @@
   const IMAGE_HOSTS = Object.freeze([
     "catbox",
     "dalexni",
+    "freeimage",
     "imgbb",
     "imgbox",
     "lensdump",

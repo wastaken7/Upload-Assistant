@@ -350,3 +350,64 @@ def test_anthelion_payload_preview_shows_disc_country() -> None:
     fields = {field.key: field.value for field in preview.fields}
 
     assert fields["disc_country"] == "USA"  # noqa: S101
+
+
+def _group_meta(tag: str, **fields) -> Meta:
+    return Meta(tag=tag, **fields)
+
+
+def test_anthelion_keeps_cased_release_group() -> None:
+    tracker = object.__new__(Anthelion)
+
+    assert asyncio.run(tracker.get_release_group(_group_meta("-B0MBARDiERS"))) == "B0MBARDiERS"  # noqa: S101
+    assert asyncio.run(tracker.get_release_group(_group_meta(""))) == ""  # noqa: S101
+
+
+def test_anthelion_takes_group_casing_from_release_folder() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-b0mbardiers",
+        uuid="Some.Movie.2020.1080p.BluRay.x264-B0MBARDiERS",
+        path="/media/Some.Movie.2020.1080p.BluRay.x264-B0MBARDiERS",
+        filelist=["/media/Some.Movie.2020.1080p.BluRay.x264-B0MBARDiERS/some.movie.2020.1080p.bluray.x264-b0mbardiers.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "B0MBARDiERS"  # noqa: S101
+
+
+def test_anthelion_uppercases_lowercase_group_without_cased_name() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-sparks",
+        uuid="some.movie.2020.1080p.bluray.x264-sparks",
+        path="/media/some.movie.2020.1080p.bluray.x264-sparks.mkv",
+        filelist=["/media/some.movie.2020.1080p.bluray.x264-sparks.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "SPARKS"  # noqa: S101
+
+
+def test_anthelion_ignores_group_text_inside_longer_words() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta("-evo", uuid="Some.Movie-eVoLVED.2020.1080p.WEB-DL-evo")
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "EVO"  # noqa: S101
+
+
+def test_anthelion_does_not_take_group_casing_from_title() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-sparks",
+        uuid="Lantern-Sparks.2019.1080p.BluRay.x264-sparks",
+        filelist=["/media/Lantern-Sparks.2019.1080p.BluRay.x264-sparks.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "SPARKS"  # noqa: S101
+
+
+def test_anthelion_bans_groups_whatever_the_casing() -> None:
+    tracker = object.__new__(Anthelion)
+
+    assert tracker.is_banned_group("D3G")  # noqa: S101
+    assert tracker.is_banned_group("AXXO")  # noqa: S101
+    assert not tracker.is_banned_group("SPARKS")  # noqa: S101

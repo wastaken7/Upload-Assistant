@@ -31,6 +31,10 @@ CLAUDE.md
 custom_hooks
 custom_hooks/
 data/*.json
+data/session_secret
+data/session_key
+data/sessions/
+data/access_log.log
 !data/exoticaz_tags.json
 data/banned/*.*
 data/cache/*

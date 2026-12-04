@@ -143,7 +143,7 @@ class BitHDTV:
                     meta.tracker_status[self.tracker]["status_message"] = parsed
                 except Exception:
                     logger.info(f"{self.tracker}: [cyan]It may have uploaded, go check")
-                    logger.info(Redaction.redact_private_info(data))
+                    logger.info(Redaction.redact_private_info(data), extra={"markup": False})
                     traceback.print_exc()
 
             parsed_data: dict[str, Any] | None = cast(dict[str, Any] | None, parsed) if isinstance(parsed, dict) else None
@@ -156,7 +156,7 @@ class BitHDTV:
             return False
 
         logger.info(f"{self.tracker}: Request Data:")
-        logger.info(Redaction.redact_private_info(data))
+        logger.info(Redaction.redact_private_info(data), extra={"markup": False})
         meta.tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading."
         await common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
         return True

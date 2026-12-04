@@ -596,7 +596,7 @@ class HawkeUno(UNIT3D):
 
         if meta.debug:
             logger.debug(f"{self.tracker}: [cyan]Request Data:")
-            logger.debug(Redaction.redact_private_info(data))
+            logger.debug(Redaction.redact_private_info(data), extra={"markup": False})
             status_dict["status_message"] = "Debug mode enabled, not uploading."
             await self.common.create_torrent_for_upload(meta, f"{self.tracker}_DEBUG", f"{self.tracker}_DEBUG", announce_url="https://fake.tracker")
             return True

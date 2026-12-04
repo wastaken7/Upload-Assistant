@@ -320,7 +320,7 @@ class DirtyBytes:
 
         if meta.debug:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info({**data, "mediainfo": "...[DEBUG MODE]" if data.get("mediainfo") else ""}))
+            logger.info(Redaction.redact_private_info({**data, "mediainfo": "...[DEBUG MODE]" if data.get("mediainfo") else ""}), extra={"markup": False})
             logger.info(f"{self.tracker}: {len(images)} image(s) would be attached.")
             tracker_status["status_message"] = "Debug mode enabled, not uploading."
             await self.common.create_torrent_for_upload(meta, f"{self.tracker}_DEBUG", f"{self.tracker}_DEBUG", announce_url="https://fake.tracker")
