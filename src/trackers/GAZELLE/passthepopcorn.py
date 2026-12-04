@@ -1909,7 +1909,7 @@ class PassThePopcorn:
             if "AntiCsrfToken" in debug_data:
                 debug_data["AntiCsrfToken"] = "[REDACTED]"
             logger.debug(url)
-            logger.debug(Redaction.redact_private_info(debug_data))
+            logger.debug(Redaction.redact_private_info(debug_data), extra={"markup": False})
             meta.tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading."
             await common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
             return True  # Debug mode - simulated success

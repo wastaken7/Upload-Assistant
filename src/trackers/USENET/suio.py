@@ -494,7 +494,7 @@ class Suio:
             logger.debug(f"{self.tracker}: [cyan]Upload (DEBUG MODE):[/cyan]")
             logger.debug(f"{self.tracker}: User: {username}")
             logger.debug(f"{self.tracker}: Fields:")
-            logger.debug(Redaction.redact_private_info(data))
+            logger.debug(Redaction.redact_private_info(data), extra={"markup": False})
             logger.debug(f"{self.tracker}: Files:")
             logger.debug({k: v[0] for k, v in files.items()})
             status_dict["status_message"] = "Debug mode enabled, skipping upload."
