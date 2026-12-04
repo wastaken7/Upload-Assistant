@@ -535,6 +535,7 @@ class Args:
             {
                 "catbox": "Catbox",
                 "imgbb": "ImgBB",
+                "freeimage": "freeimage.host",
                 "imgbox": "Imgbox",
                 "pixhost": "Pixhost",
                 "lensdump": "Lensdump",
@@ -1053,6 +1054,7 @@ class Args:
             choices=[
                 "catbox",
                 "imgbb",
+                "freeimage",
                 "imgbox",
                 "pixhost",
                 "lensdump",

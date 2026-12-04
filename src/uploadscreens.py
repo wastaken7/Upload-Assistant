@@ -229,6 +229,56 @@ async def upload_luminapix(image: str, config: dict[str, Any], request_timeout: 
     return {"status": "success", "img_url": url, "raw_url": url, "web_url": web_url, "local_file_path": image}
 
 
+FREEIMAGE_HOSTS = frozenset({"iili.io", "freeimage.host"})
+
+
+def _freeimage_https_url(value: object) -> str | None:
+    """Return a freeimage.host or iili.io URL forced to HTTPS, or None for anything else."""
+    if not isinstance(value, str) or not value:
+        return None
+    parsed = urlparse(value.strip())
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not any(hostname == host or hostname.endswith(f".{host}") for host in FREEIMAGE_HOSTS) or not parsed.path.strip("/"):
+        return None
+    return parsed._replace(scheme="https").geturl()
+
+
+async def upload_freeimage(image: str, config: dict[str, Any], request_timeout: float) -> dict[str, Any]:
+    """Upload one image to freeimage.host, a Chevereto host (https://freeimage.host/api), with the user's own API key."""
+    api_key = str(config.get("DEFAULT", {}).get("freeimage_api") or "").strip()
+    if not api_key:
+        logger.info("[red]freeimage.host API key not found in config.")
+        return {"status": "failed", "reason": "Missing freeimage.host API key"}
+    try:
+        async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+            files = {"source": (Path(image).name, await img_file.read())}
+            data = {"key": api_key, "action": "upload", "format": "json"}
+            response = await client.post("https://freeimage.host/api/1/upload", data=data, files=files, timeout=request_timeout)
+    except httpx.TimeoutException:
+        logger.info("[red]Request to freeimage.host timed out")
+        return {"status": "failed", "reason": "Request timed out"}
+    except httpx.RequestError as e:
+        logger.info(f"[red]Request to freeimage.host failed with error: {e}")
+        return {"status": "failed", "reason": str(e)}
+    try:
+        data_obj: object = response.json()
+    except ValueError:
+        return {"status": "failed", "reason": f"Invalid JSON response from freeimage.host (HTTP {response.status_code})"}
+
+    image_data: object = data_obj.get("image") if _is_str_dict(data_obj) else None
+    if response.status_code != 200 or not _is_str_dict(image_data):
+        error: object = data_obj.get("error") if _is_str_dict(data_obj) else None
+        message = error.get("message") if _is_str_dict(error) else ""
+        return {"status": "failed", "reason": f"freeimage.host upload failed: HTTP {response.status_code} {message or response.text[:200]}"}
+    raw_url = _freeimage_https_url(image_data.get("url"))
+    if not raw_url:
+        return {"status": "failed", "reason": "freeimage.host response was missing a valid image URL"}
+    medium: object = image_data.get("medium")
+    img_url = _freeimage_https_url(medium.get("url") if _is_str_dict(medium) else None) or raw_url
+    web_url = _freeimage_https_url(image_data.get("url_viewer")) or raw_url
+    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
+
+
 async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
     """Upload one image to the selected host and return its generated URLs."""
     image, img_host, config, _meta = args
@@ -618,6 +668,9 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
 
         elif img_host == "luminapix":
             return await upload_luminapix(image, config, timeout)
+
+        elif img_host == "freeimage":
+            return await upload_freeimage(image, config, timeout)
 
         elif img_host == "passtheimage":
             url = "https://passtheima.ge/api/1/upload"

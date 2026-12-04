@@ -75,7 +75,7 @@ Important gotchas:
 
 Order matters: `img_host_1` is primary, later hosts are fallbacks.
 
-- `img_host_1`..`img_host_5` (str): Image host names. Valid examples include `catbox`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
+- `img_host_1`..`img_host_5` (str): Image host names. Valid examples include `catbox`, `freeimage`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
 - `smart_image_host_selection` (bool, default `true`): Before uploads begin, prefer the first configured host accepted by every selected tracker that declares an image-host policy. Set it to `false` to retain the former per-tracker selection behavior. If there is no common host, normal per-tracker fallback and rehosting behavior is retained.
 - `image_upload_concurrency` (int): Maximum number of image uploads running at once. Set to `0` to use the image host default.
 - `image_upload_delay` (float): Minimum delay in seconds between starting image uploads.
@@ -85,6 +85,7 @@ Order matters: `img_host_1` is primary, later hosts are fallbacks.
 - `catbox_userhash` (str): Optional Catbox userhash. Leave blank for anonymous uploads.
 
 - `imgbb_api` (str): API key for imgbb.
+- `freeimage_api` (str): API key from your own freeimage.host account. Uploads are public and the host does not guarantee they stay online.
 - `lostimg_api` (str): API key for lostimg.
 - `lensdump_api` (str): API key for lensdump.
 - `ptscreens_api` (str): API key for ptscreens.
