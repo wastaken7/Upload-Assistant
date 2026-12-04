@@ -6,6 +6,7 @@ cancels pending tasks, which is why a thread is used instead of a task.
 Every error is caught and logged without the configured URLs or credentials.
 """
 
+import copy
 import ipaddress
 import queue
 import threading
@@ -318,6 +319,11 @@ class _Dispatcher:
 _dispatcher = _Dispatcher()
 
 
+def _snapshot(config: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The settings a note is sent with, so a config reloaded before delivery can't redirect it."""
+    return {"DEFAULT": copy.deepcopy(dict(_settings(config)))}
+
+
 def send(config: Mapping[str, Any], note: Notification) -> None:
     """Queue ``note`` for background delivery when its event is enabled; never raises."""
     try:
@@ -325,7 +331,7 @@ def send(config: Mapping[str, Any], note: Notification) -> None:
             return
         if not configured_services(config):
             return
-        _dispatcher.submit(config, note)
+        _dispatcher.submit(_snapshot(config), note)
     except Exception as exc:
         logger.warning(f"Could not queue notification: {type(exc).__name__}")
 

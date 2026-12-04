@@ -391,7 +391,7 @@ def test_redirect_is_logged_as_failure_and_not_followed(status: int, monkeypatch
 
 
 def test_other_non_2xx_status_is_failure(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    monkeypatch.setattr(notifications, "_make_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304)), timeout=timeout))
+    monkeypatch.setattr(notifications, "_make_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(304)), timeout=timeout))
     with caplog.at_level(logging.DEBUG):
         notifications.deliver(_config(notify_pushover_user_key=PUSHOVER_USER, notify_pushover_app_token=PUSHOVER_TOKEN), _note())
 
@@ -405,3 +405,25 @@ def test_example_config_ships_disabled() -> None:
     assert config["DEFAULT"]["notifications_enabled"] is False
     assert set(config["DEFAULT"]["notification_events"]) == set(notifications.ALL_EVENTS)
     assert notifications.enabled_events(config) == frozenset()
+
+
+def test_queued_note_keeps_the_settings_it_was_sent_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    submitted: list[Any] = []
+    monkeypatch.setattr(notifications._dispatcher, "submit", lambda config, _note: submitted.append(config))
+    config = _config(notify_ntfy_topic=NTFY_TOPIC)
+
+    notifications.send(config, _note())
+    # A later run reloads the config in place before the queued note is delivered
+    config.clear()
+    config.update(_config(notify_ntfy_topic="other-topic"))
+
+    (queued,) = submitted
+    assert queued["DEFAULT"]["notify_ntfy_topic"] == NTFY_TOPIC
+    assert queued is not config
+
+
+def test_failed_usenet_preparation_is_reported_as_failure() -> None:
+    statuses = {"NZBINDEX": {"upload": False, "upload_success": False, "status_message": "data error: Usenet upload failed, NZB missing"}}
+
+    notes = notifications.item_notifications(_meta(tracker_status=statuses))
+    assert [(note.event, note.lines[-1]) for note in notes] == [("upload_failed", "NZBINDEX: data error: Usenet upload failed, NZB missing")]
