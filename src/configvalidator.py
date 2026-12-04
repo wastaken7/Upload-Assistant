@@ -41,6 +41,7 @@ DEFAULT_KEY_TYPES: dict[str, tuple[type, ...]] = {
     "image_upload_concurrency": (str, int),
     "image_upload_delay": (str, float, int),
     "imgbb_api": (str,),
+    "freeimage_api": (str,),
     "catbox_userhash": (str,),
     "lostimg_api": (str,),
     "lensdump_api": (str,),
@@ -177,6 +178,7 @@ DEFAULT_KEY_TYPES: dict[str, tuple[type, ...]] = {
 # Valid image hosts
 VALID_IMAGE_HOSTS = [
     "catbox",
+    "freeimage",
     "imgbb",
     "imgbox",
     "pixhost",
@@ -199,6 +201,7 @@ VALID_IMAGE_HOSTS = [
 # Image hosts that require API keys and their corresponding config key names
 IMAGE_HOST_API_KEYS: dict[str, str] = {
     "imgbb": "imgbb_api",
+    "freeimage": "freeimage_api",
     "lostimg": "lostimg_api",
     "lensdump": "lensdump_api",
     "ptscreens": "ptscreens_api",
