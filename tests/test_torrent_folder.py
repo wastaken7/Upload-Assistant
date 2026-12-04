@@ -48,7 +48,7 @@ def test_a_single_file_is_wrapped_for_one_tracker_only(tmp_path, in_folder):
     torrent = Torrent.read(wrapped)
     assert torrent.mode == "multifile"
     assert torrent.name == video.stem
-    assert [str(file) for file in torrent.files] == [f"{video.stem}/{video.name}"]
+    assert [Path(str(file)).parts for file in torrent.files] == [(video.stem, video.name)]
     assert manifest.selected_path("SEEDCORE") == wrapped
     assert manifest.selected_path("AITHER") == current
     assert manifest.default_path("base") == current

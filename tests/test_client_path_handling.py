@@ -360,9 +360,9 @@ def test_deluge_seeds_a_folder_wrapped_single_file_in_place(tmp_path: Path, in_f
 
     options = deluge.call.call_args.args[3]
     if in_folder:
-        assert options == {"seed_mode": True, "download_location": str(folder.parent)}
+        assert options == {"seed_mode": True, "download_location": folder.parent.as_posix()}
     else:
-        assert options == {"seed_mode": True, "download_location": str(folder), "mapped_files": {0: video.name}}
+        assert options == {"seed_mode": True, "download_location": folder.as_posix(), "mapped_files": {0: video.name}}
 
 
 @pytest.mark.parametrize("in_folder", [False, True])
@@ -375,10 +375,10 @@ def test_transmission_seeds_a_folder_wrapped_single_file_in_place(tmp_path: Path
 
     download_dir = transmission.add_torrent.call_args.kwargs["download_dir"]
     if in_folder:
-        assert download_dir == str(folder.parent)
+        assert download_dir == folder.parent.as_posix()
         assert sorted(path.name for path in folder.iterdir()) == [video.name]
     else:
-        assert download_dir == str(folder)
+        assert download_dir == folder.as_posix()
         assert (folder / EPISODE / video.name).samefile(video)
 
 
@@ -402,7 +402,7 @@ def test_rtorrent_seeds_a_folder_wrapped_loose_file_from_its_directory(tmp_path:
             "TRACKER",
         )
 
-    assert start_verbose.call_args.args[2] == f"d.directory_base.set={downloads}"
+    assert start_verbose.call_args.args[2] == f"d.directory_base.set={downloads.as_posix()}"
     resume = bencode.bread(start_verbose.call_args.args[1])
     assert len(resume["libtorrent_resume"]["files"]) == 1
 
