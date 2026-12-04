@@ -164,7 +164,7 @@ class Anthelion:
             return group
         # A lowercase file name lost the group's casing; another name of the release may still have it
         names = [meta.scene_name, meta.uuid, Path(str(meta.path or "")).name, *(Path(name).name for name in meta.filelist or [])]
-        # Only the end of a name holds the group, so a title word such as "Ruby-Sparks" is never used
+        # Only the end of a name holds the group, so a title word such as "Lantern-Sparks" is never used
         pattern = re.compile(rf"-({re.escape(group)})(?:\.(?:mkv|mp4|m2ts|ts|avi|m4v))?$", re.IGNORECASE)
         for name in names:
             match = pattern.search(str(name or ""))
