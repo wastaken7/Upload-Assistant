@@ -19,6 +19,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from torf import Torrent
 
@@ -61,6 +62,13 @@ HINTS: dict[str, str] = {
     "thumbnail": "Must end in .jpg or similar and be hosted on a major book site; image hosts usually fail.",
     "people": 'One person per entry, "First name Last name", separated by semicolons. No "Various"/"Unknown", honorifics or credentials.',
 }
+
+
+LANGUAGE_HINT = (
+    "Primary language of the upload. MyAnonamouse splits Portuguese, Spanish and Chinese into variants. "
+    "To skip this question, run with --book-language pt-BR (or es-ES, es-419, yue), "
+    '--answer myanonamouse.language="Brazilian Portuguese", or set preferred_languages in the MYANONAMOUSE config.'
+)
 
 
 def _int(value: Any) -> int:
@@ -341,13 +349,24 @@ class MyAnonamouse:
             "narrators": "; ".join(rules.split_people(meta.narrator or "")) if media_type == 1 else "",
             "series": (meta.book_series or "").strip(),
             "series_number": str(meta.book_series_index or "").strip(),
-            "language": rules.detect_language(meta.book_language, meta.book_language_iso) or "",
+            "language": self._detect_language(meta) or "",
             "isbn": isbn,
             "tags": rules.default_tags(genres, categories),
             "description": (meta.overview or "").strip(),
             "thumbnail": meta.artwork_url if meta.artwork_url.startswith("https://") else "",
             **{f"{FLAG_PREFIX}{key}": "1" if key == "abridged" and abridged else "0" for key in rules.FLAGS},
         }
+
+    def _preferred_languages(self) -> list[int]:
+        """The variants set in the config (preferred_languages), as language ids."""
+        raw: object = self.tracker_config.get("preferred_languages") or []
+        values: list[object] = [raw] if isinstance(raw, (str, int)) else list(cast(list[object], raw)) if isinstance(raw, list) else []
+        found = [rules.language_id(value) for value in values if isinstance(value, (str, int))]
+        return [lid for lid in found if lid is not None]
+
+    def _detect_language(self, meta: Meta) -> int | None:
+        store = urlsplit(meta.audible_url).hostname or ""
+        return rules.detect_language(meta.book_language, meta.book_language_iso, store=store, preferred=self._preferred_languages())
 
     def _form(self, meta: Meta) -> dict[str, Any]:
         """The detected form with the changes made in the Web UI."""
@@ -393,7 +412,7 @@ class MyAnonamouse:
         elif media_type == 7:
             add("series", ["periodicals use the publication title as the series name"])
         if not form.get("language"):
-            add("language", ["not detected; MyAnonamouse splits some languages into variants"])
+            add("language", ["not detected: pick the variant here, or use --book-language pt-BR / es-ES / es-419 or preferred_languages in the config"])
         for key in ("tags", "description"):
             if not str(form.get(key) or "").strip():
                 add(key, ["mandatory"])
@@ -504,9 +523,9 @@ class MyAnonamouse:
                     "choice",
                     "Language of the upload:",
                     title="Language",
-                    choices=tuple(Choice(str(lid), name) for lid, name in sorted(rules.LANGUAGES.items(), key=lambda item: item[1])),
+                    choices=self._language_choices(meta),
                     summary={"Release language": meta.book_language or "unknown"},
-                    hint="Primary language of the upload. MyAnonamouse splits some languages into variants, so pick the exact one.",
+                    hint=LANGUAGE_HINT,
                 ),
             )
             if answer is SKIP:
@@ -528,6 +547,12 @@ class MyAnonamouse:
             flags = [by_key[value.casefold()] for value in answer if value.casefold() in by_key]
         form["flags"] = flags
         return form
+
+    @staticmethod
+    def _language_choices(meta: Meta) -> tuple[Choice, ...]:
+        """Only the variants of an ambiguous release language; every language otherwise."""
+        ids = rules.language_variants(meta.book_language) or tuple(sorted(rules.LANGUAGES, key=lambda lid: rules.LANGUAGES[lid]))
+        return tuple(Choice(str(lid), rules.LANGUAGES[lid]) for lid in ids)
 
     async def _ask_categories(self, meta: Meta, main_type: int, media_type: int, problem: str) -> list[int] | None:
         available = rules.categories_for(main_type, media_type)

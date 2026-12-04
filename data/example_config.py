@@ -2246,6 +2246,10 @@ config: dict[str, Any] = {
             "announce_url": "",
             # Add the prepared .torrent to your client right away (it seeds once you submit the upload on the site).
             "add_to_client": False,
+            # MyAnonamouse splits Portuguese, Spanish and Chinese into variants. When a release only says "Portuguese",
+            # "Spanish" or "Chinese", use the variant listed here instead of asking, e.g. ["Brazilian Portuguese"].
+            # Other choices: "Portuguese", "Spanish", "Castilian Spanish", "Chinese", "Cantonese".
+            "preferred_languages": [],
             "inject_delay": 0,
         },
         "NEBULANCE": {

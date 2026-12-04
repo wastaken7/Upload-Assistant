@@ -537,8 +537,44 @@ def detect_categories(genres: Iterable[str], main_type: int, media_type: int) ->
     return chosen
 
 
-def detect_language(book_language: str, iso: str = "") -> int | None:
-    """The MyAnonamouse language for the release's language, unless it is ambiguous."""
+# Languages that MyAnonamouse splits into variants, by the base name the release metadata gives.
+LANGUAGE_VARIANTS: dict[str, tuple[int, ...]] = {"portuguese": (34, 52), "spanish": (4, 55), "chinese": (2, 44)}
+# "Base (Region)" names: the variant for a region, and for any other region (None when unknown).
+_REGION_VARIANTS: dict[str, tuple[dict[str, int], int | None]] = {
+    "portuguese": ({"brazil": 52}, 34),
+    "spanish": ({"spain": 55}, 4),
+    "chinese": ({"cantonese": 44, "hong kong": 44}, None),
+}
+# The Audible store a book came from tells the variant apart.
+AUDIBLE_STORE_VARIANTS: dict[str, int] = {"audible.com.br": 52, "audible.es": 55}
+_REGION_NAME = re.compile(r"^(?P<base>[^()]+?)\s*\((?P<region>[^()]+)\)$")
+
+
+def _base_language(value: str) -> str:
+    match = _REGION_NAME.match(value.strip())
+    return (match.group("base") if match else value).strip().casefold()
+
+
+def language_variants(book_language: str) -> tuple[int, ...]:
+    """The MyAnonamouse variants of an ambiguous language, or () when it is not one."""
+    return LANGUAGE_VARIANTS.get(_base_language(book_language), ())
+
+
+def language_id(value: str | int) -> int | None:
+    """A MyAnonamouse language from its id or exact name."""
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text) if int(text) in LANGUAGES else None
+    return next((lid for lid, name in LANGUAGES.items() if name.casefold() == text.casefold()), None)
+
+
+def detect_language(book_language: str, iso: str = "", *, store: str = "", preferred: Iterable[int] = ()) -> int | None:
+    """The MyAnonamouse language for the release's language, unless it is ambiguous.
+
+    ``store`` is the Audible store host the book came from, and ``preferred``
+    the variants the user set in the config; both only pick between the
+    variants of the release's own language.
+    """
     value = book_language.strip().casefold()
     if value in LANGUAGE_ALIASES:
         return LANGUAGE_ALIASES[value]
@@ -549,7 +585,17 @@ def detect_language(book_language: str, iso: str = "") -> int | None:
         return 34
     if region in ("es-es",):
         return 55
-    return default_language(book_language)
+    if match := _REGION_NAME.match(value):
+        regions, other = _REGION_VARIANTS.get(match.group("base").strip(), ({}, None))
+        if (found := regions.get(match.group("region").strip(), other)) is not None:
+            return found
+    if (found := default_language(book_language)) is not None:
+        return found
+    variants = language_variants(book_language)
+    host = store.strip().casefold().removeprefix("www.")
+    if AUDIBLE_STORE_VARIANTS.get(host) in variants:
+        return AUDIBLE_STORE_VARIANTS[host]
+    return next((lid for lid in preferred if lid in variants), None)
 
 
 def split_subtitle(title: str) -> tuple[str, str]:

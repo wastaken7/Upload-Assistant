@@ -214,6 +214,34 @@ def test_language_variants_from_region_names() -> None:
     assert rules.detect_language("Portuguese") is None
     assert rules.detect_language("Persian") == 39
     assert rules.detect_language("German") == 37
+    # Other regions use the variant that is not split off.
+    assert rules.detect_language("Portuguese (Angola)") == 34
+    assert rules.detect_language("Spanish (Latin America)") == 4
+    assert rules.detect_language("Spanish (Spain)") == 55
+    assert rules.detect_language("Chinese (Traditional)") is None
+
+
+def test_language_variant_from_audible_store_or_config() -> None:
+    assert rules.detect_language("Portuguese", store="www.audible.com.br") == 52
+    assert rules.detect_language("Spanish", store="audible.es") == 55
+    assert rules.detect_language("English", store="audible.com.br") == 1
+    assert rules.detect_language("Portuguese", preferred=[52]) == 52
+    # A preference for another language's variant does not apply.
+    assert rules.detect_language("Spanish", preferred=[52]) is None
+    assert rules.language_id("Brazilian Portuguese") == rules.language_id("52") == 52
+    assert rules.language_variants("Portuguese") == (34, 52)
+    assert rules.language_variants("English") == ()
+
+
+def test_config_preference_and_variant_only_question(tmp_path: Path) -> None:
+    meta, _content = _ebook_meta(tmp_path)
+    meta.book_language = "Portuguese"
+    config: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": ANNOUNCE, "preferred_languages": ["Brazilian Portuguese", "unknown"]}}}
+    assert MyAnonamouse(config)._detect(meta)["language"] == 52
+    assert MyAnonamouse(CONFIG)._detect(meta)["language"] == ""
+    assert [c.label for c in MyAnonamouse._language_choices(meta)] == ["Portuguese", "Brazilian Portuguese"]
+    meta.audible_url = "https://www.audible.com.br/pd/B000000000"
+    assert MyAnonamouse(CONFIG)._detect(meta)["language"] == 52
 
 
 def test_subtitle_people_and_tags() -> None:
@@ -353,7 +381,7 @@ def test_preview_notes_what_is_missing_or_breaks_a_rule(tmp_path: Path) -> None:
     notes = {item.key: item.note for item in asyncio.run(MyAnonamouse(CONFIG).get_payload_preview(meta)).fields}
     assert "not detected" in notes["main_cat"]
     assert "not detected" in notes["categories"]
-    assert "variants" in notes["language"]
+    assert "--book-language pt-BR" in notes["language"]
     assert "upper- or lower-case" in notes["authors"]
 
 

@@ -845,7 +845,7 @@ class Args:
             "--book-language",
             nargs="*",
             required=False,
-            help="Book/Audiobook language (overrides auto-detected value, e.g. 'English', 'Portuguese', 'pt')",
+            help="Book/Audiobook language (overrides auto-detected value, e.g. 'English', 'Portuguese', 'pt', or 'pt-BR' for a regional variant)",
             type=str,
             dest="book_language",
         )
