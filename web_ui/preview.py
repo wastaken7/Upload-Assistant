@@ -339,12 +339,15 @@ def _resolve_gui_item_artwork(session_id: str, process_state: dict[str, object],
     return event
 
 
-TRACKER_DOWNLOAD_SUFFIXES = frozenset({".json"})
+# What a tracker may offer for download, with the type it is served as.
+TRACKER_DOWNLOAD_TYPES: dict[str, str] = {".json": "application/json", ".torrent": "application/x-bittorrent"}
+TRACKER_DOWNLOAD_SUFFIXES = frozenset(TRACKER_DOWNLOAD_TYPES)
 TRACKER_DOWNLOAD_MAX_BYTES = 16 * 1024 * 1024
+MAX_TRACKER_DOWNLOADS = 4
 
 
 def _validated_tracker_download(download_file: str) -> Path | None:
-    """Accept a tracker's download only as a small JSON file in the app's temp storage."""
+    """Accept a tracker's download only as a small JSON or .torrent file in the app's temp storage."""
     try:
         candidate = Path(download_file).resolve()
         if candidate.suffix.casefold() not in TRACKER_DOWNLOAD_SUFFIXES or not candidate.is_file():
@@ -358,27 +361,31 @@ def _validated_tracker_download(download_file: str) -> Path | None:
 
 
 def _resolve_gui_tracker_download(session_id: str, process_state: dict[str, object], event: dict[str, object]) -> dict[str, object]:
-    """Swap a tracker result's local file path for an authenticated download URL.
+    """Swap a tracker result's local file paths for authenticated download URLs.
 
-    Like item covers, the path never reaches the browser or the session log.
+    Like item covers, the paths never reach the browser or the session log.
     """
-    if event.get("kind") != "tracker" or "download_file" not in event:
+    if event.get("kind") != "tracker" or "download_files" not in event:
         return event
     event = dict(event)
-    download_file = event.pop("download_file")
+    download_files = event.pop("download_files")
     item = event.get("item")
     tracker = event.get("tracker")
-    if not isinstance(download_file, str) or not isinstance(tracker, str) or not tracker:
+    if not isinstance(download_files, list) or not isinstance(tracker, str) or not tracker:
         return event
     item_index = item if isinstance(item, int) and not isinstance(item, bool) else -1
-    target = _validated_tracker_download(download_file)
-    if target is None:
-        return event
-    with active_processes_lock:
-        files = cast(dict[str, Path], process_state.setdefault("tracker_downloads", {}))
-        files[f"{item_index}:{tracker}"] = target
-    query = urllib.parse.urlencode({"session_id": session_id, "item": item_index, "tracker": tracker})
-    event["download"] = f"/api/execution_tracker_download?{query}"
+    downloads: list[dict[str, str]] = []
+    for index, download_file in enumerate(cast(list[object], download_files)[:MAX_TRACKER_DOWNLOADS]):
+        target = _validated_tracker_download(download_file) if isinstance(download_file, str) else None
+        if target is None:
+            continue
+        with active_processes_lock:
+            files = cast(dict[str, Path], process_state.setdefault("tracker_downloads", {}))
+            files[f"{item_index}:{tracker}:{index}"] = target
+        query = urllib.parse.urlencode({"session_id": session_id, "item": item_index, "tracker": tracker, "file": index})
+        downloads.append({"url": f"/api/execution_tracker_download?{query}", "label": target.suffix.removeprefix(".").upper()})
+    if downloads:
+        event["downloads"] = downloads
     return event
 
 

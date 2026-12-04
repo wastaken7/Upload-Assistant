@@ -84,21 +84,23 @@ def execution_item_cover():
 @bp.route("/api/execution_tracker_download")
 @limiter.limit("600 per hour", key_func=_rate_limit_key_func, override_defaults=True)
 def execution_tracker_download():
-    """Serve a file a tracker left for the user, such as a fast-fillout JSON."""
+    """Serve a file a tracker left for the user, such as a fast-fillout JSON or its .torrent."""
     session_id = str(request.args.get("session_id", "")).strip()
     item = str(request.args.get("item", "")).strip()
     tracker = str(request.args.get("tracker", "")).strip()
-    if not session_id or not tracker or not re.fullmatch(r"-?\d{1,6}", item):
-        return jsonify({"success": False, "error": "Missing session_id, item or tracker"}), 400
+    file_index = str(request.args.get("file", "0")).strip()
+    if not session_id or not tracker or not re.fullmatch(r"-?\d{1,6}", item) or not re.fullmatch(r"\d{1,2}", file_index):
+        return jsonify({"success": False, "error": "Missing session_id, item, tracker or file"}), 400
 
     with active_processes_lock:
         files = session_state_mod.active_processes.get(session_id, {}).get("tracker_downloads")
-        target = files.get(f"{int(item)}:{tracker}") if _is_obj_dict(files) else None
-    if not isinstance(target, Path) or not target.is_file():
+        target = files.get(f"{int(item)}:{tracker}:{int(file_index)}") if _is_obj_dict(files) else None
+    mimetype = preview_mod.TRACKER_DOWNLOAD_TYPES.get(target.suffix.casefold()) if isinstance(target, Path) else None
+    if not isinstance(target, Path) or mimetype is None or not target.is_file():
         return jsonify({"success": False, "error": "File not found"}), 404
 
-    name = re.sub(r"[^A-Za-z0-9._-]+", "_", target.name).strip("._") or "download.json"
-    return send_file(target, mimetype="application/json", as_attachment=True, download_name=name, max_age=0)
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", target.name).strip("._") or f"download{target.suffix.casefold()}"
+    return send_file(target, mimetype=mimetype, as_attachment=True, download_name=name, max_age=0)
 
 
 @bp.route("/api/execution_preview_cover/regenerate", methods=["POST"])

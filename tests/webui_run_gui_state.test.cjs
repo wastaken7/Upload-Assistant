@@ -354,7 +354,11 @@ test("tracker results merge the live result with the final snapshot", () => {
       status: "success",
       link: "https://tracker.invalid/torrents/7",
       torrent_id: "7",
-      download: "/api/execution_tracker_download?session_id=s&item=1&tracker=FAKE",
+      downloads: [
+        { url: "/api/execution_tracker_download?session_id=s&item=1&tracker=FAKE&file=0", label: "JSON" },
+        { url: "/api/execution_tracker_download?session_id=s&item=1&tracker=FAKE&file=1", label: "TORRENT" },
+        { url: "https://elsewhere.invalid/file", label: "BAD" },
+      ],
       duration: 2.5,
       item: 1,
     }),
@@ -365,9 +369,10 @@ test("tracker results merge the live result with the final snapshot", () => {
 
   assert.equal(fake.link, "https://tracker.invalid/torrents/7");
   assert.equal(fake.torrentId, "7");
-  assert.equal(
-    fake.download,
-    "/api/execution_tracker_download?session_id=s&item=1&tracker=FAKE",
+  // Only the server's own download links are kept, and the final snapshot keeps them.
+  assert.deepEqual(
+    plain(fake.downloads).map((file) => file.label),
+    ["JSON", "TORRENT"],
   );
   assert.equal(fake.duration, 2.5);
   assert.deepEqual(plain(view.counts), {

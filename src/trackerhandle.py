@@ -165,7 +165,7 @@ async def process_trackers(
             torrent_id=status.get("torrent_id"),
             message=message if message and "data error" not in message else None,
             duration=duration_value,
-            download_file=status.get("download_file"),
+            download_files=status.get("download_files"),
         )
 
     def print_tracker_result(

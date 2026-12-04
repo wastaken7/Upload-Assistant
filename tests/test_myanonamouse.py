@@ -13,7 +13,7 @@ from src import payload_preview
 from src.meta import Meta
 from src.trackers import myanonamouse as mam_module
 from src.trackers import myanonamouse_rules as rules
-from src.trackers.myanonamouse import MyAnonamouse, torrent_errors
+from src.trackers.myanonamouse import MyAnonamouse, output_name, torrent_errors
 from src.trackersetup import STATIC_AUTH_TYPES, tracker_class_map
 
 ANNOUNCE = "https://t.myanonamouse.net/tracker.php/FictionalKey_123/announce"
@@ -327,7 +327,7 @@ def test_upload_fills_in_the_fast_fillout_and_sends_nothing(tmp_path: Path, monk
     status = meta.tracker_status["MYANONAMOUSE"]
     assert status["skip_client_injection"] is True
     assert "Nothing was sent" in status["status_message"]
-    assert status["download_file"] == str(fillout)
+    assert status["download_files"] == [str(fillout), str(tmp_path / "tmp" / "mam" / "[MYANONAMOUSE].torrent")]
     assert not any(key.startswith("myanonamouse.") for key in meta.manual_answers)
 
 
@@ -339,6 +339,40 @@ def test_add_to_client_is_a_config_choice(tmp_path: Path, monkeypatch: pytest.Mo
     _fake_torrent_creation(tracker, content)
     assert asyncio.run(tracker.upload(meta)) is True
     assert meta.tracker_status["MYANONAMOUSE"]["skip_client_injection"] is False
+
+
+def test_output_dir_keeps_a_named_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_network(monkeypatch)
+    meta, content = _ebook_meta(tmp_path)
+    output = tmp_path / "out" / "mam"
+    config: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": ANNOUNCE, "output_dir": str(output)}}}
+    tracker = MyAnonamouse(config)
+    _fake_torrent_creation(tracker, content)
+    assert asyncio.run(tracker.upload(meta)) is True
+
+    status = meta.tracker_status["MYANONAMOUSE"]
+    torrent_copy = output / "The Clockwork Orchard [MAM].torrent"
+    fillout_copy = output / "The Clockwork Orchard [MAM].json"
+    assert fillout_copy.read_text(encoding="utf-8") == (tmp_path / "tmp" / "mam" / "[MYANONAMOUSE]fast_fillout.json").read_text(encoding="utf-8")
+    assert Torrent.read(str(torrent_copy)).metainfo.get("announce") == ANNOUNCE
+    assert str(fillout_copy) in status["status_message"]
+    # The Web UI download link only serves files from tmp.
+    assert status["download_files"][0] == str(tmp_path / "tmp" / "mam" / "[MYANONAMOUSE]fast_fillout.json")
+
+
+def test_output_dir_inside_the_release_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_network(monkeypatch)
+    meta, content = _ebook_meta(tmp_path)
+    config: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"MYANONAMOUSE": {"announce_url": ANNOUNCE, "output_dir": str(content / "out")}}}
+    tracker = MyAnonamouse(config)
+    _fake_torrent_creation(tracker, content)
+    assert asyncio.run(tracker.upload(meta)) is True
+    assert not (content / "out").exists()
+
+
+def test_output_name_is_safe_on_windows() -> None:
+    assert output_name('A: "Fictional" <Tale>?.') == "A Fictional Tale"
+    assert output_name("x" * 300) == "x" * 150
 
 
 def test_preview_shows_editable_values_and_web_ui_edits_are_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -41,6 +41,8 @@ STAGE_KEYS = ("prep", "confirm", "dupes", "screens", "torrent", "upload", "reque
 STAGE_STATUSES = frozenset({"start", "done", "skip", "fail"})
 NOTICE_LEVELS = frozenset({"error", "warning", "attention"})
 TRACKER_STATUSES = frozenset({"pending", "success", "failed", "skipped", "dupe", "banned"})
+# Files one tracker result may offer for download (a fast-fillout JSON and its .torrent).
+MAX_TRACKER_DOWNLOADS = 4
 # Bound events: the session log replays them and the browser renders text.
 # Lists are large enough that the GUI shows every dupe or option the terminal
 # does; an event over the byte limit is dropped whole, so it stays generous.
@@ -674,18 +676,19 @@ def tracker_result(
     torrent_id: Any = None,
     message: Any = None,
     duration: float | None = None,
-    download_file: str | None = None,
+    download_files: Any = None,
 ) -> None:
-    """``download_file`` is a local file the user may download from the results panel.
+    """``download_files`` are local files the user may download from the results panel.
 
-    The Web UI server replaces the path with an authenticated download link
-    (web_ui.preview); the path itself never reaches the browser.
+    The Web UI server replaces each path with an authenticated download link
+    (web_ui.preview); the paths themselves never reach the browser.
     """
     if not _wants_details() or status not in TRACKER_STATUSES:
         return
     payload: dict[str, Any] = {"tracker": plain_text(tracker, 64), "status": status}
-    if download_file:
-        payload["download_file"] = str(download_file)
+    files: list[Any] = [download_files] if isinstance(download_files, str) else list(cast(list[Any], download_files)) if isinstance(download_files, (list, tuple)) else []
+    if paths := [str(path) for path in files[:MAX_TRACKER_DOWNLOADS] if path]:
+        payload["download_files"] = paths
     # Some sites use a hash as the torrent ID (an info hash or a release GUID); it is public.
     url = _http_link(link, public_ids=(torrent_id,))
     if url:

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -640,7 +642,10 @@ class MyAnonamouse:
         fillout_path = self._tmp_dir(meta) / f"[{self.tracker}]fast_fillout.json"
         fillout_text = json.dumps(data, ensure_ascii=False)
         await asyncio.to_thread(fillout_path.write_text, fillout_text, "utf-8")
-        status["download_file"] = str(fillout_path)
+        # The Web UI only serves files from the app's tmp folder, so its download links keep the tmp copies.
+        status["download_files"] = [str(fillout_path), str(torrent_path)]
+        if copied := await asyncio.to_thread(self._copy_to_output_dir, meta, torrent_path, fillout_path):
+            torrent_path, fillout_path = copied
         review = {key: value for key, value in data.items() if key != "mediaInfo"}
         self._log("Fast fillout:\n" + json.dumps(review, ensure_ascii=False, indent=2))
         self._print_instructions(meta, torrent_path, fillout_path)
@@ -699,6 +704,33 @@ class MyAnonamouse:
             media_info=media_info,
         )
 
+    def _copy_to_output_dir(self, meta: Meta, torrent_path: Path, fillout_path: Path) -> tuple[Path, Path] | None:
+        """Copy the .torrent and fast fillout to output_dir, named after the release; None when unset or failed.
+
+        The tmp copies stay: the client adds the .torrent from there, and
+        --delete-tmp or --cleanup may remove them later.
+        """
+        configured = str(self.tracker_config.get("output_dir") or "").strip()
+        if not configured or not meta.path:
+            return None
+        output_dir = Path(configured).expanduser()
+        content = Path(meta.path)
+        try:
+            # Never write into the release itself.
+            if content.is_dir() and output_dir.resolve().is_relative_to(content.resolve()):
+                self._log(f"[yellow]output_dir is inside the release folder, so nothing was copied there. The files stay in {torrent_path.parent}[/yellow]")
+                return None
+            output_dir.mkdir(parents=True, exist_ok=True)
+            base = output_name(content.name if content.is_dir() else content.stem) or meta.uuid
+            torrent_copy = output_dir / f"{base} [MAM].torrent"
+            fillout_copy = output_dir / f"{base} [MAM].json"
+            shutil.copyfile(torrent_path, torrent_copy)
+            shutil.copyfile(fillout_path, fillout_copy)
+        except OSError as e:
+            self._log(f"[yellow]Could not copy the files to output_dir '{output_dir}' ({e}). They stay in {torrent_path.parent}[/yellow]")
+            return None
+        return torrent_copy, fillout_copy
+
     def _print_instructions(self, meta: Meta, torrent_path: Path, fillout_path: Path) -> None:
         cover = f"\n  - Poster file: {meta.artwork_path}" if meta.artwork_path else ""
         self._log(
@@ -719,6 +751,15 @@ class MyAnonamouse:
         # No markup, highlighting or wrapping: any of them would change the text that gets copied.
         console.print(fillout_text, markup=False, highlight=False, soft_wrap=True, emoji=False)
         self._log("End of the fast fillout JSON.")
+
+
+_UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def output_name(name: str, limit: int = 150) -> str:
+    """A file name that is valid on Windows and Linux, from a release name."""
+    cleaned = " ".join(_UNSAFE_NAME.sub(" ", name).split())[:limit]
+    return cleaned.rstrip(" .")
 
 
 def torrent_errors(metainfo: Any, announce_url: str, size: int) -> list[str]:

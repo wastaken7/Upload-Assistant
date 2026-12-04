@@ -2246,6 +2246,10 @@ config: dict[str, Any] = {
             "announce_url": "",
             # Add the prepared .torrent to your client right away (it seeds once you submit the upload on the site).
             "add_to_client": False,
+            # Folder to also save the .torrent and the fast fillout JSON in, named after the release
+            # ("<release> [MAM].torrent" and "<release> [MAM].json"). If empty, they are only kept in the tmp directory,
+            # which --delete-tmp and --cleanup remove.
+            "output_dir": "",
             # MyAnonamouse splits Portuguese, Spanish and Chinese into variants. When a release only says "Portuguese",
             # "Spanish" or "Chinese", use the variant listed here instead of asking, e.g. ["Brazilian Portuguese"].
             # Other choices: "Portuguese", "Spanish", "Castilian Spanish", "Chinese", "Cantonese".

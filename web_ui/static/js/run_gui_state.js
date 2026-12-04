@@ -328,7 +328,16 @@
               status: text(data.status) || previous.status || "pending",
               link: text(data.link) || previous.link || "",
               torrentId: text(data.torrent_id) || previous.torrentId || "",
-              download: text(data.download) || previous.download || "",
+              downloads: Array.isArray(data.downloads)
+                ? data.downloads
+                    .filter(
+                      (file) => file && text(file.url).startsWith("/api/"),
+                    )
+                    .map((file) => ({
+                      url: text(file.url),
+                      label: text(file.label) || "File",
+                    }))
+                : previous.downloads || [],
               message:
                 data.status === "success"
                   ? text(data.message)
