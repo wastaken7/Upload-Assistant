@@ -304,6 +304,9 @@ async def process_trackers(
                     # A tracker sets skip_client_injection when the local .torrent may not match the site's.
                     if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
                         await client.add_to_client(meta, tracker_class.tracker)
+                        # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
+                        if after_client_add := getattr(tracker_class, "after_client_add", None):
+                            await after_client_add(meta)
                     print_tracker_result(tracker, tracker_class, status, True)
                 else:
                     status["upload_success"] = False
@@ -347,6 +350,9 @@ async def process_trackers(
                     # A tracker sets skip_client_injection when the local .torrent may not match the site's.
                     if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
                         await client.add_to_client(meta, tracker_class.tracker)
+                        # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
+                        if after_client_add := getattr(tracker_class, "after_client_add", None):
+                            await after_client_add(meta)
                     print_tracker_result(tracker, tracker_class, status, True)
                 else:
                     status["upload_success"] = False

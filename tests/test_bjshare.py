@@ -269,7 +269,9 @@ def audio_search(category, upload_audio, header_html, *, season=1, tv_pack=True,
     response.text = f'<a href="logout.php?auth=abcdef"></a><div class="main_column"><table class="torrent_table details">{header_html}{torrent_rows}</table></div>'
     tracker.session = FakeSession(response)
     tracker.cookie_validator = FakeCookieValidator()
+    tracker.config = {"TRACKERS": {"BJSHARE": {"internal": True, "internal_groups": ["Mine"]}}}
     meta = SimpleNamespace(
+        tag="-Example",
         category=category,
         title="Fictional Adventure",
         imdb_tt="tt999999999",
@@ -451,7 +453,8 @@ def test_search_existing_queries_only_media_identifiers():
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
-    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543")
+    tracker.config = {"TRACKERS": {"BJSHARE": {}}}
+    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543", tag="")
 
     asyncio.run(tracker.search_existing(meta))
 
@@ -464,7 +467,8 @@ def test_search_existing_falls_back_to_tmdb_when_imdb_finds_no_group():
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
-    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543")
+    tracker.config = {"TRACKERS": {"BJSHARE": {}}}
+    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543", tag="")
 
     asyncio.run(tracker.search_existing(meta))
 
@@ -709,3 +713,92 @@ def test_get_torrent_metadata_stops_when_redirected_to_login():
 
     assert result == (0, 0, 0, 0, "", None, None, [], None)  # noqa: S101
     assert len(tracker.session.calls) == 1  # noqa: S101
+
+
+def test_search_existing_reads_release_details_from_movie_page():
+    rows = (
+        '<tr class="group_torrent audio_header"><td class="audio_header edition_info"><strong>Torrents Dual Áudios</strong></td></tr>'
+        '<tr class="resolution_header"><td>Full HD (1080p)</td></tr>'
+        '<tr id="torrent100" class="torrent_row group_torrent" data-torrentname="Filme.Ficticio.2019.AMZN.WEB-DL.DDP5.1.H.264-Example.mkv">'
+        '<td>[ | | ] ➟ [MKV / H.264 / WEB-DL / AMAZON / EXAMPLE / FREE] INTERNAL</td><td class="number_column nobr">5.83 GiB</td></tr>'
+        '<tr class="resolution_header"><td>Ultra High Definition (4K / 2160p)</td></tr>'
+        '<tr id="torrent101" class="torrent_row group_torrent" data-torrentname="Fictional.Film.2019.2160p.BluRay.REMUX.DV.HEVC-Example.mkv">'
+        '<td>[ | | ] ➟ [MKV / H.265 / Blu-ray / Remux / Dolby Vision / HDR10 / FREE]</td><td class="number_column nobr">60 GiB</td></tr>'
+    )
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "", torrent_rows=rows)
+
+    dupes = asyncio.run(tracker.search_existing(meta))
+
+    assert [(dupe["res"], dupe["type"], dupe.get("internal", False), dupe["bjs_audio"]) for dupe in dupes] == [  # noqa: S101
+        ("1080p", "WEB-DL", True, "Dual Áudio"),
+        ("2160p", "Remux", False, "Dual Áudio"),
+    ]
+    assert dupes[1]["flags"] == ["DV", "HDR10"]  # noqa: S101
+
+
+def test_release_details_reads_series_resolution_tags():
+    row = BeautifulSoup("<tr><td>➟ [MKV / x264 / WEB-DL / Full HD / NETFLIX / FREE]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, None, "Legendado") == {"res": "1080p", "type": "WEB-DL", "bjs_audio": "Legendado"}  # noqa: S101
+
+
+@pytest.mark.parametrize("res, kept", [("1080p", True), ("720p", False), (None, False)])
+def test_filter_dupes_uses_listed_resolution_when_name_has_none(res, kept):
+    from src.dupe_checking import DupeChecker
+
+    meta = Meta(
+        {
+            "category": "MOVIE",
+            "type": "WEBDL",
+            "resolution": "1080p",
+            "name": "Fictional Film 2019 1080p AMZN WEB-DL DD+ 5.1 H.264-Example",
+            "uuid": "Fictional.Film.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-Example",
+            "filelist": ["Fictional.Film.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-Example.mkv"],
+        }
+    )
+    candidate = {"name": "Filme.Ficticio.2019.AMZN.WEB-DL.DDP5.1.H.264-Other.mkv", "size": "5.83 GiB", "id": "100", "res": res}
+
+    result = asyncio.run(DupeChecker({"DEFAULT": {}}).filter_dupes([candidate], meta, "BJSHARE"))
+
+    assert bool(result) is kept  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "tags, header, expected",
+    [
+        ("MKV / x264 / Blu-ray / Extended Edition / IMAX / FREE", "1080p", {"res": "1080p", "type": "Encode", "flags": ["extended", "imax"]}),
+        ("MKV / H.264 / BDRip / Director's Cut", "720p", {"res": "720p", "type": "Encode", "flags": ["directors"]}),
+        ("ISO / H.264 / Blu-ray / 3D Half SBS / BD50", "1080p", {"res": "1080p", "type": "Full Disc", "flags": ["3D"]}),
+        ("ISO / MPEG-2 / DVD5", "480p", {"res": "480p", "type": "Full Disc"}),
+        ("MKV / H.265 / WEB / Remasterização 4K / Dolby Vision / HDR10+", "2160p", {"res": "2160p", "type": "WEB-DL", "flags": ["DV", "HDR10+", "4kremaster"]}),
+        ("AVI / XviD / BRRip", "480p", {"res": "480p", "type": "BRRip"}),
+        ("MKV / H.264 / HDTV / SD", None, {"res": "480p", "type": "HDTV"}),
+        ("MKV / H.264 / WEBRip / HD", None, {"res": "720p", "type": "WEBRip"}),
+    ],
+)
+def test_release_details_reads_site_tags(tags, header, expected):
+    row = BeautifulSoup(f"<tr><td>[ | ] ➟ [{tags}]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, header, None) == expected  # noqa: S101
+
+
+def test_audio_label_reads_national_header():
+    assert BJShare.audio_label("  Torrents   Nacionais ") == "Nacional"  # noqa: S101
+
+
+@pytest.mark.parametrize("tag, internal", [("-Mine", True), ("-Example", False), ("", False)])
+def test_search_existing_records_internal_upload(tag, internal):
+    from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
+
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    meta.tag = tag
+
+    asyncio.run(tracker.search_existing(meta))
+
+    assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+
+
+def test_release_details_reads_open_matte():
+    row = BeautifulSoup("<tr><td>➟ [MKV / x264 / Blu-ray / Open Matte]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, "1080p", None)["flags"] == ["open_matte"]  # noqa: S101

@@ -504,7 +504,7 @@ Perform a hard refresh or clear the site's cached files after updating Upload As
 
 ### Account or 2FA recovery
 
-Use a saved recovery code when possible. If the account cannot be recovered, stop the WebUI and remove `webui_auth.json` from the application configuration directory to return to first-run account setup.
+Use a saved recovery code when possible. If the account cannot be recovered, stop the WebUI and remove `webui_auth.json` from the application configuration directory to return to first-run account setup. The WebUI prints the file's exact path at startup as `WebUI account file`.
 
 This reset removes the local account, API tokens, 2FA secret, and remaining recovery codes. Creating the new account also signs out every existing browser session and remember-me cookie. Keep the persisted session secret intact unless you intentionally need to invalidate encrypted state.
 
