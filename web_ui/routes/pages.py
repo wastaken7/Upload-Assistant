@@ -81,7 +81,7 @@ def login_page():
                 return resp
             # Credentials don't match persisted user
             _handle_failed_auth(get_remote_address())
-            return render_template("login.html", error="Credentials did not match", setup_mode=False)
+            return render_template("login.html", error="Credentials did not match", show_2fa=security_mod._totp_enabled(), setup_mode=False)
         # No persisted user: allow UI-driven creation (first-run setup). The
         # setup code is only shown in the server console, so a visitor who
         # reaches an exposed WebUI first cannot claim the account.

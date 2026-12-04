@@ -180,6 +180,15 @@ def test_private_files_are_not_rewritten_when_permissions_cannot_be_tightened(tm
     assert target.read_text(encoding="utf-8") == "old"
 
 
+def test_failed_password_keeps_two_factor_field(auth_root, monkeypatch):
+    auth_mod.create_user("fictional-user", PASSWORD)
+    monkeypatch.setattr(webui_security, "_totp_enabled", lambda: True)
+    response = server.app.test_client().post("/login", data={"username": "fictional-user", "password": "wrong-password"})
+    assert response.status_code == 200
+    assert b"Credentials did not match" in response.data
+    assert b'name="totp_code"' in response.data
+
+
 def test_requests_without_credentials_do_not_blacklist_the_ip(auth_root):
     auth_mod.create_user("fictional-user", PASSWORD)
     client = server.app.test_client()
