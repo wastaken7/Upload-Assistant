@@ -13,7 +13,7 @@ from src import payload_preview
 from src.meta import Meta
 from src.trackers import myanonamouse as mam_module
 from src.trackers import myanonamouse_rules as rules
-from src.trackers.myanonamouse import MyAnonamouse, output_name, torrent_errors
+from src.trackers.myanonamouse import MyAnonamouse, leaked_folder, output_name, torrent_errors
 from src.trackersetup import STATIC_AUTH_TYPES, tracker_class_map
 
 ANNOUNCE = "https://t.myanonamouse.net/tracker.php/FictionalKey_123/announce"
@@ -635,3 +635,39 @@ def test_upload_reuses_the_duplicate_search(tmp_path: Path, monkeypatch: pytest.
     assert [d["id"] for d in dupes] == [31]
     assert asyncio.run(tracker.upload(meta)) is True
     assert len(sent) == 1
+
+
+# ------------------------------------------------------------------ MediaInfo privacy
+
+
+def test_mediainfo_runs_on_the_bare_file_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "home" / "fictional-user" / "Audiobooks"
+    folder.mkdir(parents=True)
+    audio = folder / "Fictional Tale.m4b"
+    audio.write_bytes(b"audio")
+    calls: list[dict[str, Any]] = []
+
+    def fake_mediainfo(path: str, **kwargs: Any) -> str:
+        calls.append({"path": path, **kwargs})
+        return json.dumps({"media": {"@ref": path, "track": []}})
+
+    monkeypatch.setattr(mam_module, "run_mediainfo", fake_mediainfo)
+    meta = Meta(category="BOOK", filelist=[str(audio)])
+    report = asyncio.run(MyAnonamouse(CONFIG)._media_info(meta, 1))
+
+    assert calls == [{"path": "Fictional Tale.m4b", "output": "JSON", "full": False, "cwd": audio.resolve().parent}]
+    assert report is not None and "fictional-user" not in report
+
+
+def test_mediainfo_that_still_names_the_folder_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    audio = tmp_path / "Fictional Tale.m4b"
+    audio.write_bytes(b"audio")
+    monkeypatch.setattr(mam_module, "run_mediainfo", lambda _path, **_kwargs: json.dumps({"media": {"@ref": str(audio.resolve())}}))
+    assert asyncio.run(MyAnonamouse(CONFIG)._media_info(Meta(category="BOOK", filelist=[str(audio)]), 1)) is None
+
+
+def test_leaked_folder_finds_every_json_spelling() -> None:
+    folder = Path("C:/Users/fictional-user/Audiobooks") if Path("C:/").drive else Path("/home/fictional-user/Audiobooks")
+    assert leaked_folder(json.dumps({"@ref": str(folder / "a.m4b")}), folder)
+    assert leaked_folder(str(folder).replace("\\", "/") + "/a.m4b", folder)
+    assert not leaked_folder(json.dumps({"@ref": "a.m4b"}), folder)

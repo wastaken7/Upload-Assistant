@@ -42,8 +42,17 @@ def _input_path(path: str | Path) -> str:
     return f"\\\\?\\{normalized}"
 
 
-def run_mediainfo(path: str | Path, *, output: str | None = None, full: bool = True, inform: str | None = None) -> str:
-    command = [_binary()]
+def run_mediainfo(path: str | Path, *, output: str | None = None, full: bool = True, inform: str | None = None, cwd: str | Path | None = None) -> str:
+    """Run the MediaInfo CLI on ``path``.
+
+    With ``cwd``, ``path`` is read relative to that folder, so the report names
+    only the relative path and not the folders above it.
+    """
+    binary = _binary()
+    if cwd is not None and Path(binary).parent != Path():
+        # A relative binary path would be looked up from cwd.
+        binary = str(Path(binary).resolve())
+    command = [binary]
     if output != "JSON":
         command.append("--inform_version=1")
     if full:
@@ -56,6 +65,7 @@ def run_mediainfo(path: str | Path, *, output: str | None = None, full: bool = T
     try:
         result = subprocess.run(  # noqa: S603
             command,
+            cwd=cwd,
             capture_output=True,
             text=True,
             encoding="utf-8",

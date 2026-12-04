@@ -608,7 +608,12 @@ class MyAnonamouse:
         return True
 
     async def _media_info(self, meta: Meta, media_type: int) -> str | None:
-        """MediaInfo JSON of one audio file, unedited (the site strips the path itself)."""
+        """MediaInfo JSON of one audio file, unedited.
+
+        MediaInfo runs from the file's folder on its bare name, so the report
+        names only the file: the folders above it (which can hold the user's
+        name) never reach the saved JSON or the site.
+        """
         if media_type != 1:
             return ""
         primary = rules.MEDIA_TYPE_FORMATS[1].primary
@@ -616,7 +621,12 @@ class MyAnonamouse:
         if not audio:
             self._log("[bold red]No audio file was found for the MediaInfo JSON.[/bold red]")
             return None
-        return (await asyncio.to_thread(run_mediainfo, audio[0], output="JSON", full=False)).strip()
+        file = Path(audio[0]).resolve()
+        report = (await asyncio.to_thread(run_mediainfo, file.name, output="JSON", full=False, cwd=file.parent)).strip()
+        if leaked_folder(report, file.parent):
+            self._log("[bold red]The MediaInfo JSON still names the folder of the audio file, so it was not used.[/bold red]")
+            return None
+        return report
 
     # ----------------------------------------------------------------- upload
 
@@ -760,6 +770,13 @@ def output_name(name: str, limit: int = 150) -> str:
     """A file name that is valid on Windows and Linux, from a release name."""
     cleaned = " ".join(_UNSAFE_NAME.sub(" ", name).split())[:limit]
     return cleaned.rstrip(" .")
+
+
+def leaked_folder(report: str, folder: Path) -> bool:
+    """Whether a MediaInfo report names ``folder``, in any of the ways JSON may spell its path."""
+    text = str(folder)
+    spellings = {text, text.replace("\\", "/"), json.dumps(text)[1:-1]}
+    return any(spelling in report for spelling in spellings if len(spelling) > 3)
 
 
 def torrent_errors(metainfo: Any, announce_url: str, size: int) -> list[str]:
