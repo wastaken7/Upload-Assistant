@@ -1424,6 +1424,7 @@ const trackerNameMap = {
   RETROMOVIESCLUB: "Retro Movies Club",
   ROCKETHD: "RocketHD",
   SAMARITANO: "Samaritano",
+  SEEDCORE: "SeedCore",
   SEEDPOOL: "seedpool",
   SHADOW: "Shadow",
   SHAREISLAND: "ShareIsland",
