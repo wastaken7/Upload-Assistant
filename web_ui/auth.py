@@ -48,6 +48,11 @@ ENV_SESSION_SECRET = "SESSION_SECRET"  # noqa: S105
 ENV_SESSION_SECRET_FILE = "SESSION_SECRET_FILE"  # noqa: S105
 
 
+def _has_webui_state(directory: Path) -> bool:
+    """Return True when the directory already holds a WebUI account or secrets."""
+    return any((directory / name).exists() for name in ("webui_auth.json", "session_secret", "session_key"))
+
+
 def get_config_dir() -> Path:
     # Detect container runtime: prefer repository `data/` when running in Docker
     def _running_in_docker() -> bool:
@@ -99,13 +104,36 @@ def get_config_dir() -> Path:
             p.mkdir(parents=True, exist_ok=True)
             return p
             # Fall through to repo/data or home-based fallback
-    # fallback to repository data/config when available (developer mode)
-    if repo_dir.exists():
+    return _unix_fallback_dir(repo_dir, _home_config_dir())
+
+
+def _home_config_dir() -> Path | None:
+    """Return ~/.config/upload-assistant, or None when the home directory cannot be resolved."""
+    try:
+        return Path.home() / ".config" / "upload-assistant"
+    except RuntimeError:
+        return None
+
+
+def _unix_fallback_dir(repo_dir: Path, home_cfg: Path | None) -> Path:
+    """Choose between the repository data/ dir and ~/.config/upload-assistant.
+
+    Existing WebUI state wins, so an account is never left behind when
+    permissions change: data/ with state, then the home dir with state, then a
+    writable data/ (developer mode), then the home dir for new setups that
+    cannot write to data/ (e.g. a read-only system install).
+    """
+    if repo_dir.exists() and _has_webui_state(repo_dir):
+        return repo_dir
+    if home_cfg is not None and _has_webui_state(home_cfg):
+        return home_cfg
+    if repo_dir.exists() and os.access(repo_dir, os.W_OK):
+        return repo_dir
+    if home_cfg is None:
         return repo_dir
     # Final fallback: try to create ~/.config/upload-assistant, but if that
     # fails, fall back to repo_dir to avoid attempting to write to '/.config'.
     try:
-        home_cfg = Path.home() / ".config" / "upload-assistant"
         home_cfg.mkdir(parents=True, exist_ok=True)
         return home_cfg
     except Exception:
