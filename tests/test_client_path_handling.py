@@ -17,6 +17,7 @@ from src.clients import Clients
 from src.meta import Meta
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, single_file_content_path, tracker_directory
 from src.torrent_clients.qbittorrent import _link_torrent_files, create_cross_seed_links
+from src.torrent_clients.rtorrent import rtorrent_quote
 
 
 @pytest.mark.asyncio
@@ -248,6 +249,13 @@ def test_rtorrent_coerce_str_list_parses_stringified_paths() -> None:
     assert coerce_str_list("['/local', '/remote']") == ["/local", "/remote"]
 
 
+def test_rtorrent_quote_keeps_a_release_name_with_spaces_in_one_value() -> None:
+    path = "/downloads/Example Film (2026) (2160p WEB-DL H265 DV HDR DDP Atmos 5.1 English - TESTGROUP)"
+
+    assert rtorrent_quote(path) == f'"{path}"'
+    assert rtorrent_quote('/media/"Quoted" \\ Name') == '"/media/\\"Quoted\\" \\\\ Name"'
+
+
 def test_rtorrent_keeps_multifile_release_directory_as_base(tmp_path: Path) -> None:
     for category in ("BOOK", "GAME"):
         release_dir = tmp_path / category
@@ -297,7 +305,7 @@ def test_rtorrent_keeps_multifile_release_directory_as_base(tmp_path: Path) -> N
                 "TRACKER",
             )
 
-        assert start_verbose.call_args.args[2] == f"d.directory_base.set={release_dir}"
+        assert start_verbose.call_args.args[2] == f"d.directory_base.set={rtorrent_quote(str(release_dir))}"
 
 
 def test_tracker_directory_falls_back_to_tracker_name() -> None:

@@ -39,6 +39,23 @@ jobs:
           fi
           echo "docker=$docker" >> "$GITHUB_OUTPUT"
 
+  lint:
+    name: Ruff lint and format
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      # Pinned so a new Ruff release cannot fail pull requests that did not change.
+      - name: Check lint rules
+        run: uvx ruff@0.16.4 check --output-format=github
+
+      - name: Check formatting
+        run: uvx ruff@0.16.4 format --check --diff
+
   python-compatibility:
     name: Python ${{ matrix.python }} compatibility
     runs-on: ubuntu-24.04
