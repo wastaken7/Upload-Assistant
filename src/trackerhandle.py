@@ -152,7 +152,15 @@ async def process_trackers(
         duration = meta.get(f"{tracker}_upload_duration")
         duration_value = float(duration) if isinstance(duration, (int, float)) else None
         if not is_success:
-            webui_events.tracker_result(tracker, "failed", message=status.get("status_message"), duration=duration_value)
+            # A torrent ID or link means the site accepted the upload before a later step failed.
+            webui_events.tracker_result(
+                tracker,
+                "failed",
+                link=status.get("torrent_link"),
+                torrent_id=status.get("torrent_id"),
+                message=status.get("status_message"),
+                duration=duration_value,
+            )
             return
         link = status.get("torrent_link")
         if not link and "torrent_id" in status:
