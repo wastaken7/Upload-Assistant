@@ -250,7 +250,7 @@ def test_rtorrent_coerce_str_list_parses_stringified_paths() -> None:
 
 
 def test_rtorrent_quote_keeps_a_release_name_with_spaces_in_one_value() -> None:
-    path = "/downloads/Cars 2 (2011) (2160p DSNP WEB-DL Hybrid H265 DV HDR DDP Atmos 5.1 English - HONE)"
+    path = "/downloads/Example Film (2026) (2160p WEB-DL H265 DV HDR DDP Atmos 5.1 English - TESTGROUP)"
 
     assert rtorrent_quote(path) == f'"{path}"'
     assert rtorrent_quote('/media/"Quoted" \\ Name') == '"/media/\\"Quoted\\" \\\\ Name"'
