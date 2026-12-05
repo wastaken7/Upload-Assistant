@@ -48,6 +48,18 @@ def test_catalog_parses_numeric_series_sequence_and_single_contributors():
     assert result["narrator"] == "Tara Sample"
 
 
+def test_catalog_keeps_category_paths_by_name():
+    product = _catalog_product()
+    product["category_ladders"] = [
+        {"root": "Genres", "ladder": [{"id": "1", "name": "Literatura e Ficção"}, {"id": "2", "name": "Ficção Histórica"}]},
+        {"root": "Genres", "ladder": [{"id": "1", "name": "Literatura e Ficção"}, {"id": "2", "name": "Ficção Histórica"}]},
+        {"root": "Genres", "ladder": [{"id": "3"}, "not a node"]},
+        "not a ladder",
+    ]
+    assert audible._parse_product(product, ASIN)["categories"] == [["Literatura e Ficção", "Ficção Histórica"]]
+    assert "categories" not in audible._parse_product(_catalog_product(), ASIN)
+
+
 def test_catalog_chooses_largest_available_cover():
     product = _catalog_product()
     product["product_images"] = {
@@ -83,6 +95,7 @@ async def test_catalog_uses_marketplace_and_cache_without_credentials(tmp_path, 
     assert calls[0].url.host == "api.audible.com.br"
     assert calls[1].url.host == "api.audible.com"
     assert calls[0].url.params["image_sizes"] == "1215,900,500"
+    assert "category_ladders" in calls[0].url.params["response_groups"].split(",")
     assert all("cookie" not in request.headers and "authorization" not in request.headers for request in calls)
 
 
@@ -218,6 +231,7 @@ async def test_embedded_asin_uses_configured_marketplace_and_keeps_file_duration
     assert meta.title == "The Invented Debt"
     assert meta.audiobook_duration == 120.0
     assert meta.audiobook_duration_formatted == "02m 00s"
+    assert meta.audible_categories == []
 
 
 @pytest.mark.asyncio

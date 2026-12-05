@@ -144,6 +144,16 @@ def _parse_product(product: Any, asin: str) -> dict[str, Any] | None:
     minutes = product.get("runtime_length_min")
     if isinstance(minutes, int) and minutes > 0:
         result["runtime_minutes"] = minutes
+    # Each category is a path from the store's top genre down, e.g. ["Literature & Fiction", "Classics"].
+    categories: list[list[str]] = []
+    ladders = product.get("category_ladders")
+    for item in ladders if _is_obj_list(ladders) else []:
+        nodes = item.get("ladder") if _is_str_dict(item) else None
+        names = [name for node in nodes if _is_str_dict(node) and (name := _clean_text(node.get("name")))] if _is_obj_list(nodes) else []
+        if names and names not in categories:
+            categories.append(names)
+    if categories:
+        result["categories"] = categories
     rating = product.get("rating")
     distribution: Any = rating.get("overall_distribution", {}) if _is_str_dict(rating) else {}
     if _is_str_dict(distribution):
@@ -201,12 +211,12 @@ async def fetch_audible_metadata(asin: str, domain: str, base_dir: str) -> dict[
     except ValueError:
         return None
     cache = cache_for(base_dir)
-    cache_key = f"v2:{domain}:{asin}"
+    cache_key = f"v3:{domain}:{asin}"
     cached = await cache.get("audible", "product", cache_key)
     if not is_cache_miss(cached) and _is_str_dict(cached):
         return None if cached.get("not_found") else cached
     params = {
-        "response_groups": "contributors,media,product_attrs,product_desc,product_details,product_extended_attrs,rating,series",
+        "response_groups": "category_ladders,contributors,media,product_attrs,product_desc,product_details,product_extended_attrs,rating,series",
         "image_sizes": "1215,900,500",
     }
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:

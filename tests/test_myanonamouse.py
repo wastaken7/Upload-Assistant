@@ -196,6 +196,67 @@ def test_main_type_from_genres(genres: list[str], main_type: int | None) -> None
     assert rules.detect_main_type(genres) == main_type
 
 
+@pytest.mark.parametrize(
+    ("genres", "main_type"),
+    [
+        # Keywords made from Audible Brazil's genre tags.
+        (["literatura", "ficção"], 1),
+        (["infantis", "literatura", "ficção"], 1),
+        (["ficção histórica"], 1),
+        (["romance", "contemporâneo"], 1),
+        (["negócios", "carreiras"], 2),
+        (["religião", "espiritualidade", "cristianismo"], 2),
+        (["história", "américas"], 2),
+        (["relacionamentos", "criação de filhos e desenvolvimento pessoal"], 2),
+        (["infantis"], None),
+    ],
+)
+def test_main_type_from_portuguese_keywords(genres: list[str], main_type: int | None) -> None:
+    assert rules.detect_main_type(genres) == main_type
+
+
+def test_portuguese_keywords_name_categories() -> None:
+    assert rules.genre_categories(["ficção científica", "fantasia"]) == [45, 13]
+    # "ação" inside "educação" or "criação" is not Action/Adventure.
+    assert rules.genre_categories(["educação"]) == [11]
+    assert rules.genre_categories(["criação de filhos e desenvolvimento pessoal"]) == [46]
+    assert rules.genre_categories(["ciências sociais", "ciência da computação"]) == [39, 7]
+    assert rules.detect_categories(["mistério", "intriga", "suspense"], 1, 1) == [34, 51]
+
+
+@pytest.mark.parametrize(
+    ("categories", "main_type"),
+    [
+        ([["Science Fiction & Fantasy", "Science Fiction", "Space Opera"], ["Mystery, Thriller & Suspense", "Thriller & Suspense"]], 1),
+        ([["Biografias e Memórias", "Apresentadores e Celebridades"]], 2),
+        ([["Literatura e Ficção", "Gênero Ficção", "Ficção Literária"], ["Comédia e Humor", "Literatura e Ficção"]], 1),
+        # The most specific known name decides each path.
+        ([["Literature & Fiction", "Literary History & Criticism"]], 2),
+        ([["Children's Audiobooks", "Biographies", "Historical"]], 2),
+        ([["Audiolivros Infantis", "Ficção Científica e Fantasia"]], 1),
+        # Accents and case do not matter.
+        ([["literatura e ficcao"]], 1),
+        ([["Literature & Fiction"], ["History"]], None),
+        ([["Audiolivros Infantis"]], None),
+        ([], None),
+    ],
+)
+def test_main_type_from_audible_categories(categories: list[list[str]], main_type: int | None) -> None:
+    assert rules.audible_main_type(categories) == main_type
+
+
+def test_audible_categories_decide_before_keywords(tmp_path: Path) -> None:
+    meta, _content = _ebook_meta(tmp_path)
+    meta.keywords = ["romance"]
+    meta.audible_categories = [["Biografias e Memórias", "Apresentadores e Celebridades"], ["História", "Américas"]]
+    form = MyAnonamouse(CONFIG)._detect(meta)
+    assert form["main_cat"] == 2
+    assert form["categories"] == "Romance, Biographical, Historical"
+    # Without the store's categories, the keywords decide.
+    meta.audible_categories = []
+    assert MyAnonamouse(CONFIG)._detect(meta)["main_cat"] == 1
+
+
 def test_detected_categories_are_valid_together() -> None:
     # Urban Fantasy needs Fantasy; Comedy and Humor exclude each other.
     assert rules.detect_categories(["urban fantasy"], 1, 2) == [13, 53]

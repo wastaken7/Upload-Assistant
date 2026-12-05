@@ -785,6 +785,7 @@ async def gather_book_prep(
                         meta.book_language, meta.book_language_iso = full, iso
                 meta.audible_rating_average = audible_data.get("rating_average")
                 meta.audible_rating_count = audible_data.get("rating_count")
+                meta.audible_categories = audible_data.get("categories", [])
                 if not cli_overrides["author"]:
                     meta.audible_authors = audible_data.get("audible_authors", [])
 

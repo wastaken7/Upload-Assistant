@@ -322,6 +322,17 @@ class MyAnonamouse:
             items.extend(str(value).strip() for value in values if str(value).strip())
         return list(dict.fromkeys(items))
 
+    @classmethod
+    def _category_genres(cls, meta: Meta) -> list[str]:
+        """The genres plus every name in Audible's category paths, for finding categories."""
+        names = [str(name).strip() for path in meta.audible_categories for name in path if str(name).strip()]
+        return list(dict.fromkeys([*cls._genres(meta), *names]))
+
+    @classmethod
+    def _detect_main_type(cls, meta: Meta) -> int | None:
+        """Audible's own categories decide first; the genres and keywords when they do not."""
+        return rules.audible_main_type(meta.audible_categories) or rules.detect_main_type(cls._genres(meta))
+
     @staticmethod
     def _detected_authors(meta: Meta) -> list[str]:
         names = [a["name"].strip() for a in meta.audible_authors if a.get("name", "").strip()]
@@ -335,8 +346,8 @@ class MyAnonamouse:
         """
         genres = self._genres(meta)
         media_type = rules.default_media_type(audiobook=meta.audiobook, comic=meta.comic, manga=meta.manga, periodical=bool(meta.magazine or meta.newspaper))
-        main_type = rules.detect_main_type(genres)
-        categories = rules.detect_categories(genres, main_type, media_type) if main_type else []
+        main_type = self._detect_main_type(meta)
+        categories = rules.detect_categories(self._category_genres(meta), main_type, media_type) if main_type else []
         title, subtitle = rules.split_subtitle(meta.book_title or meta.title or "")
         periodical = media_type == 7
         isbn = (meta.isbn or "").strip() or (f"ASIN:{meta.asin.strip()}" if meta.asin else "")
@@ -460,7 +471,7 @@ class MyAnonamouse:
                     "Fiction or Nonfiction?",
                     title="Main type",
                     choices=tuple(Choice(str(tid), name) for tid, name in rules.MAIN_TYPES.items()),
-                    summary={"Title": form.get("title") or "", "Genres": ", ".join(self._genres(meta)) or "none found"},
+                    summary={"Title": form.get("title") or "", "Genres": ", ".join(self._category_genres(meta)) or "none found"},
                 ),
             )
             if answer is SKIP:
@@ -471,7 +482,7 @@ class MyAnonamouse:
         categories = rules.parse_categories(str(form.get("categories") or ""), main_type, media_type)
         if categories == []:
             # The main type was asked, or changed in the Web UI: detect again for it.
-            categories = rules.detect_categories(self._genres(meta), main_type, media_type)
+            categories = rules.detect_categories(self._category_genres(meta), main_type, media_type)
         invalid = isinstance(categories, str) or not categories or bool(rules.category_errors(categories, main_type, media_type))
         if self._needs(meta, "categories", invalid):
             asked = await self._ask_categories(meta, main_type, media_type, categories if isinstance(categories, str) else "")
@@ -577,7 +588,7 @@ class MyAnonamouse:
                 "Category ids or names (comma-separated):",
                 title="Categories",
                 hint="If the series is already on the site, match its categories.",
-                summary={"Genres": ", ".join(self._genres(meta)) or "none found"},
+                summary={"Genres": ", ".join(self._category_genres(meta)) or "none found"},
                 validate=validate,
             ),
         )

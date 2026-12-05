@@ -423,70 +423,169 @@ LANGUAGE_ALIASES: dict[str, int] = {
 
 # Genre and keyword words that point to a category, most specific first: a
 # matched phrase is removed before shorter ones are tried, so "science fiction"
-# is not also read as "science".
+# is not also read as "science". Portuguese words are the keywords made from
+# Audible Brazil's genre tags (src/genre_map.py).
 _GENRE_PATTERNS: tuple[tuple[str, int], ...] = (
     (r"urban fantasy", 53),
     (r"progression fantasy|cultivation", 58),
-    (r"science[ -]fiction|sci[ -]?fi|space opera|dystopian|cyberpunk", 45),
-    (r"literary fiction", 57),
-    (r"contemporary fiction|contemporary", 59),
+    (r"science[ -]fiction|sci[ -]?fi|space opera|dystopian|cyberpunk|ficção científica|distopia", 45),
+    (r"literary fiction|ficção literária", 57),
+    (r"contemporary fiction|contemporary|contemporâneo|contemporânea", 59),
     (r"slice of life", 62),
-    (r"young adult|teen(?:s|agers?)?", 55),
-    (r"self[ -]help|personal development|personal growth", 46),
-    (r"true crime|crime", 9),
-    (r"current events|journalism", 12),
+    (r"young adult|teen(?:s|agers?)?|jovens adultos|adolescentes", 55),
+    (r"self[ -]help|personal development|personal growth|autoajuda|desenvolvimento pessoal", 46),
+    (r"true crime|crimes reais|crimes?", 9),
+    (r"current events|journalism|atualidades|jornalismo", 12),
     (r"full[ -]cast|dramati[sz]ations?|audio performances?|radio dramas?", 10),
-    (r"literary classics|classics?", 28),
+    (r"literary classics|classics?|clássicos?", 28),
     (r"litrpg|gamelit", 29),
     (r"rpg|role[ -]playing games?", 43),
     (r"superheroe?s?", 56),
     (r"lgbt\w*|gay|lesbian|queer", 25),
-    (r"erotica|erotic", 26),
-    (r"juvenile|children'?s?|kids", 23),
-    (r"biograph(?:y|ies|ical)|autobiograph(?:y|ies)|memoirs?", 3),
-    (r"business|money|finance|economics|investing|entrepreneurship", 4),
-    (r"computers?|internet|programming|software", 7),
-    (r"crafts?", 8),
-    (r"education|textbooks?", 11),
-    (r"cooking|cookbooks?|food|wine", 14),
-    (r"health|fitness|diet|nutrition", 16),
-    (r"histor(?:y|ical)", 17),
-    (r"gardening|home & garden|home and garden", 18),
-    (r"horror", 19),
+    (r"erotica|erotic|erótica|erótico|erotismo", 26),
+    (r"juvenile|children'?s?|kids|infantis|infantil", 23),
+    (r"biograph(?:y|ies|ical)|autobiograph(?:y|ies)|memoirs?|biografias?|autobiografias?|memórias", 3),
+    (r"business|money|finance|economics|investing|entrepreneurship|negócios|carreiras|dinheiro|finanças|economia|investimentos|empreendedorismo", 4),
+    (r"computers?|internet|programming|software|ciência da computação|computadores|programação", 7),
+    (r"crafts?|artesanatos?", 8),
+    (r"education|textbooks?|educação|didáticos?", 11),
+    (r"cooking|cookbooks?|food|wine|culinária|gastronomia|comida|vinhos?", 14),
+    (r"health|fitness|diet|nutrition|saúde|bem-estar|dietas?|nutrição", 16),
+    (r"histor(?:y|ical)|história|histórica|histórico", 17),
+    (r"gardening|home & garden|home and garden|jardinagem|jardim", 18),
+    (r"horror|terror", 19),
     (r"humou?r", 20),
-    (r"comedy", 5),
-    (r"language learning|linguistics|languages?", 24),
-    (r"mathematics|math", 30),
-    (r"medicine|medical|psychology", 31),
-    (r"military|war", 63),
-    (r"music", 32),
-    (r"myster(?:y|ies)|detective", 34),
-    (r"nature|animals|environment", 35),
-    (r"occult|metaphysical|esoteric", 61),
-    (r"paranormal|supernatural", 36),
-    (r"philosophy", 37),
-    (r"plays|drama", 60),
-    (r"poetry", 38),
-    (r"politics|political|sociology", 39),
+    (r"comedy|comédia", 5),
+    (r"language learning|linguistics|languages?|aprendizagem de línguas|idiomas|linguística", 24),
+    (r"mathematics|math|matemática", 30),
+    (r"medicine|medical|psychology|medicina|psicologia", 31),
+    (r"military|war|militar|guerras?", 63),
+    (r"music|música", 32),
+    (r"myster(?:y|ies)|detective|mistérios?|detetives?", 34),
+    (r"nature|animals|environment|natureza|animais|meio ambiente", 35),
+    (r"occult|metaphysical|esoteric|ocultismo|esoterismo|metafísica", 61),
+    (r"paranormal|supernatural|sobrenatural", 36),
+    (r"philosophy|filosofia", 37),
+    (r"plays|drama|teatro|dramaturgia", 60),
+    (r"poetry|poesia|poemas", 38),
+    (r"politics|political|sociology|política|sociologia|ciências sociais", 39),
     (r"reference", 40),
-    (r"religions?|religious|spirituality|christian\w*", 41),
+    (r"religions?|religious|spirituality|christian\w*|religião|religiões|espiritualidade|cristianismo|budismo|islã|judaísmo|espiritismo", 41),
     (r"romance|romantic", 42),
-    (r"science", 44),
-    (r"sports?|hobbies", 49),
-    (r"technology", 50),
-    (r"thrillers?|suspense", 51),
-    (r"travel", 52),
-    (r"westerns?", 54),
-    (r"fantasy", 13),
-    (r"action|adventure", 1),
-    (r"art|photography", 2),
+    (r"science|ciências?", 44),
+    (r"sports?|hobbies|esportes?|passatempos", 49),
+    (r"technology|tecnologia|engenharia", 50),
+    (r"thrillers?|suspenses?", 51),
+    (r"travel|viagens?|turismo", 52),
+    (r"westerns?|faroeste", 54),
+    (r"fantasy|fantasia", 13),
+    (r"action|adventure|ação|aventuras?", 1),
+    (r"art|photography|artes?|fotografia", 2),
 )
 _GENRE_REGEX = tuple((re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE), cid) for pattern, cid in _GENRE_PATTERNS)
-_NONFICTION = re.compile(r"\bnon[ -]?fiction\b", re.IGNORECASE)
-_FICTION = re.compile(r"\bfiction\b", re.IGNORECASE)
+_NONFICTION = re.compile(r"\bnon[ -]?fiction\b|\bnão[ -]?ficção\b", re.IGNORECASE)
+_FICTION = re.compile(r"\bfiction\b|\bficção\b", re.IGNORECASE)
 # Categories that only exist for one main type say which one the book is.
 # Biographies are listed under both, but are nearly always nonfiction.
 _NONFICTION_HINTS = frozenset({3})
+# Audible Brazil keywords whose MAM category takes both main types, but which
+# the store only files on one side: its novels are "Romance" or "Contos", and
+# its "História" and "Religião" hold no fiction ("Ficção Histórica" does).
+_PT_MAIN_TYPE_WORDS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (re.compile(r"\b(?:romance|contos|antologias|contos de fadas)\b", re.IGNORECASE), 1),
+    (
+        re.compile(
+            r"\b(?:história|religião|espiritualidade|cristianismo|política|ciências sociais|relacionamentos|crimes reais|ensaios)\b",
+            re.IGNORECASE,
+        ),
+        2,
+    ),
+)
+
+# Audible store genres, by name in English and Portuguese, that say whether a
+# book is fiction. A category path is read from its most specific known name
+# up, so "Literature & Fiction > Literary History & Criticism" is nonfiction
+# and "Children's Audiobooks > Biographies" is too. Names are compared without
+# case or accents. Store ids are not used: they differ per marketplace.
+_AUDIBLE_FICTION = (
+    "Literature & Fiction",
+    "Science Fiction & Fantasy",
+    "Mystery, Thriller & Suspense",
+    "Romance",
+    "Erotica",
+    "Science Fiction",
+    "Fantasy",
+    "Mystery",
+    "Mysteries & Detective Stories",
+    "Thriller & Suspense",
+    "Action & Adventure",
+    "Fairy Tales, Folk Tales & Myths",
+    "Horror",
+    "Genre Fiction",
+    "Historical Fiction",
+    "Literary Fiction",
+    "Anthologies & Short Stories",
+    "Classics",
+    "Literatura e Ficção",
+    "Ficção Científica e Fantasia",
+    "Mistério, Intriga e Suspense",
+    "Erótica",
+    "Ficção Científica",
+    "Fantasia",
+    "Mistério",
+    "Thriller e Suspenses",
+    "Ação e Aventura",
+    "Contos de Fadas, Contos Folclóricos e Mitos",
+    "Terror",
+    "Gênero Ficção",
+    "Ficção Histórica",
+    "Ficção Literária",
+    "Antologias e Contos",
+    "Clássicos",
+)
+_AUDIBLE_NONFICTION = (
+    "Biographies & Memoirs",
+    "Biographies",
+    "History",
+    "Business & Careers",
+    "Health & Wellness",
+    "Politics & Social Sciences",
+    "Science & Engineering",
+    "Science & Technology",
+    "Religion & Spirituality",
+    "Relationships, Parenting & Personal Development",
+    "Money & Finance",
+    "Computers & Technology",
+    "Education & Learning",
+    "Home & Garden",
+    "Sports & Outdoors",
+    "Travel & Tourism",
+    "Arts & Entertainment",
+    "Literary History & Criticism",
+    "Essays",
+    "True Crime",
+    "Biografias e Memórias",
+    "Biografias",
+    "História",
+    "Negócios e Carreiras",
+    "Saúde e Bem-Estar",
+    "Política e Ciências Sociais",
+    "Ciências e Engenharia",
+    "Ciência e Tecnologia",
+    "Religião e Espiritualidade",
+    "Relacionamentos, Criação de Filhos e Desenvolvimento Pessoal",
+    "Dinheiro e Finanças",
+    "Computadores e Tecnologia",
+    "Educação e Aprendizagem",
+    "Casa e Jardim",
+    "Esportes e Atividades ao Ar Livre",
+    "Viagens e Turismo",
+    "Viagem e Turismo",
+    "Artes e Entretenimento",
+    "História e Crítica Literária",
+    "Ensaios",
+    "Crimes Reais",
+)
 MAX_DETECTED_CATEGORIES = 4
 _NAME_SUFFIX = re.compile(r"^(?:jr|sr|ii|iii|iv|v)\.?$", re.IGNORECASE)
 
@@ -504,6 +603,32 @@ def genre_categories(genres: Iterable[str]) -> list[int]:
     return found
 
 
+def _plain(text: str) -> str:
+    """Lowercase text without accents, for comparing store genre names."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).casefold().strip()
+
+
+_AUDIBLE_MAIN_TYPES: dict[str, int] = {**{_plain(name): 1 for name in _AUDIBLE_FICTION}, **{_plain(name): 2 for name in _AUDIBLE_NONFICTION}}
+
+
+def audible_main_type(categories: Iterable[Iterable[str]]) -> int | None:
+    """Fiction (1) or Nonfiction (2) from Audible's category paths; None when they do not say or tie.
+
+    Each path votes with its most specific known name; the side with more votes wins.
+    """
+    fiction = nonfiction = 0
+    for path in categories:
+        for name in reversed(list(path)):
+            vote = _AUDIBLE_MAIN_TYPES.get(_plain(str(name)))
+            if vote:
+                fiction += vote == 1
+                nonfiction += vote == 2
+                break
+    if fiction == nonfiction:
+        return None
+    return 1 if fiction > nonfiction else 2
+
+
 def detect_main_type(genres: Iterable[str]) -> int | None:
     """Fiction (1) or Nonfiction (2) from the genres; None when they do not say or disagree."""
     items = [str(genre) for genre in genres]
@@ -513,6 +638,10 @@ def detect_main_type(genres: Iterable[str]) -> int | None:
             nonfiction += 1
         elif _FICTION.search(item):
             fiction += 1
+        for regex, main_type in _PT_MAIN_TYPE_WORDS:
+            if regex.search(item):
+                fiction += main_type == 1
+                nonfiction += main_type == 2
     for cid in genre_categories(items):
         main_types = CATEGORIES[cid].main_types
         if main_types == frozenset({1}):

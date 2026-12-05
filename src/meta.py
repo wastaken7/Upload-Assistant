@@ -76,6 +76,8 @@ class Meta:
     audio: str = ""
     audible_url: str = ""
     audible_authors: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
+    # Audible store genres, each a path from the top genre down.
+    audible_categories: list[list[str]] = field(default_factory=list[list[str]])
     audible_rating_average: float | None = None
     audible_rating_count: int | None = None
     audiobook_bitrate: int | None = None
