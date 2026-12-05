@@ -2,7 +2,7 @@
 import re
 from typing import Any
 
-from src.console import logger
+from src.exceptions import TrackerRuleError
 from src.meta import Meta
 from src.trackers.common import Common
 from src.trackers.UNIT3D import UNIT3D
@@ -184,11 +184,9 @@ class RetroMoviesClub(UNIT3D):
 
     async def get_additional_checks(self, meta: Meta) -> bool:
         if meta.category != "MOVIE":
-            logger.info(f"{self.tracker}: [bold red]Only movies are allowed.[/bold red]")
-            return False
+            raise TrackerRuleError(f"category is {meta.category or 'unknown'}; tracker only accepts movies")
         if meta.year is not None and meta.year > 2000:
-            logger.info(f"{self.tracker}: [bold red]Only movies released in 2000 or earlier are allowed.[/bold red]")
-            return False
+            raise TrackerRuleError(f"released {meta.year}; tracker only accepts movies from 2000 or earlier")
         return True
 
     async def get_additional_data(self, meta: Meta) -> dict[str, str]:
