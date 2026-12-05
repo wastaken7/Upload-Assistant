@@ -2668,6 +2668,7 @@ async def _execute_upload_flows(
                 from src.usenetcreate import (
                     apply_episode_upload_summary,
                     build_usenet_indexer_metas,
+                    mark_usenet_post_failed,
                     prepare_and_upload_usenet,
                     prepare_usenet_episode_screenshots,
                     select_usenet_indexers_for_submission,
@@ -2792,12 +2793,8 @@ async def _execute_upload_flows(
                                     logger.info(f"  [cyan]{episode_name}[/cyan]: {', '.join(results)}")
                     else:
                         logger.info("[bold red]Usenet upload failed.[/bold red]")
-                        status_map = meta.tracker_status
-                        for t in selected_usenet_trackers:
-                            status_map.setdefault(t, {})["status_message"] = "data error: Usenet upload failed, NZB missing"
-                            status_map[t]["upload"] = False
-                            # A failed result, not a skip, so the results and failure alerts report it
-                            status_map[t]["upload_success"] = False
+                        # Only indexers that were to get the NZB failed; duplicates and skips keep their result
+                        mark_usenet_post_failed(meta.tracker_status, [*pack_usenet_trackers, *episode_usenet_trackers])
                 except Exception as e:
                     logger.info(f"[bold red]Error in Usenet upload pipeline: {e}[/bold red]")
                     import traceback
