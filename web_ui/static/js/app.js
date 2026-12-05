@@ -10088,8 +10088,10 @@ function AudionutsUAGUI() {
   /** Add ``flag value`` to the GUI answer, unless the flag is already there. */
   const insertRunGuiArg = (flag, value) => {
     const text = String(value || "");
-    const quoted = /[\s"']/.test(text)
-      ? `"${text.replace(/"/g, '\\"')}"`
+    // The answer is split with POSIX shlex, which drops a bare backslash and
+    // reads ``\\`` and ``\"`` as escapes inside double quotes.
+    const quoted = /[\s"'\\]/.test(text)
+      ? `"${text.replace(/[\\"]/g, "\\$&")}"`
       : text;
     setUserInput((current) => {
       const existing = String(current || "").trim();
