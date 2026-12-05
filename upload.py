@@ -92,7 +92,7 @@ from rich.markup import escape
 
 from bin.get_ffmpeg import FfmpegBinaryManager
 from bin.get_mkbrr import MkbrrBinaryManager
-from src import trump_reports, upload_history, webui_events
+from src import notifications, trump_reports, upload_history, webui_events
 from src.add_comparison import ComparisonManager
 from src.app_paths import CODE_DIR, STATE_DIR
 from src.args import Args, cli_argument_catalog, cli_option_choices, read_paths_from_stdin
@@ -2668,6 +2668,7 @@ async def _execute_upload_flows(
                 from src.usenetcreate import (
                     apply_episode_upload_summary,
                     build_usenet_indexer_metas,
+                    mark_usenet_post_failed,
                     prepare_and_upload_usenet,
                     prepare_usenet_episode_screenshots,
                     select_usenet_indexers_for_submission,
@@ -2792,10 +2793,8 @@ async def _execute_upload_flows(
                                     logger.info(f"  [cyan]{episode_name}[/cyan]: {', '.join(results)}")
                     else:
                         logger.info("[bold red]Usenet upload failed.[/bold red]")
-                        status_map = meta.tracker_status
-                        for t in selected_usenet_trackers:
-                            status_map.setdefault(t, {})["status_message"] = "data error: Usenet upload failed, NZB missing"
-                            status_map[t]["upload"] = False
+                        # Only indexers that were to get the NZB failed; duplicates and skips keep their result
+                        mark_usenet_post_failed(meta.tracker_status, [*pack_usenet_trackers, *episode_usenet_trackers])
                 except Exception as e:
                     logger.info(f"[bold red]Error in Usenet upload pipeline: {e}[/bold red]")
                     import traceback
@@ -3418,8 +3417,8 @@ async def do_the_thing(base_dir: str) -> None:
                         tracker_status = tracker_status_map.get(tracker, {})
                         if tracker_status.get("upload") is not True:
                             logger.debug(f"[yellow]{tracker} was previously marked to skip upload. Skipping double dupe check.[/yellow]")
+                            # Its status stays, so the results and duplicate alerts still report it
                             trackers_list.remove(tracker)
-                            tracker_status_map.pop(tracker, None)
                             continue
 
                     if trackers_list:
@@ -3502,6 +3501,8 @@ async def do_the_thing(base_dir: str) -> None:
             await record_completed_item_stats_async(meta, tracker_class_map)
             await write_meta_file(meta)
             _publish_webui_preview_target(cast(str, meta.path or ""), meta.uuid or None)
+            # Queued for a background thread; never delays or fails the upload.
+            notifications.notify_item_finished(meta, config)
             await run_post_upload_hooks(meta, config)
 
             if meta.site_check and "queue" in meta and meta.queue is not None:
@@ -3787,6 +3788,9 @@ async def main() -> None:
     finally:
         with contextlib.suppress(Exception):
             await close_tvdb()
+        # Give queued notifications a short, bounded chance to finish before exit.
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(notifications.flush, config)
 
 
 def run() -> None:
