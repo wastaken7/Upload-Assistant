@@ -304,6 +304,9 @@ const WorkspaceSwitcher = ({ activeWorkspace, isDarkMode, stretch }) => {
     { id: "config", label: "Configuration", href: `${APP_BASE}/config` },
     { id: "stats", label: "Stats", href: `${APP_BASE}/stats` },
     { id: "history", label: "History", href: `${APP_BASE}/history` },
+    ...(window.UA_DEBUG_TOOLS
+      ? [{ id: "debug", label: "Debug", href: `${APP_BASE}/debug` }]
+      : []),
   ];
 
   return (
@@ -428,6 +431,15 @@ function ConfigApplicationRail({
           <RailAssetIcon name="history" />
           <span>History</span>
         </a>
+        {window.UA_DEBUG_TOOLS && (
+          <a
+            href={`${APP_BASE}/debug`}
+            className="ua-app-rail-button rounded-lg"
+          >
+            <RailAssetIcon name="debug" />
+            <span>Debug</span>
+          </a>
+        )}
       </nav>
 
       <div className="min-h-4 flex-1"></div>

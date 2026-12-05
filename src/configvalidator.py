@@ -30,6 +30,7 @@ DEFAULT_KEY_TYPES: dict[str, tuple[type, ...]] = {
     "update_notification_cache_hours": (str, int, float),
     "webui_keep_uploads_on_disconnect": (bool,),
     "webui_unattended_prompt_timeout": (str, int, float),
+    "webui_debug_tools": (bool,),
     "tmdb_api": (str,),
     "tvdb_api": (str,),
     "tvdb_token": (str,),
