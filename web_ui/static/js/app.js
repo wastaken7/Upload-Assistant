@@ -1431,6 +1431,9 @@ const WorkspaceSwitcher = ({
     { id: "config", label: "Configuration", href: `${appBase}/config` },
     { id: "stats", label: "Stats", href: `${appBase}/stats` },
     { id: "history", label: "History", href: `${appBase}/history` },
+    ...(window.UA_DEBUG_TOOLS
+      ? [{ id: "debug", label: "Debug", href: `${appBase}/debug` }]
+      : []),
   ];
 
   return (
@@ -1494,6 +1497,16 @@ const ApplicationRail = ({
       href: `${appBase}/history`,
       icon: <HistoryIcon />,
     },
+    ...(window.UA_DEBUG_TOOLS
+      ? [
+          {
+            id: "debug",
+            label: "Debug",
+            href: `${appBase}/debug`,
+            icon: <WebUiIcon name="debug" />,
+          },
+        ]
+      : []),
   ];
 
   return (
