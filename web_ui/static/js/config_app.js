@@ -1158,6 +1158,7 @@ const formatConfigFieldLabel = (key, pathParts = []) => {
       use_german_title: "Use German Title",
       use_italian_title: "Use Italian Title",
       add_web_source_to_desc: "Add Web Source to Description",
+      standard_description: "Standard Description",
       multiScreens: "Multiple Screenshots",
       charLimit: "Character Limit",
       fileLimit: "File Limit",
@@ -1424,6 +1425,7 @@ const trackerNameMap = {
   RETROMOVIESCLUB: "Retro Movies Club",
   ROCKETHD: "RocketHD",
   SAMARITANO: "Samaritano",
+  SEEDCORE: "SeedCore",
   SEEDPOOL: "seedpool",
   SHADOW: "Shadow",
   SHAREISLAND: "ShareIsland",
@@ -5717,6 +5719,7 @@ function ApiKeyExpiryStatus({
 
 function TrackerDefaultOverrides({
   items,
+  locked = false,
   pathParts,
   isDarkMode,
   pendingChanges,
@@ -5734,6 +5737,9 @@ function TrackerDefaultOverrides({
       onValueChange,
     });
   const activeCount = items.filter((item) => fieldState(item).enabled).length;
+  // Injection Delay is not a description setting.
+  const isLocked = (item) => locked && item.key !== "inject_delay";
+  const unlockedItems = items.filter((item) => !isLocked(item));
   const groups = [
     {
       title: "Images & Screenshots",
@@ -5791,9 +5797,11 @@ function TrackerDefaultOverrides({
             Tracker-Specific DEFAULT Overrides
           </span>
           <span className="ua-config-service-description mt-1 block text-xs font-normal">
-            {activeCount > 0
-              ? `${activeCount} ${activeCount === 1 ? "field overrides" : "fields override"} DEFAULT. All others inherit.`
-              : "All fields inherit DEFAULT settings."}
+            {locked
+              ? "Description settings are not used while Standard Description is on."
+              : activeCount > 0
+                ? `${activeCount} ${activeCount === 1 ? "field overrides" : "fields override"} DEFAULT. All others inherit.`
+                : "All fields inherit DEFAULT settings."}
           </span>
         </span>
         <span className="ua-config-service-action shrink-0 text-xs font-medium">
@@ -5802,6 +5810,12 @@ function TrackerDefaultOverrides({
       </button>
       {isOpen && (
         <div className="ua-config-accordion-panel space-y-5 border-t p-4">
+          {locked && (
+            <p className="ua-config-service-description text-xs leading-relaxed">
+              Standard Description is on, so the description settings are not
+              used. Turn it off to use them.
+            </p>
+          )}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <p className="ua-config-service-description min-w-0 flex-1 text-xs leading-relaxed">
               Tick a field to override DEFAULT for this tracker. Untick it to
@@ -5813,9 +5827,11 @@ function TrackerDefaultOverrides({
                 type="button"
                 className="ua-config-service-action rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={`Enable all DEFAULT overrides for ${pathParts[1]}`}
-                disabled={activeCount === items.length}
+                disabled={unlockedItems.every(
+                  (item) => fieldState(item).enabled,
+                )}
                 onClick={() =>
-                  items.forEach((item) => setFieldEnabled(item, true))
+                  unlockedItems.forEach((item) => setFieldEnabled(item, true))
                 }
               >
                 Enable all
@@ -5824,9 +5840,11 @@ function TrackerDefaultOverrides({
                 type="button"
                 className="ua-config-service-action rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={`Disable all DEFAULT overrides for ${pathParts[1]}`}
-                disabled={activeCount === 0}
+                disabled={unlockedItems.every(
+                  (item) => !fieldState(item).enabled,
+                )}
                 onClick={() =>
-                  items.forEach((item) => setFieldEnabled(item, false))
+                  unlockedItems.forEach((item) => setFieldEnabled(item, false))
                 }
               >
                 Disable all
@@ -5846,6 +5864,7 @@ function TrackerDefaultOverrides({
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
                   {groupItems.map((item) => {
                     const state = fieldState(item);
+                    const itemLocked = isLocked(item);
                     const label = formatConfigFieldLabel(item.key, pathParts);
                     const helpText = getConfigHelpText(item, pathParts);
                     const displayValue = state.enabled
@@ -5865,6 +5884,7 @@ function TrackerDefaultOverrides({
                             <input
                               type="checkbox"
                               checked={state.enabled}
+                              disabled={itemLocked}
                               aria-label={`Override ${label} for ${pathParts[1]}`}
                               className="ua-theme-checkbox h-4 w-4 shrink-0"
                               onChange={(event) =>
@@ -5880,8 +5900,8 @@ function TrackerDefaultOverrides({
                           )}
                         </div>
                         <fieldset
-                          disabled={!state.enabled}
-                          className={`min-w-0 ${state.enabled ? "" : "opacity-50"}`}
+                          disabled={!state.enabled || itemLocked}
+                          className={`min-w-0 ${state.enabled && !itemLocked ? "" : "opacity-50"}`}
                         >
                           <ConfigLeaf
                             item={{ ...item, value: coerceValue(displayValue) }}
@@ -5936,6 +5956,16 @@ function TrackerSettings({
   const overrideItems = editableItems.filter((item) =>
     trackerDefaultOverrideKeys.has(item.key),
   );
+  const standardDescriptionItem = itemByKey.get("standard_description");
+  const standardDescriptionChange = pendingChanges?.get(
+    [...pathParts, "standard_description"].join("/"),
+  );
+  const standardDescriptionValue = standardDescriptionChange
+    ? standardDescriptionChange.value
+    : standardDescriptionItem?.value;
+  const overridesLocked =
+    Boolean(standardDescriptionItem) &&
+    String(standardDescriptionValue ?? true).trim().toLowerCase() !== "false";
   const groupDefinitions = [
     {
       id: "authentication",
@@ -6004,7 +6034,12 @@ function TrackerSettings({
     {
       id: "description",
       title: "Tracker Description Options",
-      keys: ["custom_layout", "img_rehost", "add_web_source_to_desc"],
+      keys: [
+        "standard_description",
+        "custom_layout",
+        "img_rehost",
+        "add_web_source_to_desc",
+      ],
     },
     {
       id: "metadata",
@@ -6121,6 +6156,7 @@ function TrackerSettings({
       {overrideItems.length > 0 && (
         <TrackerDefaultOverrides
           items={overrideItems}
+          locked={overridesLocked}
           pathParts={pathParts}
           isDarkMode={isDarkMode}
           pendingChanges={pendingChanges}

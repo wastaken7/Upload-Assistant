@@ -8,6 +8,7 @@ from torf import Torrent
 from src.console import logger
 from src.meta import Meta
 from src.torrent_clients.path_utils import map_save_path
+from src.torrent_folder import link_into_folder, wrapped_release_file
 
 
 class TransmissionClientMixin:
@@ -26,10 +27,19 @@ class TransmissionClientMixin:
             return
 
         logger.info("Connected to Transmission")
-        # Remote path mount
-        path = map_save_path(path, local_path, remote_path, trailing_slash=False)
-
-        path = Path(path).parent.as_posix()
+        wrapped = wrapped_release_file(torrent, meta.filelist)
+        if wrapped is not None:
+            if wrapped.parent.name != torrent.name:
+                # Transmission cannot drop a torrent's folder, so link a loose file into it.
+                link_into_folder(wrapped, str(torrent.name))
+                path = map_save_path(str(wrapped.parent), local_path, remote_path, trailing_slash=False)
+            else:
+                path = map_save_path(str(wrapped.parent), local_path, remote_path, trailing_slash=False)
+                path = Path(path).parent.as_posix()
+        else:
+            # Remote path mount
+            path = map_save_path(path, local_path, remote_path, trailing_slash=False)
+            path = Path(path).parent.as_posix()
 
         if meta.transmission_label is not None:
             label = [meta.transmission_label]
