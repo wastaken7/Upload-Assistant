@@ -46,6 +46,17 @@ def _plain(value: Any) -> Any:
     return str(value)
 
 
+def _category_from_name(name: str) -> str:
+    """UA's category rules that need only the name; a folder's XXX check reads its files, so it is left out."""
+    from src.prep_helpers import is_music_release_name, is_xxx_video_name, tv_or_movie_from_name
+
+    if is_music_release_name(name):
+        return "MUSIC"
+    if is_xxx_video_name(name):
+        return "XXX"
+    return tv_or_movie_from_name(name, name)
+
+
 async def check_release_name(name: str) -> dict[str, Any]:
     """Show how UA reads a release name, without touching any files or services.
 
@@ -62,7 +73,7 @@ async def check_release_name(name: str) -> dict[str, Any]:
 
     guess = guessit_fn(name, {"excludes": ["country", "language"]})
     guessit = {field: _plain(guess[field]) for field in _GUESSIT_FIELDS if guess.get(field) not in (None, "", [])}
-    category = "TV" if guess.get("type") == "episode" else "MOVIE"
+    category = _category_from_name(name)
 
     meta = Meta(uuid=name, path=name, category=category)
     title, alternative_title, year = await NameManager({}).extract_title_and_year(meta, name)

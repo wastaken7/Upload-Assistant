@@ -68,6 +68,11 @@ def test_debug_tools_are_off_unless_explicitly_enabled(config, expected):
         ('config = {"DEFAULT": {"webui_debug_tools": True}}\nconfig["DEFAULT"].update(webui_debug_tools=False)\n', False),
         ('config = {"DEFAULT": {"webui_debug_tools": True}}\nglobals()["config"] = {}\n', False),
         ('config = {"DEFAULT": {"webui_debug_tools": True}}\nfrom other import *\n', False),
+        (
+            'import sys\nconfig = {"DEFAULT": {"webui_debug_tools": True}}\nsys.modules[__name__].config["DEFAULT"]["webui_" + "debug_tools"] = False\n',
+            False,
+        ),
+        ('import sys\nconfig = {"DEFAULT": {"webui_debug_tools": True}}\ngetattr(sys.modules[__name__], "config").clear()\n', False),
     ],
 )
 def test_debug_gate_fails_closed_when_config_py_may_override_the_literal(tmp_path, monkeypatch, source, expected):
@@ -189,3 +194,35 @@ async def test_check_release_name_keeps_dotted_group_names(name, expected):
     result = await check_release_name(name)
 
     assert result["ua"]["release_group"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Movie.2020.1080p.WEB-DL-GROUP.webm", "GROUP"),
+        ("Movie.2020.1080p.WEB-DL-GROUP.mov", "GROUP"),
+        ("Movie.2020.1080p.WEB-DL-GROUP.m4v", "GROUP"),
+        ("Artist-Album-2020-GROUP.opus", "GROUP"),
+    ],
+)
+async def test_check_release_name_strips_every_media_extension(name, expected):
+    result = await check_release_name(name)
+
+    assert result["ua"]["release_group"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Artist.Album.2020-GROUP.flac", "MUSIC"),
+        ("Show.S01E02.1080p.WEB-DL-GROUP.mkv", "TV"),
+        ("Show.S01.1080p.WEB-DL-GROUP", "TV"),
+        ("The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv", "MOVIE"),
+    ],
+)
+async def test_check_release_name_uses_ua_category_rules(name, expected):
+    result = await check_release_name(name)
+
+    assert result["ua"]["category"] == expected

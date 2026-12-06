@@ -19,6 +19,8 @@ bp = Blueprint("debug", __name__)
 
 # Names that let later code rebind or mutate ``config`` without naming it directly.
 _DYNAMIC_NAMES = frozenset({"globals", "locals", "vars", "exec", "eval", "setattr", "__import__", "importlib"})
+# Attributes that reach ``config`` through a module, e.g. ``sys.modules[__name__].config``.
+_DYNAMIC_ATTRIBUTES = frozenset({"config", "modules", "__dict__"})
 
 
 def _only_literal_config_sets_debug_tools(source: str) -> bool:
@@ -28,8 +30,8 @@ def _only_literal_config_sets_debug_tools(source: str) -> bool:
     the uploader imports (executes) it, so a later statement such as
     ``config["DEFAULT"]["webui_debug_tools"] = False`` would make the two disagree.
     Rather than run user code here, fail closed: if any other top-level statement
-    touches ``config``, names the key, uses a dynamic namespace helper or
-    star-imports, the debug tools stay off.
+    touches ``config`` (by name, attribute or string), names the key, uses a
+    dynamic namespace helper or star-imports, the debug tools stay off.
     """
     try:
         tree = ast.parse(source)
@@ -49,7 +51,10 @@ def _only_literal_config_sets_debug_tools(source: str) -> bool:
         for node in ast.walk(statement):
             if isinstance(node, ast.Name) and (node.id == "config" or node.id in _DYNAMIC_NAMES):
                 return False
-            if isinstance(node, ast.Constant) and node.value == "webui_debug_tools":
+            if isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_ATTRIBUTES:
+                return False
+            # "config" as a string reaches it through getattr; the key named in one string is a direct edit
+            if isinstance(node, ast.Constant) and node.value in ("webui_debug_tools", "config"):
                 return False
             if isinstance(node, ast.alias) and (node.name == "*" or (node.asname or node.name) == "config"):
                 return False

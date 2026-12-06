@@ -165,9 +165,9 @@ function WorkspaceNav({
           </button>
         </div>
       </aside>
-      <div className="mx-4 mt-4 md:hidden">
+      <div className="mx-4 mt-4 flex items-stretch gap-2 md:hidden">
         <nav
-          className="ua-workspace-switcher rounded-lg"
+          className="ua-workspace-switcher min-w-0 flex-1 rounded-lg"
           data-stretch="true"
           aria-label="Workspace"
         >
@@ -183,6 +183,16 @@ function WorkspaceNav({
             </a>
           ))}
         </nav>
+        {/* The rail with the desktop logout is hidden at this width */}
+        <button
+          type="button"
+          className="ua-workspace-switcher flex shrink-0 items-center justify-center rounded-lg px-3 text-red-500"
+          onClick={onLogout}
+          aria-label="Log out"
+          title="Log out"
+        >
+          <AssetIcon name="logout" />
+        </button>
       </div>
     </>
   );

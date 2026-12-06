@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from src.console import logger
+from src.media_extensions import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from src.meta import Meta
 
 guessit_module = import_module("guessit")
@@ -104,6 +105,8 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False, check
             ".rar",
             ".tar",
             ".7z",
+            *VIDEO_EXTENSIONS,
+            *AUDIO_EXTENSIONS,
         }
         name, ext = Path(basename_stripped).stem, Path(basename_stripped).suffix
         if ext.lower() in known_extensions:
