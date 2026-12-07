@@ -1762,6 +1762,8 @@ class DescriptionBuilder:
         approved_image_hosts: Sequence[str] | None = None,
         signature: str = "",  # ci: ua_signature v5.2
         desc_header: str = "",
+        *,
+        main_screenshots: bool = True,
     ) -> str:
         apply_saved_draft(meta)
         image_list = get_tracker_image_collection(meta, self.tracker, "screenshots")
@@ -2011,7 +2013,11 @@ class DescriptionBuilder:
         audio_spectrogram_section = await self.get_audio_spectrogram_section(meta) if audio_spectrogram else ""
         dynamic_hdr_plot_section = await self.get_dynamic_hdr_plot_section(meta) if dynamic_hdr_plot else ""
 
-        discs_and_screenshots = await self._handle_discs_and_screenshots(meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo) if screenshots else ""
+        discs_and_screenshots = (
+            await self._handle_discs_and_screenshots(meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo, main_screenshots=main_screenshots)
+            if screenshots
+            else ""
+        )
         if self._get_bool_config("hide_screenshot_header_if_only_section", True, meta):
             image_sections = [
                 (menu_section, await self.menu_screenshot_header(meta) if menu_section else ""),
@@ -2157,11 +2163,13 @@ class DescriptionBuilder:
         multi_screens: int,
         include_header: bool = True,
         disc_bdinfo: bool = True,
+        *,
+        main_screenshots: bool = True,
     ) -> str:
         # Trackers upload concurrently, but each pack file's images are created
         # once: later trackers wait here and reuse them.
         async with release_image_lock(meta):
-            return await self._render_discs_and_screenshots(meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo)
+            return await self._render_discs_and_screenshots(meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo, main_screenshots=main_screenshots)
 
     async def _render_discs_and_screenshots(
         self,
@@ -2171,11 +2179,17 @@ class DescriptionBuilder:
         multi_screens: int,
         include_header: bool = True,
         disc_bdinfo: bool = True,
+        *,
+        main_screenshots: bool = True,
     ) -> str:
-        if not images:
+        if main_screenshots and not images:
             return ""
+        if not main_screenshots:
+            images = []  # The tracker gallery carries the primary captures.
+            if meta.category == "GAME" or (not meta.discs and len(meta.filelist) < 2 and not (meta.comparison and meta.comparison_groups)):
+                return ""
         try:
-            screenheader = await self.screenshot_header(meta) if include_header else ""
+            screenheader = (await self.screenshot_header(meta) if include_header else "") if main_screenshots else None
         except Exception:
             screenheader = None
 
@@ -2210,16 +2224,17 @@ class DescriptionBuilder:
                 desc_parts.append("[center]")
                 desc_parts.append(f"[spoiler={Path(each['vob']).name}][code]{each['vob_mi']}[/code][/spoiler]\n\n")
                 desc_parts.append("[/center]")
-            if screenheader is not None:
-                desc_parts.append(screenheader + "\n")
-            desc_parts.append("[center]")
-            for img_index in range(len(images[: meta.screens])):
-                web_url = images[img_index]["web_url"]
-                raw_url = images[img_index]["raw_url"]
-                img_url = images[img_index].get("img_url", raw_url)
-                desc_parts.append(self.format_screenshot(web_url, raw_url, img_url, meta=meta))
-                self._append_screenshot_row_separator(desc_parts, img_index, screens_per_row)
-            desc_parts.append("[/center]")
+            if images:
+                if screenheader is not None:
+                    desc_parts.append(screenheader + "\n")
+                desc_parts.append("[center]")
+                for img_index, image in enumerate(images[: meta.screens]):
+                    web_url = image["web_url"]
+                    raw_url = image["raw_url"]
+                    img_url = image.get("img_url", raw_url)
+                    desc_parts.append(self.format_screenshot(web_url, raw_url, img_url, meta=meta))
+                    self._append_screenshot_row_separator(desc_parts, img_index, screens_per_row)
+                desc_parts.append("[/center]")
             if each["type"] == "BDMV":
                 bdinfo_keys = [key for key in each if key.startswith("bdinfo")]
                 if len(bdinfo_keys) > 1:
@@ -2463,16 +2478,17 @@ class DescriptionBuilder:
 
                 desc_parts.append("[/comparison][/center]\n\n")
 
-            if screenheader is not None:
-                desc_parts.append(screenheader + "\n")
-            desc_parts.append("[center]")
-            for img_index in range(len(images[: meta.screens])):
-                web_url = images[img_index]["web_url"]
-                raw_url = images[img_index]["raw_url"]
-                img_url = images[img_index].get("img_url", raw_url)
-                desc_parts.append(self.format_screenshot(web_url, raw_url, img_url, meta=meta))
-                self._append_screenshot_row_separator(desc_parts, img_index, screens_per_row)
-            desc_parts.append("[/center]")
+            if images:
+                if screenheader is not None:
+                    desc_parts.append(screenheader + "\n")
+                desc_parts.append("[center]")
+                for img_index, image in enumerate(images[: meta.screens]):
+                    web_url = image["web_url"]
+                    raw_url = image["raw_url"]
+                    img_url = image.get("img_url", raw_url)
+                    desc_parts.append(self.format_screenshot(web_url, raw_url, img_url, meta=meta))
+                    self._append_screenshot_row_separator(desc_parts, img_index, screens_per_row)
+                desc_parts.append("[/center]")
 
         # Handle multiple files case
         # Initialize character counter

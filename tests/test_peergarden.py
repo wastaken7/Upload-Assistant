@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from PIL import Image
 
 from src.meta import Meta
+from src.screenshot_manifest import register as register_screenshots
 from src.trackers.UNIT3D.peergarden import PeerGarden
 
 
@@ -58,7 +67,7 @@ def test_peergarden_get_imdb_video_category_valid():
 
 
 def test_peergarden_get_data_pops_prohibited_fields():
-    from unittest.mock import AsyncMock, patch
+    from unittest.mock import patch
 
     tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {}}})
 
@@ -83,6 +92,79 @@ def test_peergarden_get_data_pops_prohibited_fields():
         assert "sticky" not in result
         assert result["imdb"] == "0"
         assert result["other_field"] == "val"
+
+
+@pytest.mark.parametrize("screenshot_count", [0, 2, 13])
+def test_peergarden_uploads_native_screenshot_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, screenshot_count: int) -> None:
+    tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {"api_key": "test-key"}}})
+    hosted_url = "https://images.example/old.png"
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="release",
+        name="Example Movie",
+        category="MOVIE",
+        filelist=["movie.mkv"],
+        type="WEBDL",
+        description="Example description",
+        image_list=[{"raw_url": hosted_url, "img_url": hosted_url, "web_url": hosted_url}],
+        screens=13,
+        debug=False,
+        language_checked=True,
+        tracker_status={"PEERGARDEN": {}},
+    )
+    if screenshot_count == 2:
+        meta.is_disc = "DVD"
+        meta.discs = [{"type": "DVD", "vob": "VTS_01_1.VOB", "vob_mi": "Example DVD details"}]
+        meta.filelist = []
+    release_dir = tmp_path / "tmp" / meta.uuid
+    screenshots_dir = release_dir / "screenshots"
+    screenshots_dir.mkdir(parents=True)
+    (release_dir / "MEDIAINFO_CLEANPATH.txt").write_text("Example MediaInfo", encoding="utf-8")
+    (release_dir / "release.nfo").write_bytes(b"Example NFO")
+    torrent = release_dir / "BASE.torrent"
+    torrent.write_bytes(b"Example torrent")
+    broken = screenshots_dir / "broken.png"
+    broken.write_bytes(b"Not an image")
+    oversized = screenshots_dir / "oversized.png"
+    Image.new("RGB", (2, 2)).save(oversized)
+    with oversized.open("r+b") as image_file:
+        image_file.truncate(10 * 1024 * 1024 + 1)
+    paths = []
+    for index in range(screenshot_count):
+        path = screenshots_dir / f"shot{index}.png"
+        Image.new("RGB", (2, 2), (index, 0, 0)).save(path)
+        paths.append(path)
+    expected = register_screenshots(meta.base_dir, meta.uuid, [broken, oversized, *paths], "main")[2:14]
+
+    def upload(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == tracker.upload_url
+        form = BytesParser(policy=policy.default).parsebytes(f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode() + request.content)
+        screenshots = []
+        fields = {}
+        for part in form.iter_parts():
+            key = part.get_param("name", header="content-disposition")
+            if key == "screenshots[]":
+                screenshots.append((part.get_filename(), part.get_content_type(), part.get_payload(decode=True)))
+            else:
+                fields[key] = part.get_payload(decode=True)
+
+        assert screenshots == [(path.name, "image/png", path.read_bytes()) for path in expected]
+        assert fields["torrent"] == b"Example torrent"
+        assert fields["nfo"] == b"Example NFO"
+        assert b"Example description" in fields["description"]
+        assert (hosted_url.encode() in fields["description"]) is (not expected)
+        if meta.is_disc == "DVD":
+            assert b"Example DVD details" in fields["description"]
+        return httpx.Response(200, json={"success": True, "data": f"{tracker.base_url}/torrent/download/7.example"})
+
+    monkeypatch.setattr(tracker.common, "get_base_torrent_path", AsyncMock(return_value=torrent))
+    monkeypatch.setattr(tracker.common, "download_tracker_torrent", AsyncMock())
+    monkeypatch.setattr(tracker, "observe_api_key_expiry", lambda *_: None)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(upload))
+    monkeypatch.setattr("src.trackers.UNIT3D.httpx.AsyncClient", lambda **_: client)
+
+    assert asyncio.run(tracker.upload(meta))
+    assert meta.tracker_status["PEERGARDEN"]["torrent_id"] == "7"
 
 
 def test_peergarden_get_keywords_truncated_to_255():
