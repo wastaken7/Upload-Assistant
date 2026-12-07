@@ -94,6 +94,7 @@ class HawkeUno(UNIT3D):
             "onlyimage.org": "onlyimage",
             "ptscreens.com": "ptscreens",
             "passtheimage.me": "passtheimage",
+            "passtheima.ge": "passtheimage",
         },
         approved_image_hosts,
     )

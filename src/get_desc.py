@@ -2185,15 +2185,19 @@ class DescriptionBuilder:
         # Trackers upload concurrently, but each pack file's images are created
         # once: later trackers wait here and reuse them when their hosts are approved.
         async with release_image_lock(meta):
-            replaced_images: dict[str, Any] = {}
+            if not approved_image_hosts or image_host_mapping is None:
+                return await self._render_discs_and_screenshots(meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo, image_host_mapping)
+            # A tracker with host rules may replace the shared per-file images (saved links or new
+            # uploads on its own host): put back what other trackers had, whatever happens.
+            shared_images = {key: list(value) if isinstance(value, list) else value for key, value in vars(meta).items() if key.startswith("new_images_")}
             try:
-                return await self._render_discs_and_screenshots(
-                    meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo, image_host_mapping, replaced_images
-                )
+                return await self._render_discs_and_screenshots(meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo, image_host_mapping)
             finally:
-                # Keep this tracker's own hosts out of the per-file images other trackers reuse.
-                for images_key, original_images in replaced_images.items():
-                    meta[images_key] = original_images
+                for key in [key for key in vars(meta) if key.startswith("new_images_")]:
+                    if key not in shared_images:
+                        meta[key] = []
+                for key, value in shared_images.items():
+                    meta[key] = value
 
     async def _render_discs_and_screenshots(
         self,
@@ -2204,7 +2208,6 @@ class DescriptionBuilder:
         include_header: bool = True,
         disc_bdinfo: bool = True,
         image_host_mapping: Mapping[str, str] | None = None,
-        replaced_images: dict[str, Any] | None = None,
     ) -> str:
         if not images:
             return ""
@@ -2216,18 +2219,16 @@ class DescriptionBuilder:
         # Check for saved pack_image_links.json file
         pack_images_data = await self._check_saved_pack_image_links(meta, approved_image_hosts, image_host_mapping)
 
+        def is_approved(image: Mapping[str, Any]) -> bool:
+            if not approved_image_hosts or image_host_mapping is None:
+                return True
+            return self._is_approved_image_url(str(image.get("raw_url", "")), approved_image_hosts, image_host_mapping)
+
         def drop_unapproved(images_key: str) -> None:
             # Another tracker in this run may have hosted these images on a host this tracker rejects.
             existing = meta.get(images_key)
-            if (
-                existing
-                and approved_image_hosts
-                and image_host_mapping is not None
-                and not all(self._is_approved_image_url(str(img.get("raw_url", "")), approved_image_hosts, image_host_mapping) for img in existing)
-            ):
+            if existing and not all(is_approved(img) for img in existing):
                 logger.debug(f"[yellow]{self.tracker}: {images_key} images are on an unapproved host; hosting them again.[/yellow]")
-                if replaced_images is not None:
-                    replaced_images.setdefault(images_key, existing)
                 meta[images_key] = []
 
         char_limit = self._get_int_config("charLimit", 14000)
@@ -2334,6 +2335,8 @@ class DescriptionBuilder:
                                     {new_images_key: meta[new_images_key]},
                                     allowed_hosts=approved_image_hosts,
                                 )
+                                # upload_screens can return images already hosted elsewhere when no approved host works.
+                                uploaded_images = [img for img in uploaded_images if is_approved(img)]
                                 if uploaded_images and not meta.skip_imghost_upload:
                                     await self.common.save_image_links(meta, new_images_key, uploaded_images)
                                 for img in uploaded_images:
@@ -2455,6 +2458,8 @@ class DescriptionBuilder:
                                     {new_images_key: meta[new_images_key]},
                                     allowed_hosts=approved_image_hosts,
                                 )
+                                # upload_screens can return images already hosted elsewhere when no approved host works.
+                                uploaded_images = [img for img in uploaded_images if is_approved(img)]
                                 if uploaded_images and not meta.skip_imghost_upload:
                                     await self.common.save_image_links(meta, new_images_key, uploaded_images)
                                 # Append each uploaded image's data to `meta[new_images_key]`
@@ -2614,6 +2619,8 @@ class DescriptionBuilder:
                         {new_images_key: meta[new_images_key]},
                         allowed_hosts=approved_image_hosts,
                     )
+                    # upload_screens can return images already hosted elsewhere when no approved host works.
+                    uploaded_images = [img for img in uploaded_images if is_approved(img)]
                     if uploaded_images and not meta.skip_imghost_upload:
                         await self.common.save_image_links(meta, new_images_key, uploaded_images)
                     for img in uploaded_images:

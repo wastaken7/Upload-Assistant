@@ -271,15 +271,21 @@ def _hosted(host, name):
     return {"img_url": f"https://{host}/{name}.png", "raw_url": f"https://{host}/{name}.png", "web_url": f"https://{host}/{name}"}
 
 
-def test_pack_files_rehost_images_another_tracker_left_on_an_unapproved_host(pipelined_pack):
+def test_pack_files_rehost_images_another_tracker_left_on_an_unapproved_host(pipelined_pack, monkeypatch):
     builder, meta, events = pipelined_pack
+
+    async def upload_to_thrimg(_meta, *args, **_kwargs):
+        events.append(("upload_start", args[4][0]))
+        return [_hosted("slike.torrenthr.org", "rehosted")], 1
+
+    monkeypatch.setattr(builder.uploadscreens_manager, "upload_screens", upload_to_thrimg)
     meta.new_images_file_1 = [_hosted("ptscreens.com", "other-tracker")]
     meta.new_images_file_2 = [_hosted("slike.torrenthr.org", "approved")]
 
     rendered = asyncio.run(builder._handle_discs_and_screenshots(meta, ["thrimg"], meta.image_list, 1, image_host_mapping={"slike.torrenthr.org": "thrimg"}))
 
     assert [event for event in events if event[0] == "capture"] == [("capture", "FILE_1")]
-    assert "FILE_1-0.png" in rendered
+    assert "slike.torrenthr.org/rehosted" in rendered
     assert "other-tracker" not in rendered
     assert "slike.torrenthr.org/approved" in rendered
     # Trackers without host rules keep reusing the images that were there first.
@@ -308,3 +314,41 @@ def test_saved_pack_links_map_url_domains_to_host_names(tmp_path):
 
     assert list(data["keys"]) == ["new_images_file_1"]
     assert data["total_count"] == 3
+
+
+THR = {"slike.torrenthr.org": "thrimg"}
+
+
+def test_restricted_tracker_restores_shared_images_replaced_by_saved_links(pipelined_pack, tmp_path):
+    builder, meta, _events = pipelined_pack
+    meta.new_images_file_1 = [_hosted("ptscreens.com", "shared")]
+    saved = [_hosted("slike.torrenthr.org", f"saved{index}") for index in range(3)]
+    links = {"keys": {"new_images_file_1": {"images": saved, "count": 3}}, "total_count": 3}
+    (tmp_path / "tmp" / "pack" / "pack_image_links.json").write_text(json.dumps(links), encoding="utf-8")
+
+    rendered = asyncio.run(builder._handle_discs_and_screenshots(meta, ["thrimg"], meta.image_list, 1, image_host_mapping=THR))
+
+    assert "saved0" in rendered
+    assert meta.new_images_file_1 == [_hosted("ptscreens.com", "shared")]
+    # Images this tracker hosted for itself are not left for trackers without host rules.
+    assert not meta.get("new_images_file_2")
+
+
+def test_pack_files_skip_unapproved_images_returned_by_upload_fallback(pipelined_pack, monkeypatch):
+    builder, meta, _events = pipelined_pack
+
+    async def fallback(_meta, *_args, **_kwargs):
+        return [_hosted("ptscreens.com", "main-screens")], 1
+
+    monkeypatch.setattr(builder.uploadscreens_manager, "upload_screens", fallback)
+
+    rendered = asyncio.run(builder._handle_discs_and_screenshots(meta, ["thrimg"], meta.image_list, 1, image_host_mapping=THR))
+
+    assert "main-screens" not in rendered
+
+
+def test_hawkeuno_maps_passtheimage_urls():
+    from src.trackers.UNIT3D.hawkeuno import HawkeUno
+
+    policy = HawkeUno.image_host_policy
+    assert DescriptionBuilder._is_approved_image_url("https://img.passtheima.ge/x.png", policy.approved_image_hosts, policy.url_host_mapping)
