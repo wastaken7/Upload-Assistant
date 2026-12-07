@@ -1,4 +1,4 @@
-"""Regression tests for MidnightScene naming support."""
+"""Regression tests for MidnightScene upload fields."""
 
 import asyncio
 
@@ -78,3 +78,11 @@ def test_midnightscene_keeps_dual_audio_with_english_audio():
     )
 
     assert asyncio.run(_tracker().get_name(meta)) == {"name": "Example Show S01 1080p BluRay Dual-Audio FLAC 2.0 x265-ExampleGroup"}
+
+
+def test_midnightscene_additional_data_moderation_queue_opt_in():
+    assert asyncio.run(_tracker().get_additional_data(Meta())) == {"mod_queue_opt_in": "0"}
+    assert asyncio.run(_tracker().get_additional_data(Meta(modq=True))) == {"mod_queue_opt_in": "1"}
+
+    configured = MidnightScene({"DEFAULT": {}, "TRACKERS": {"MIDNIGHTSCENE": {"modq": True}}})
+    assert asyncio.run(configured.get_additional_data(Meta())) == {"mod_queue_opt_in": "1"}
