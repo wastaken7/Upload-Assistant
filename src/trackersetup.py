@@ -157,6 +157,7 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "RETROMOVIESCLUB": "unit3d_api",
     "ROCKETHD": "unit3d_api",
     "SAMARITANO": "unit3d_api",
+    "SEEDCORE": "unit3d_api",
     "SEEDPOOL": "unit3d_api",
     "SHADOW": "unit3d_api",
     "SHAREISLAND": "unit3d_api",
@@ -697,6 +698,11 @@ class TrackerSetup:
                 type_name = meta.type
                 type_ids: list[Any] = [type_mapping.get(type_name)] if type_name else []
                 if None in type_ids:
+                    # Some trackers key their types by their own names; use the release's resolved type.
+                    resolved = (await tracker_instance.get_type_id(meta)).get("type_id")
+                    if resolved in type_mapping.values():
+                        type_ids = [resolved]
+                if None in type_ids:
                     logger.warning("[yellow]Warning: Type in meta not found in tracker type mapping.[/yellow]")
 
                 resolution_mapping = cast(JsonDict, await tracker_instance.get_resolution_id(meta, mapping_only=True))
@@ -918,6 +924,11 @@ class TrackerSetup:
                 type_mapping = cast(JsonDict, await tracker_instance.get_type_id(meta, mapping_only=True))
                 type_name = meta.type
                 type_ids: list[Any] = [type_mapping.get(type_name)] if type_name else []
+                if None in type_ids:
+                    # Some trackers key their types by their own names; use the release's resolved type.
+                    resolved = (await tracker_instance.get_type_id(meta)).get("type_id")
+                    if resolved in type_mapping.values():
+                        type_ids = [resolved]
                 if None in type_ids:
                     logger.warning("[yellow]Warning: Type in meta not found in tracker type mapping.[/yellow]")
 
@@ -1265,6 +1276,7 @@ tracker_class_map: Any = LazyTrackerDict(
         "RETROMOVIESCLUB": ("src.trackers.UNIT3D.retromoviesclub", "RetroMoviesClub"),
         "ROCKETHD": ("src.trackers.UNIT3D.rockethd", "RocketHD"),
         "SAMARITANO": ("src.trackers.UNIT3D.samaritano", "Samaritano"),
+        "SEEDCORE": ("src.trackers.UNIT3D.seedcore", "SeedCore"),
         "SEEDPOOL": ("src.trackers.UNIT3D.seedpool", "Seedpool"),
         "SHADOW": ("src.trackers.UNIT3D.shadow", "Shadow"),
         "SHAREISLAND": ("src.trackers.UNIT3D.shareisland", "ShareIsland"),
