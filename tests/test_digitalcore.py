@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from src.meta import Meta
@@ -47,3 +49,33 @@ def test_force_rehost_images_uses_digitalcore_sharex_without_changing_global_hos
     assert tracker.image_host_policy.approved_image_hosts == ("sharex",)  # noqa: S101
     assert tracker.rehost_images_manager.default_config["img_host_1"] == "sharex"  # noqa: S101
     assert config["DEFAULT"]["img_host_1"] == "ptscreens"  # noqa: S101
+
+
+def test_force_rehost_images_narrows_hosts_used_by_descriptions(monkeypatch):
+    config = {
+        "DEFAULT": {"img_host_1": "ptscreens"},
+        "TRACKERS": {"DIGITALCORE": {"api_key": "tracker-key", "force_rehost_images": True}},
+    }
+    tracker = DigitalCore(config)
+    calls = []
+
+    async def generator(builder, _meta, **kwargs):
+        calls.append((builder.config["DEFAULT"]["img_host_1"], kwargs["approved_image_hosts"], kwargs["image_host_mapping"]))
+        return ""
+
+    monkeypatch.setattr("src.trackers.digitalcore.DescriptionBuilder.general_description_generator", generator)
+    asyncio.run(tracker.generate_description(Meta()))
+
+    assert tracker.approved_image_hosts == ("sharex",)  # noqa: S101
+    assert calls == [("sharex", ("sharex",), tracker.image_host_policy.url_host_mapping)]  # noqa: S101
+
+
+def test_forced_sharex_leaves_no_common_host_with_other_restricted_trackers():
+    from src.rehostimages import select_common_image_host
+    from src.trackers.UNIT3D.onlyencodes import OnlyEncodes
+
+    default = {"img_host_1": "ptscreens", "img_host_2": "sharex"}
+    tracker = DigitalCore({"DEFAULT": default, "TRACKERS": {"DIGITALCORE": {"api_key": "tracker-key", "force_rehost_images": True}}})
+
+    assert select_common_image_host(default, ["DIGITALCORE", "ONLYENCODES"], {"DIGITALCORE": DigitalCore, "ONLYENCODES": OnlyEncodes}) == "ptscreens"  # noqa: S101
+    assert select_common_image_host(default, ["DIGITALCORE", "ONLYENCODES"], {"DIGITALCORE": tracker, "ONLYENCODES": OnlyEncodes}) is None  # noqa: S101
