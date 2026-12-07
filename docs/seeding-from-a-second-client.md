@@ -89,7 +89,7 @@ In the `DEFAULT` section:
 UA adds every new torrent to each client in this list, in order.
 
 > [!IMPORTANT]
-> If you pass `--client NAME` on the command line, UA uses **only** that client and ignores `injecting_client_list`.
+> If you pass `--client` on the command line, UA uses **only** the clients it names and ignores `injecting_client_list`. To use both clients from the command line, name them together: `--client local_qbit,seedbox_qbit`.
 
 ### 4. Choose between `prefer` and `require`
 
