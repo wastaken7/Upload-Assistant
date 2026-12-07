@@ -7,7 +7,7 @@ import math
 import os
 import re
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -1760,6 +1760,7 @@ class DescriptionBuilder:
         xxx: bool = True,
         dynamic_hdr_plot: bool = True,
         approved_image_hosts: Sequence[str] | None = None,
+        image_host_mapping: Mapping[str, str] | None = None,
         signature: str = "",  # ci: ua_signature v5.2
         desc_header: str = "",
     ) -> str:
@@ -1772,7 +1773,8 @@ class DescriptionBuilder:
         approved_hosts = list(approved_image_hosts or [])
         # get_tracker_image_collection falls back to meta.image_list, so only a real override
         # replaces the base screenshots. It never disables per-file pack screenshots: those
-        # upload through allowed_hosts, so a tracker's host policy is honoured either way.
+        # upload through allowed_hosts, and image_host_mapping lets images another tracker
+        # already hosted be checked, so a tracker's host policy is honoured either way.
         images = image_list if image_list and has_tracker_image_collection(meta, self.tracker, "screenshots") else meta.image_list
         multi_screens = self._get_int_config("multiScreens", 2, meta)
         if meta.sorted_filelist:
@@ -2011,7 +2013,11 @@ class DescriptionBuilder:
         audio_spectrogram_section = await self.get_audio_spectrogram_section(meta) if audio_spectrogram else ""
         dynamic_hdr_plot_section = await self.get_dynamic_hdr_plot_section(meta) if dynamic_hdr_plot else ""
 
-        discs_and_screenshots = await self._handle_discs_and_screenshots(meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo) if screenshots else ""
+        discs_and_screenshots = (
+            await self._handle_discs_and_screenshots(meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo, image_host_mapping=image_host_mapping)
+            if screenshots
+            else ""
+        )
         if self._get_bool_config("hide_screenshot_header_if_only_section", True, meta):
             image_sections = [
                 (menu_section, await self.menu_screenshot_header(meta) if menu_section else ""),
@@ -2060,7 +2066,21 @@ class DescriptionBuilder:
         return self.tracker_specific_formats(self.tracker, "\n".join(part for part in (description_str, ((signature or (f"[right][url=https://github.com/wastaken7/Upload-Assistant][size=4]{meta.ua_signature}[/size][/url][/right]" if meta.ua_signature else "")) if ua_signature else "")) if part.strip()))  # ci: ua_signature v5.2
         # fmt: on
 
-    async def _check_saved_pack_image_links(self, meta: Meta, approved_image_hosts: list[str]) -> dict[str, Any]:
+    @staticmethod
+    def _is_approved_image_url(raw_url: str, approved_image_hosts: Sequence[str], image_host_mapping: Mapping[str, str]) -> bool:
+        """Return True when the URL's host maps to one of the approved image-host names."""
+        hostname = (urllib.parse.urlparse(raw_url).hostname or "").lower()
+        if not hostname:
+            return False
+        host_name = hostname
+        for source_host, mapped_host in image_host_mapping.items():
+            source = source_host.lower()
+            if hostname == source or hostname.endswith(f".{source}"):
+                host_name = mapped_host
+                break
+        return host_name in approved_image_hosts
+
+    async def _check_saved_pack_image_links(self, meta: Meta, approved_image_hosts: list[str], image_host_mapping: Mapping[str, str] | None = None) -> dict[str, Any]:
         pack_images_file = Path(meta.base_dir) / "tmp" / meta.uuid / "pack_image_links.json"
         pack_images_data: dict[str, Any] = {}
         approved_hosts = set(approved_image_hosts or [])
@@ -2084,6 +2104,9 @@ class DescriptionBuilder:
                                 host_approved = False
                                 if not approved_hosts:
                                     host_approved = True  # If no approved hosts specified, allow all
+                                elif image_host_mapping is not None:
+                                    # Saved URLs carry domains, approved hosts are names: map them first.
+                                    host_approved = self._is_approved_image_url(raw_url or "", approved_image_hosts, image_host_mapping)
                                 else:
                                     for approved_host in approved_hosts:
                                         if hostname == approved_host or hostname.endswith(f".{approved_host}"):
@@ -2157,11 +2180,20 @@ class DescriptionBuilder:
         multi_screens: int,
         include_header: bool = True,
         disc_bdinfo: bool = True,
+        image_host_mapping: Mapping[str, str] | None = None,
     ) -> str:
         # Trackers upload concurrently, but each pack file's images are created
-        # once: later trackers wait here and reuse them.
+        # once: later trackers wait here and reuse them when their hosts are approved.
         async with release_image_lock(meta):
-            return await self._render_discs_and_screenshots(meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo)
+            replaced_images: dict[str, Any] = {}
+            try:
+                return await self._render_discs_and_screenshots(
+                    meta, approved_image_hosts, images, multi_screens, include_header, disc_bdinfo, image_host_mapping, replaced_images
+                )
+            finally:
+                # Keep this tracker's own hosts out of the per-file images other trackers reuse.
+                for images_key, original_images in replaced_images.items():
+                    meta[images_key] = original_images
 
     async def _render_discs_and_screenshots(
         self,
@@ -2171,6 +2203,8 @@ class DescriptionBuilder:
         multi_screens: int,
         include_header: bool = True,
         disc_bdinfo: bool = True,
+        image_host_mapping: Mapping[str, str] | None = None,
+        replaced_images: dict[str, Any] | None = None,
     ) -> str:
         if not images:
             return ""
@@ -2180,7 +2214,21 @@ class DescriptionBuilder:
             screenheader = None
 
         # Check for saved pack_image_links.json file
-        pack_images_data = await self._check_saved_pack_image_links(meta, approved_image_hosts)
+        pack_images_data = await self._check_saved_pack_image_links(meta, approved_image_hosts, image_host_mapping)
+
+        def drop_unapproved(images_key: str) -> None:
+            # Another tracker in this run may have hosted these images on a host this tracker rejects.
+            existing = meta.get(images_key)
+            if (
+                existing
+                and approved_image_hosts
+                and image_host_mapping is not None
+                and not all(self._is_approved_image_url(str(img.get("raw_url", "")), approved_image_hosts, image_host_mapping) for img in existing)
+            ):
+                logger.debug(f"[yellow]{self.tracker}: {images_key} images are on an unapproved host; hosting them again.[/yellow]")
+                if replaced_images is not None:
+                    replaced_images.setdefault(images_key, existing)
+                meta[images_key] = []
 
         char_limit = self._get_int_config("charLimit", 14000)
         file_limit = self._get_int_config("fileLimit", 5)
@@ -2251,6 +2299,7 @@ class DescriptionBuilder:
                                         }
                                     )
 
+                        drop_unapproved(new_images_key)
                         if meta.get(new_images_key):
                             desc_parts.append("[center]\n\n")
                             # Use the summary corresponding to the current bdinfo
@@ -2368,6 +2417,7 @@ class DescriptionBuilder:
                                             "web_url": img.get("web_url", ""),
                                         }
                                     )
+                        drop_unapproved(new_images_key)
                         if meta.get(new_images_key):
                             logger.debug(f"[yellow]Found needed image URLs for {new_images_key}")
                             desc_parts.append("[center]")
@@ -2507,6 +2557,8 @@ class DescriptionBuilder:
                                 "web_url": img.get("web_url", ""),
                             }
                         )
+            if i > 0:
+                drop_unapproved(new_images_key)
 
         # Files whose images still have to be generated and hosted, in order.
         pending_files = [(i, file) for i, file in pack_files if i > 0 and not meta.get(f"new_images_file_{i}")]

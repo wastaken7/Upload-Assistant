@@ -1,6 +1,7 @@
 # ruff: noqa: S101
 
 import asyncio
+import json
 
 import pytest
 
@@ -264,3 +265,46 @@ def test_pack_file_mediainfo_is_parsed_once_per_file_version(tmp_path, monkeypat
 
     assert first == second
     assert calls == [str(video), str(video)]
+
+
+def _hosted(host, name):
+    return {"img_url": f"https://{host}/{name}.png", "raw_url": f"https://{host}/{name}.png", "web_url": f"https://{host}/{name}"}
+
+
+def test_pack_files_rehost_images_another_tracker_left_on_an_unapproved_host(pipelined_pack):
+    builder, meta, events = pipelined_pack
+    meta.new_images_file_1 = [_hosted("ptscreens.com", "other-tracker")]
+    meta.new_images_file_2 = [_hosted("slike.torrenthr.org", "approved")]
+
+    rendered = asyncio.run(builder._handle_discs_and_screenshots(meta, ["thrimg"], meta.image_list, 1, image_host_mapping={"slike.torrenthr.org": "thrimg"}))
+
+    assert [event for event in events if event[0] == "capture"] == [("capture", "FILE_1")]
+    assert "FILE_1-0.png" in rendered
+    assert "other-tracker" not in rendered
+    assert "slike.torrenthr.org/approved" in rendered
+    # Trackers without host rules keep reusing the images that were there first.
+    assert meta.new_images_file_1 == [_hosted("ptscreens.com", "other-tracker")]
+
+
+def test_pack_files_keep_reused_images_without_a_host_mapping(pipelined_pack):
+    builder, meta, events = pipelined_pack
+    meta.new_images_file_1 = [_hosted("ptscreens.com", "one")]
+    meta.new_images_file_2 = [_hosted("ptscreens.com", "two")]
+
+    asyncio.run(builder._handle_discs_and_screenshots(meta, ["thrimg"], meta.image_list, 1))
+
+    assert not [event for event in events if event[0] == "capture"]
+
+
+def test_saved_pack_links_map_url_domains_to_host_names(tmp_path):
+    builder = DescriptionBuilder("TEST", {"DEFAULT": {}, "TRACKERS": {"TEST": {}}})
+    meta = Meta(base_dir=str(tmp_path), uuid="pack")
+    (tmp_path / "tmp" / "pack").mkdir(parents=True)
+    images = [_hosted("slike.torrenthr.org", f"ok{index}") for index in range(3)]
+    saved = {"keys": {"new_images_file_1": {"images": images, "count": 3}, "new_images_file_2": {"images": [_hosted("ptscreens.com", "x")], "count": 1}}}
+    (tmp_path / "tmp" / "pack" / "pack_image_links.json").write_text(json.dumps(saved), encoding="utf-8")
+
+    data = asyncio.run(builder._check_saved_pack_image_links(meta, ["thrimg"], {"slike.torrenthr.org": "thrimg"}))
+
+    assert list(data["keys"]) == ["new_images_file_1"]
+    assert data["total_count"] == 3
