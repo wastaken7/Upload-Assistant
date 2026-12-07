@@ -90,3 +90,45 @@ async def test_shared_screenshot_hosting(tmp_path, monkeypatch, debug, trackers,
         hosting.assert_not_awaited()
         assert meta.image_list == []
     assert meta.skip_imghost_upload is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "trackers, torrenthr_upload, allowed_hosts",
+    [
+        (["AITHER", "TORRENTHR"], True, ["thrimg"]),
+        (["AITHER", "TORRENTHR"], False, None),
+        (["MANUAL", "AITHER", "TORRENTHR"], False, ["thrimg"]),
+    ],
+)
+async def test_image_host_rules_follow_trackers_marked_for_upload(tmp_path, monkeypatch, trackers, torrenthr_upload, allowed_hosts):
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="example-release",
+        path=str(tmp_path / "Example.Show.S02E01.1080p.WEB-DL.H.264-GROUP.mkv"),
+        category="TV",
+        trackers=trackers,
+        tracker_status={"AITHER": {"upload": True}, "TORRENTHR": {"upload": torrenthr_upload}},
+        screens=6,
+        cutoff=6,
+    )
+
+    def host_screenshots(*_args, **_kwargs):
+        meta.image_list = [
+            {"img_url": "https://images.example/screen.png", "raw_url": "https://images.example/screen.png", "web_url": "https://images.example/screen"}
+        ] * meta.screens
+
+    hosting = AsyncMock(side_effect=host_screenshots)
+    tracker_hosts = AsyncMock()
+    monkeypatch.setattr(upload, "config", {"DEFAULT": {"img_host_1": "ptscreens", "img_host_2": "thrimg"}, "TRACKERS": {}})
+    monkeypatch.setattr(upload, "takescreens_manager", SimpleNamespace(screenshots=AsyncMock()), raising=False)
+    monkeypatch.setattr(upload, "uploadscreens_manager", SimpleNamespace(upload_screens=hosting), raising=False)
+    monkeypatch.setattr(upload, "check_tracker_image_hosts", tracker_hosts)
+    monkeypatch.setattr(upload, "write_meta_file", AsyncMock())
+    monkeypatch.setattr(upload.cleanup_manager, "reset_terminal", Mock())
+
+    assert await upload._process_meta_screens(meta, meta.path, "Example Show", "", None, str(tmp_path)) is True
+
+    hosting.assert_awaited_once()
+    assert hosting.await_args.kwargs["allowed_hosts"] == allowed_hosts
+    assert tracker_hosts.await_count == (1 if allowed_hosts else 0)

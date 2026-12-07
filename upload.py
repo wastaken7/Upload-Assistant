@@ -1698,7 +1698,16 @@ async def _process_meta_screens(
                     "TVCHAOSUK",
                 }
 
-                relevant_trackers = [t for t in cast(list[Any], meta.trackers) if isinstance(t, str) and t in trackers_with_image_host_requirements and t in tracker_class_map]
+                # A manual package is prepared for every tracker, skipped ones included.
+                manual_package = meta.manual or "MANUAL" in meta.trackers
+                relevant_trackers = [
+                    t
+                    for t in cast(list[Any], meta.trackers)
+                    if isinstance(t, str)
+                    and t in trackers_with_image_host_requirements
+                    and t in tracker_class_map
+                    and (manual_package or cast(Mapping[str, Any], meta.tracker_status.get(t, {})).get("upload", False))
+                ]
 
                 # Prefer a configured host accepted by all relevant trackers.  If that is
                 # not possible, keep processing the compatible trackers and skip only
