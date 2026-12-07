@@ -94,10 +94,16 @@ def test_peergarden_get_data_pops_prohibited_fields():
         assert result["other_field"] == "val"
 
 
-@pytest.mark.parametrize("screenshot_count", [0, 2, 13])
-def test_peergarden_uploads_native_screenshot_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, screenshot_count: int) -> None:
+@pytest.mark.parametrize(
+    ("screenshot_count", "description", "hosted_images"),
+    [(0, "", False), (0, "", True), (1, " \n", True), (2, "", True), (13, "Example description", True)],
+)
+def test_peergarden_uploads_native_screenshot_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, screenshot_count: int, description: str, hosted_images: bool
+) -> None:
     tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {"api_key": "test-key"}}})
     hosted_url = "https://images.example/old.png"
+    signature = "Shared with Upload-Assistant 1.2.3 (fork)"
     meta = Meta(
         base_dir=str(tmp_path),
         uuid="release",
@@ -105,8 +111,9 @@ def test_peergarden_uploads_native_screenshot_files(tmp_path: Path, monkeypatch:
         category="MOVIE",
         filelist=["movie.mkv"],
         type="WEBDL",
-        description="Example description",
-        image_list=[{"raw_url": hosted_url, "img_url": hosted_url, "web_url": hosted_url}],
+        description=description,
+        image_list=[{"raw_url": hosted_url, "img_url": hosted_url, "web_url": hosted_url}] if hosted_images else [],
+        ua_signature=signature,
         screens=13,
         debug=False,
         language_checked=True,
@@ -151,10 +158,16 @@ def test_peergarden_uploads_native_screenshot_files(tmp_path: Path, monkeypatch:
         assert screenshots == [(path.name, "image/png", path.read_bytes()) for path in expected]
         assert fields["torrent"] == b"Example torrent"
         assert fields["nfo"] == b"Example NFO"
-        assert b"Example description" in fields["description"]
-        assert (hosted_url.encode() in fields["description"]) is (not expected)
+        uses_hosted_images = hosted_images and not expected
+        assert (hosted_url.encode() in fields["description"]) is uses_hosted_images
+        if description.strip():
+            assert description.encode() in fields["description"]
         if meta.is_disc == "DVD":
             assert b"Example DVD details" in fields["description"]
+        if description.strip() or uses_hosted_images or meta.is_disc == "DVD":
+            assert signature.encode() in fields["description"]
+        else:
+            assert fields["description"] == b""
         return httpx.Response(200, json={"success": True, "data": f"{tracker.base_url}/torrent/download/7.example"})
 
     monkeypatch.setattr(tracker.common, "get_base_torrent_path", AsyncMock(return_value=torrent))

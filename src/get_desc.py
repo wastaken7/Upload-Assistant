@@ -2055,6 +2055,8 @@ class DescriptionBuilder:
             desc_parts.append(custom_signature_section)
 
         description_str: str = "\n".join(part for part in desc_parts if part.strip())
+        if self.tracker == "PEERGARDEN" and not description_str:
+            ua_signature = False
 
         if meta.debug:
             desc_file = f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/[{self.tracker}]DESCRIPTION.txt"
