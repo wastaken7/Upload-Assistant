@@ -106,6 +106,11 @@ class MidnightScene(UNIT3D):
         self.config: Config = config
         self.common = Common(config)
 
+    async def get_additional_data(self, meta: Meta) -> dict[str, Any]:
+        return {
+            "mod_queue_opt_in": await self.get_flag(meta, "modq"),
+        }
+
     async def get_category_id(
         self,
         meta: Meta,
