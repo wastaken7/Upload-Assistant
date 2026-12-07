@@ -183,7 +183,7 @@ def test_peergarden_uploads_native_screenshot_files(
     assert meta.tracker_status["PEERGARDEN"]["torrent_id"] == "7"
 
 
-@pytest.mark.parametrize("review", ["discard", "legacy_discard", "replace_and_add"])
+@pytest.mark.parametrize("review", ["discard", "legacy_discard", "replace_and_add", "replace_then_discard"])
 def test_peergarden_preserves_hosted_screenshot_review(tmp_path: Path, review: str) -> None:
     tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {}}})
     meta = Meta(base_dir=str(tmp_path), uuid="release", category="GAME", screens=3, language_checked=True)
@@ -200,12 +200,17 @@ def test_peergarden_preserves_hosted_screenshot_review(tmp_path: Path, review: s
     ]
     old_url = meta.image_list[0]["raw_url"]
 
-    if review == "replace_and_add":
-        replacements = [screenshots / "replacement.png", screenshots / "addition.png"]
-        for path in replacements:
+    if review in {"replace_and_add", "replace_then_discard"}:
+        pending: list[tuple[int | None, Path]] = [(0, screenshots / "replacement.png")]
+        if review == "replace_and_add":
+            pending.append((None, screenshots / "addition.png"))
+        for _index, path in pending:
             Image.new("RGB", (2, 2)).save(path)
-        updated = [{"raw_url": f"https://images.example/{path.name}", "web_url": f"https://images.example/{path.name}"} for path in replacements]
-        meta.image_list = apply_staged_remote_uploads(release, meta.image_list, updated, [(0, replacements[0]), (None, replacements[1])])
+        updated = [{"raw_url": f"https://images.example/{path.name}", "web_url": f"https://images.example/{path.name}"} for _index, path in pending]
+        meta.image_list = apply_staged_remote_uploads(release, meta.image_list, updated, pending)
+        if review == "replace_then_discard":
+            delete_screenshot(release, {"image_list": meta.image_list}, "remote-0")
+            meta.image_list, _ = discard_remote_images(release, meta.image_list)
     elif review == "legacy_discard":
         (release / "screenshot_review.json").write_text(json.dumps({"discarded_remote_urls": [old_url]}), encoding="utf-8")
         meta.image_list, _ = discard_remote_images(release, meta.image_list)

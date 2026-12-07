@@ -4,7 +4,7 @@ from typing import Any
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.screenshot_manifest import files as manifest_files
-from src.screenshot_review import discarded_screenshot_sources
+from src.screenshot_review import excluded_screenshot_sources
 from src.temp_paths import release_temp_dir
 from src.trackers.common import Common
 from src.trackers.UNIT3D import UNIT3D, MultipartFiles
@@ -289,8 +289,8 @@ class PeerGarden(UNIT3D):
         screenshots: MultipartFiles = []
         limit = min(meta.screens, MAX_SCREENSHOTS)
         if limit > 0:
-            discarded = discarded_screenshot_sources(release_temp_dir(meta.base_dir, meta.uuid))
-            paths = [path for path in manifest_files(meta.base_dir, meta.uuid, "main") if path.name not in discarded]
+            excluded = excluded_screenshot_sources(release_temp_dir(meta.base_dir, meta.uuid), meta.image_list)
+            paths = [path for path in manifest_files(meta.base_dir, meta.uuid, "main") if path.name not in excluded]
             main_sources = {path.name for path in paths}
             # Hosted replacements and additions live outside the manifest. Keep that reviewed set in the description.
             has_hosted_edits = any(isinstance(source := image.get("source_file"), str) and source and source not in main_sources for image in meta.image_list)
