@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -14,6 +15,7 @@ from PIL import Image
 
 from src.meta import Meta
 from src.screenshot_manifest import register as register_screenshots
+from src.screenshot_review import apply_staged_remote_uploads, delete_screenshot, discard_remote_images
 from src.trackers.UNIT3D.peergarden import PeerGarden
 
 
@@ -95,11 +97,11 @@ def test_peergarden_get_data_pops_prohibited_fields():
 
 
 @pytest.mark.parametrize(
-    ("screenshot_count", "description", "hosted_images"),
-    [(0, "", False), (0, "", True), (1, " \n", True), (2, "", True), (13, "Example description", True)],
+    ("screenshot_count", "requested_count", "description", "hosted_images"),
+    [(0, 3, "", False), (0, 3, "", True), (1, 1, " \n", True), (2, 2, "", True), (13, 13, "Example description", True), (13, 3, "", False), (2, 0, "", False)],
 )
 def test_peergarden_uploads_native_screenshot_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, screenshot_count: int, description: str, hosted_images: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, screenshot_count: int, requested_count: int, description: str, hosted_images: bool
 ) -> None:
     tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {"api_key": "test-key"}}})
     hosted_url = "https://images.example/old.png"
@@ -114,12 +116,12 @@ def test_peergarden_uploads_native_screenshot_files(
         description=description,
         image_list=[{"raw_url": hosted_url, "img_url": hosted_url, "web_url": hosted_url}] if hosted_images else [],
         ua_signature=signature,
-        screens=13,
+        screens=requested_count,
         debug=False,
         language_checked=True,
         tracker_status={"PEERGARDEN": {}},
     )
-    if screenshot_count == 2:
+    if screenshot_count == 2 and requested_count == 2:
         meta.is_disc = "DVD"
         meta.discs = [{"type": "DVD", "vob": "VTS_01_1.VOB", "vob_mi": "Example DVD details"}]
         meta.filelist = []
@@ -141,7 +143,8 @@ def test_peergarden_uploads_native_screenshot_files(
         path = screenshots_dir / f"shot{index}.png"
         Image.new("RGB", (2, 2), (index, 0, 0)).save(path)
         paths.append(path)
-    expected = register_screenshots(meta.base_dir, meta.uuid, [broken, oversized, *paths], "main")[2:14]
+    registered = register_screenshots(meta.base_dir, meta.uuid, [broken, oversized, *paths], "main")
+    expected = registered[2 : 2 + min(requested_count, 12)]
 
     def upload(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == tracker.upload_url
@@ -178,6 +181,46 @@ def test_peergarden_uploads_native_screenshot_files(
 
     assert asyncio.run(tracker.upload(meta))
     assert meta.tracker_status["PEERGARDEN"]["torrent_id"] == "7"
+
+
+@pytest.mark.parametrize("review", ["discard", "legacy_discard", "replace_and_add"])
+def test_peergarden_preserves_hosted_screenshot_review(tmp_path: Path, review: str) -> None:
+    tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {}}})
+    meta = Meta(base_dir=str(tmp_path), uuid="release", category="GAME", screens=3, language_checked=True)
+    release = tmp_path / "tmp" / meta.uuid
+    screenshots = release / "screenshots"
+    screenshots.mkdir(parents=True)
+    paths = [screenshots / "one.png", screenshots / "two.png"]
+    for path in paths:
+        Image.new("RGB", (2, 2)).save(path)
+    paths = register_screenshots(meta.base_dir, meta.uuid, paths, "main")
+    meta.image_list = [
+        {"raw_url": f"https://images.example/{index}.png", "web_url": f"https://images.example/{index}", "source_file": path.name}
+        for index, path in enumerate(paths)
+    ]
+    old_url = meta.image_list[0]["raw_url"]
+
+    if review == "replace_and_add":
+        replacements = [screenshots / "replacement.png", screenshots / "addition.png"]
+        for path in replacements:
+            Image.new("RGB", (2, 2)).save(path)
+        updated = [{"raw_url": f"https://images.example/{path.name}", "web_url": f"https://images.example/{path.name}"} for path in replacements]
+        meta.image_list = apply_staged_remote_uploads(release, meta.image_list, updated, [(0, replacements[0]), (None, replacements[1])])
+    elif review == "legacy_discard":
+        (release / "screenshot_review.json").write_text(json.dumps({"discarded_remote_urls": [old_url]}), encoding="utf-8")
+        meta.image_list, _ = discard_remote_images(release, meta.image_list)
+    else:
+        delete_screenshot(release, {"image_list": meta.image_list}, "remote-0")
+        meta.image_list, _ = discard_remote_images(release, meta.image_list)
+
+    data, files = asyncio.run(tracker.get_upload_payload(meta))
+
+    assert old_url not in data["description"]
+    if review == "replace_and_add":
+        assert files == []
+        assert all(image["raw_url"] in data["description"] for image in meta.image_list)
+    else:
+        assert files == [("screenshots[]", (paths[1].name, paths[1].read_bytes(), "image/png"))]
 
 
 def test_peergarden_get_keywords_truncated_to_255():

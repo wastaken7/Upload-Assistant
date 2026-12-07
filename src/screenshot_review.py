@@ -12,7 +12,7 @@ import re
 import secrets
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeIs, cast
@@ -400,7 +400,9 @@ def _discard_remote_image(temp_dir: Path, meta_data: Mapping[str, object], scree
     if index >= len(remote_images):
         raise FileNotFoundError("Screenshot not found")
     review = _load_review(temp_dir)
-    review["discarded_remote_urls"] = sorted(_discarded_urls(review) | {_remote_key(remote_images[index])})
+    image = remote_images[index]
+    review["discarded_remote_urls"] = sorted(_discarded_urls(review) | {_remote_key(image)})
+    _remember_discarded_sources(review, (image,))
     _drop_remote_replacement(temp_dir, review, screenshot_id)
     for key in ("replacement_times", "generations"):
         raw_values = review.get(key)
@@ -592,8 +594,13 @@ def discard_remote_images(temp_dir: Path, image_list: list[dict[str, Any]]) -> t
     """
     pending = staged_remote_uploads(temp_dir, image_list)
     with _lock_for(temp_dir):
-        discarded = _discarded_urls(_load_review(temp_dir))
-    kept = [index for index, image in enumerate(image_list) if not (isinstance(image, Mapping) and _remote_key(image) in discarded)]
+        review = _load_review(temp_dir)
+        discarded = _discarded_urls(review)
+        removed = {index for index, image in enumerate(image_list) if isinstance(image, Mapping) and _remote_key(image) in discarded}
+        # Older reviews only recorded URLs. Keep the local identities before the list is pruned.
+        if _remember_discarded_sources(review, (image_list[index] for index in removed)):
+            _save_review(temp_dir, review)
+    kept = [index for index in range(len(image_list)) if index not in removed]
     positions = {index: position for position, index in enumerate(kept)}
     remapped = [(None if index is None else positions[index], path) for index, path in pending if index is None or index in positions]
     return [image_list[index] for index in kept], remapped
@@ -606,7 +613,8 @@ def apply_staged_remote_uploads(
     if len(uploaded) != len(pending):
         raise RuntimeError("Not every reviewed screenshot was uploaded")
     result = list(image_list)
-    for (index, _path), image in zip(pending, uploaded, strict=True):
+    for (index, path), uploaded_image in zip(pending, uploaded, strict=True):
+        image = {**uploaded_image, "source_file": path.name}
         if index is None:
             result.append(image)
         else:
@@ -651,14 +659,25 @@ def _remote_key(image: Mapping[str, object]) -> str:
 
 
 def _discarded_urls(review: Mapping[str, object]) -> set[str]:
-    value = review.get("discarded_remote_urls")
-    if not _is_any_list(value):
-        return set()
-    result: set[str] = set()
-    for item in value:
-        if isinstance(item, str) and item:
-            result.add(item)
-    return result
+    return _review_strings(review.get("discarded_remote_urls"))
+
+
+def discarded_screenshot_sources(temp_dir: Path) -> set[str]:
+    """Return local capture filenames for hosted screenshots discarded in review."""
+    return _review_strings(_load_review(temp_dir).get("discarded_source_files"))
+
+
+def _remember_discarded_sources(review: dict[str, object], images: Iterable[Mapping[str, object]]) -> bool:
+    previous = _review_strings(review.get("discarded_source_files"))
+    sources = {name for image in images if (name := _string(image.get("source_file")))}
+    if sources <= previous:
+        return False
+    review["discarded_source_files"] = sorted(previous | sources)
+    return True
+
+
+def _review_strings(value: object) -> set[str]:
+    return {item for item in value if isinstance(item, str) and item} if _is_any_list(value) else set()
 
 
 def _source_video(meta: Meta) -> str:
