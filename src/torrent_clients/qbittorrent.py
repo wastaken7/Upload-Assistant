@@ -1391,9 +1391,9 @@ class QbittorrentClientMixin:
 
             # Determine which clients to search
             clients_to_search: list[str] = []
-            meta_client = meta.client
-            if isinstance(meta_client, str) and meta_client != "none":
-                clients_to_search = [meta_client]
+            requested_clients = meta.requested_clients()
+            if requested_clients:
+                clients_to_search = requested_clients
             else:
                 # Use searching_client_list if available, otherwise default client
                 searching_list = self.config["DEFAULT"].get("searching_client_list", [])

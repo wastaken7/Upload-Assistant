@@ -256,7 +256,7 @@ policy.
 
 ## Torrent client integration
 
-- `-client`, `--client NAME`: Use this torrent client instead of default.
+- `-client`, `--client NAME[,NAME...]`: Use these torrent clients instead of the configured ones. Separate several clients with commas (for example `--client qbit,rtorrent`); new torrents are added to each of them, and existing torrents are searched for in each of them. `--client none` skips the client entirely.
 - `-qbt`, `--qbit-tag TAG`: Add to qBittorrent with this tag.
 - `-qbc`, `--qbit-cat CATEGORY`: Add to qBittorrent with this category.
 - `-qbcon`, `--qbit-bw-control`: Enable all qBittorrent bandwidth checks for the upload workflow.

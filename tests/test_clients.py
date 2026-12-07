@@ -195,3 +195,42 @@ def test_config_validator_warns_for_unconfigured_hook_scripts(tmp_path, monkeypa
     )
 
     assert any(warning.key == "post_upload_hooks" and warning.message.endswith(": inactive.py") for warning in warnings)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None),
+        ("none", None),
+        ("", None),
+        ("qbit", ["qbit"]),
+        ("qbit,rtorrent", ["qbit", "rtorrent"]),
+        (" 'qbit' , rtorrent,,qbit ", ["qbit", "rtorrent"]),
+    ],
+)
+def test_requested_clients_splits_comma_separated_names(value: str | None, expected: list[str] | None) -> None:
+    assert Meta(client=value).requested_clients() == expected
+
+
+def test_add_to_client_injects_into_every_client_named_by_cli(tmp_path: Path) -> None:
+    folders = {name: tmp_path / name for name in ("first", "second", "unused")}
+    for folder in folders.values():
+        folder.mkdir()
+    torrent_clients = {name: {"torrent_client": "watch", "watch_folder": str(folder)} for name, folder in folders.items()}
+    clients = Clients({"DEFAULT": {"injecting_client_list": ["unused"]}, "TRACKERS": {"TEST": {}}, "TORRENT_CLIENTS": torrent_clients})
+    meta = Meta(base_dir=str(tmp_path), uuid="fictional-release", path=str(tmp_path / "video.mkv"), client="first,second")
+    torrent_path = tmp_path / "tmp" / meta.uuid / "[TEST].torrent"
+    torrent_path.parent.mkdir(parents=True)
+    torrent_path.touch()
+
+    with (
+        patch("src.clients.Torrent.read"),
+        patch.object(clients, "remote_path_map", new=AsyncMock(return_value=(None, None))),
+        patch.object(clients, "inject_delay", new=AsyncMock()),
+        patch("src.clients.record_event_async", new_callable=AsyncMock),
+    ):
+        asyncio.run(clients.add_to_client(meta, "TEST"))
+
+    assert any(folders["first"].iterdir())
+    assert any(folders["second"].iterdir())
+    assert not any(folders["unused"].iterdir())
