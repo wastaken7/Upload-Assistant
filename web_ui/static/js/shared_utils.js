@@ -2236,11 +2236,12 @@
   const UPLOAD_HANDOFF_KEY = "ua_history_upload_path";
   const UPLOAD_HANDOFF_TTL_MS = 60 * 1000;
   const uploadHandoff = Object.freeze({
-    offer(path, now = Date.now()) {
+    // ``args`` optionally pre-fills the run's arguments (the Debug upload preview).
+    offer(path, now = Date.now(), args = "") {
       try {
         sessionStorage.setItem(
           UPLOAD_HANDOFF_KEY,
-          JSON.stringify({ path: String(path), at: now }),
+          JSON.stringify({ path: String(path), at: now, args: String(args) }),
         );
         return true;
       } catch (_error) {
@@ -2248,23 +2249,27 @@
       }
     },
     take(now = Date.now()) {
+      return this.takeRun(now).path;
+    },
+    takeRun(now = Date.now()) {
+      const none = { path: "", args: "" };
       let raw = null;
       try {
         raw = sessionStorage.getItem(UPLOAD_HANDOFF_KEY);
         sessionStorage.removeItem(UPLOAD_HANDOFF_KEY);
       } catch (_error) {
-        return "";
+        return none;
       }
       try {
-        const { path, at } = JSON.parse(raw);
+        const { path, at, args } = JSON.parse(raw);
         const age = now - Number(at);
         return typeof path === "string" &&
           age >= 0 &&
           age <= UPLOAD_HANDOFF_TTL_MS
-          ? path
-          : "";
+          ? { path, args: typeof args === "string" ? args : "" }
+          : none;
       } catch (_error) {
-        return "";
+        return none;
       }
     },
   });
