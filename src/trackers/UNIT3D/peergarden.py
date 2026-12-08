@@ -3,6 +3,7 @@ from typing import Any
 
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
+from src.rehostimages import ImageHostPolicy
 from src.screenshot_manifest import files as manifest_files
 from src.screenshot_review import excluded_screenshot_sources
 from src.temp_paths import release_temp_dir
@@ -263,11 +264,15 @@ class PeerGarden(UNIT3D):
         }
 
     async def _get_gallery_description(self, meta: Meta) -> dict[str, str]:
+        # Same host policy as UNIT3D.get_description: pack screenshots are still hosted here.
+        policy = getattr(self, "image_host_policy", None)
         return {
             "description": await DescriptionBuilder(self.tracker, self.config).general_description_generator(
                 meta,
                 mediainfo=False,
                 nfo=False,
+                approved_image_hosts=policy.approved_image_hosts if isinstance(policy, ImageHostPolicy) else None,
+                image_host_mapping=policy.url_host_mapping if isinstance(policy, ImageHostPolicy) else None,
                 main_screenshots=False,
             )
         }

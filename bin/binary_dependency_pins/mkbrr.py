@@ -1,13 +1,13 @@
 """Release and integrity pins for mkbrr."""
 
-VERSION = "v1.29.0"
+VERSION = "v1.30.0"
 REPOSITORY = "autobrr/mkbrr"
 SHA256_BY_ASSET = {
-    "mkbrr_1.29.0_darwin_arm64.tar.gz": "eb7e33490f7068d8f16d4cbcb4fb52a1360d4f8906a802e8029a8fa1616ef051",
-    "mkbrr_1.29.0_darwin_x86_64.tar.gz": "23c4b182b46ff2b19e4cf5c8cd996bb55160fbc8cb0487e69a40d8fa52268799",
-    "mkbrr_1.29.0_freebsd_x86_64.tar.gz": "338a0ddbcfce8bba7ff3805fe608302a4a55bc194ad6b8dff97156554783450c",
-    "mkbrr_1.29.0_linux_arm.tar.gz": "ee3c8ffcf041a6b7e481d25a9dd5038e1dd50535ba53bbb4ef4f2c5470cb3a88",
-    "mkbrr_1.29.0_linux_arm64.tar.gz": "263f6e4cdf0554e13f319e00c510386e0993098d0ac0fc23d408a1da70c4e4ee",
-    "mkbrr_1.29.0_linux_x86_64.tar.gz": "abaf22bb466b414170bbed3f78ab3ae3d342a0513f0097b4d95350a8dcf3a41b",
-    "mkbrr_1.29.0_windows_x86_64.zip": "74e8e8a621efe25137ac08d0f8ee33d83ceea1813ba8af165d1fdf258e1ccdc5",
+    "mkbrr_1.30.0_darwin_arm64.tar.gz": "36012b527d5dadde4c2fd1e2d2f1166ed890a5dc082ae4f94e8a69e9e60c815a",
+    "mkbrr_1.30.0_darwin_x86_64.tar.gz": "05f2a9c0bde7ff2f3473d5d209a097a382500c02dd245b9d9b7909b5501c77d6",
+    "mkbrr_1.30.0_freebsd_x86_64.tar.gz": "fc77c61bfbcab26c7f30b9b06c4830af10a67542f4ac6a77e04a332d82817268",
+    "mkbrr_1.30.0_linux_arm.tar.gz": "8ab389a46a19f134d8fe0e2201a27e75e5b2767ef2aec71407047ba3d40c5ddd",
+    "mkbrr_1.30.0_linux_arm64.tar.gz": "b522e60b2b304b3d77d6131ac4e586699422ff203d9349f0b75a2e685ad3cf3d",
+    "mkbrr_1.30.0_linux_x86_64.tar.gz": "d64d3783b1cd3c7a493aef33b26fa9ee623217cad373c084b6916909a3d5bf09",
+    "mkbrr_1.30.0_windows_x86_64.zip": "dd2b88338b7d1b73bd76cddb9c3a391bf9f07b991d43666d3098a73fd48fd29b",
 }

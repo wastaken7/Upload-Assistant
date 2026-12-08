@@ -1707,7 +1707,18 @@ async def _process_meta_screens(
                     "TVCHAOSUK",
                 }
 
-                relevant_trackers = [t for t in cast(list[Any], meta.trackers) if isinstance(t, str) and t in trackers_with_image_host_requirements and t in tracker_class_map]
+                # Trackers skipped at the dupe check (or declined) do not get their images rehosted.
+                # A tracker with no recorded status is kept, as is every tracker of a manual run.
+                status_map = cast(dict[str, Any], meta.tracker_status or {})
+                manual_run = "MANUAL" in cast(list[Any], meta.trackers)
+                upload_targets = [
+                    t
+                    for t in cast(list[Any], meta.trackers)
+                    if isinstance(t, str)
+                    and t not in {"MANUAL", "USENET"}
+                    and (manual_run or t not in status_map or bool(cast(dict[str, Any], status_map[t]).get("upload", False)))
+                ]
+                relevant_trackers = [t for t in upload_targets if t in trackers_with_image_host_requirements and t in tracker_class_map]
 
                 # Prefer a configured host accepted by all relevant trackers.  If that is
                 # not possible, keep processing the compatible trackers and skip only
@@ -1772,11 +1783,21 @@ async def _process_meta_screens(
                             if common_configured_hosts:
                                 allowed_hosts = common_configured_hosts
                             else:
-                                configured_host_set = set(configured_hosts)
+                                approved_by_tracker = dict(zip(relevant_trackers, approved_sets, strict=True))
+                                # A tracker can rehost with its own image settings (DigitalCore's
+                                # force_rehost_images adds ShareX), so those hosts count too.
+                                hosts_by_tracker: dict[str, list[str]] = {}
+                                for tracker_name in relevant_trackers:
+                                    tracker_hosts = list(configured_hosts)
+                                    own_config = getattr(getattr(tracker_instances[tracker_name], "rehost_images_manager", None), "default_config", None)
+                                    if isinstance(own_config, dict):
+                                        for host_index in range(1, 10):
+                                            own_host = cast(dict[str, Any], own_config).get(f"img_host_{host_index}")
+                                            if own_host and str(own_host) not in tracker_hosts:
+                                                tracker_hosts.append(str(own_host))
+                                    hosts_by_tracker[tracker_name] = tracker_hosts
                                 incompatible_trackers = [
-                                    tracker_name
-                                    for tracker_name, approved_hosts in zip(relevant_trackers, approved_sets, strict=True)
-                                    if not approved_hosts & configured_host_set
+                                    tracker_name for tracker_name in relevant_trackers if not approved_by_tracker[tracker_name] & set(hosts_by_tracker[tracker_name])
                                 ]
 
                                 if incompatible_trackers:
@@ -1797,6 +1818,14 @@ async def _process_meta_screens(
                                         "[yellow]No single configured image host supports every remaining tracker. "
                                         "Compatible trackers will use their own configured image-host fallback when needed.[/yellow]"
                                     )
+                                    # When every upload target has host rules, a host none of them accepts
+                                    # would only be rehosted away: start on the first tracker's host instead.
+                                    if all(t in trackers_with_image_host_requirements for t in upload_targets):
+                                        first_hosts = [h for h in hosts_by_tracker[relevant_trackers[0]] if h in approved_by_tracker[relevant_trackers[0]]]
+                                        current_host = str(meta.imghost or config["DEFAULT"].get("img_host_1") or "")
+                                        if first_hosts and not any(current_host in approved for approved in approved_by_tracker.values()):
+                                            logger.debug(f"[cyan]Image host debug: no target accepts '{current_host}'; starting on '{first_hosts[0]}'.[/cyan]")
+                                            meta.imghost = first_hosts[0]
 
                             # Prefer the user-selected host if it's valid for all relevant trackers; otherwise
                             # fall back to the first common configured host by config priority (img_host_1..img_host_9).
@@ -2016,6 +2045,25 @@ def _randomized_torrents_possible(meta: Meta, base_torrent: Path | None) -> bool
     return base_torrent is not None or not meta.nohash
 
 
+def _restrict_to_retry_trackers(meta: Meta) -> None:
+    """Keep a Web UI tracker retry to the trackers it retries.
+
+    Release overrides (user-args.json) applied during prep may select trackers
+    again, including ones whose upload already succeeded; a retry must not
+    upload to those a second time.
+    """
+    retry_trackers = webui_events.retry_trackers()
+    if not retry_trackers:
+        return
+    raw_trackers: list[str] | str = meta.trackers or []
+    trackers = [str(t).strip().upper() for t in (raw_trackers.split(",") if isinstance(raw_trackers, str) else raw_trackers) if str(t).strip()]
+    kept = [tracker for tracker in trackers if tracker in retry_trackers]
+    dropped = [tracker for tracker in trackers if tracker not in retry_trackers]
+    if dropped:
+        logger.info(f"[yellow]Retry limited to {', '.join(kept) or 'no trackers'}; not uploading again to {', '.join(dropped)}.[/yellow]")
+    meta.trackers = kept
+
+
 async def process_meta(meta: Meta, base_dir: str) -> bool:
     """Process the metadata for each queued path."""
     if not meta.imghost:
@@ -2075,6 +2123,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         for tracker in remove_list:
             if tracker in meta.trackers:
                 meta.trackers.remove(tracker)
+    _restrict_to_retry_trackers(meta)
 
     # The category is final after gather_prep.  Remove incompatible trackers
     # before generating tracker-specific names, prompting for confirmation, or
@@ -2135,6 +2184,8 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         return False
 
     webui_events.stage("confirm", "done")
+    # Edits at the confirmation re-run prep, so apply the retry limit again.
+    _restrict_to_retry_trackers(meta)
 
     meta.client_skipped_trackers = []
     if meta.remove_trackers:

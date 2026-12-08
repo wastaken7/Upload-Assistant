@@ -94,6 +94,7 @@ class HawkeUno(UNIT3D):
             "onlyimage.org": "onlyimage",
             "ptscreens.com": "ptscreens",
             "passtheimage.me": "passtheimage",
+            "passtheima.ge": "passtheimage",
         },
         approved_image_hosts,
     )
@@ -291,6 +292,7 @@ class HawkeUno(UNIT3D):
             mediainfo=False,
             nfo=False,
             approved_image_hosts=self.approved_image_hosts,
+            image_host_mapping=self.image_host_policy.url_host_mapping,
             signature=f"[right][url=https://github.com/wastaken7/Upload-Assistant][size=8]{meta.ua_signature}[/size][/url][/right]",
         )
         # get_data does not call UNIT3D.get_data, so fit the file it uploads here.
