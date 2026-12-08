@@ -65,6 +65,25 @@ async def test_rmc_non_movie_category_is_skipped_without_a_prompt(attended: None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, False])
+async def test_rmc_unknown_category_still_asks_to_upload_anyway(attended: None, answer: bool) -> None:
+    """An empty (undetected) category is not a certain violation, so the user is asked."""
+    helper = _Helper(answer=answer)
+    meta = Meta(category="", year=1995)
+
+    assert await _run("RETROMOVIESCLUB", _rmc(), meta, helper) is answer  # noqa: S101
+    assert helper.questions == ["RETROMOVIESCLUB: one or more upload checks failed. Do you want to proceed with the upload anyway?"]  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_rmc_unknown_category_unattended_is_skipped(attended: None) -> None:
+    helper = _Helper(answer=True)
+
+    assert await _run("RETROMOVIESCLUB", _rmc(), Meta(category="", unattended=True), helper) is False  # noqa: S101
+    assert helper.questions == []  # noqa: S101
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("year", [1999, 2000, None])
 async def test_rmc_old_or_unknown_year_passes(attended: None, year: int | None) -> None:
     helper = _Helper()
