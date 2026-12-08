@@ -472,52 +472,18 @@ class Prep:
             manual_category = meta.manual_category
             return manual_category.upper() if isinstance(manual_category, str) else None
 
-        music_extensions = {".flac", ".mp3", ".m4a", ".aac", ".ac3", ".dts", ".wav", ".aiff", ".alac", ".ogg", ".opus", ".ape", ".wv"}
         candidate = Path(meta.path or "")
-        if candidate.suffix.lower() in music_extensions:
+        if prep_helpers.is_music_release_name(str(candidate)):
             return "MUSIC"
 
         if not meta.is_disc and await asyncio.to_thread(prep_helpers.is_xxx_video_release, candidate):
             logger.debug("[cyan]Matched XXX platform marker in release name[/cyan]")
             return "XXX"
 
-        path_patterns = [
-            r"(?i)[\\/](?:tv|tvshows|tv.shows|series|shows)[\\/]",
-            r"(?i)[\\/](?:season\s*\d+|s\d+)[\\/]",
-            r"(?i)[\\/](?:s\d{1,2}e\d{1,2}|s\d{1,2}|season\s*\d+)",
-            r"(?i)(?:tv pack|season\s*\d+)",
-        ]
-
-        filename_patterns = [
-            r"(?i)s\d{1,2}e\d{1,2}",
-            r"(?i)s\d{1,2}",
-            r"(?i)\b\d{1,2}x\d{2}\b",
-            r"(?i)(?:season|series)\s*\d+",
-            r"(?i)e\d{2,3}\s*\-",
-            r"(?i)\d{4}\.\d{1,2}\.\d{1,2}",
-        ]
-
         path = meta.path or ""
         uuid = meta.uuid
         logger.debug(f"[cyan]Checking category for path: {path} and uuid: {uuid}[/cyan]")
-
-        for pattern in path_patterns:
-            if re.search(pattern, path):
-                logger.debug(f"[cyan]Matched TV pattern in path: {pattern}[/cyan]")
-                return "TV"
-
-        for pattern in filename_patterns:
-            if re.search(pattern, uuid) or re.search(pattern, Path(path).name):
-                logger.debug(f"[cyan]Matched TV pattern in filename: {pattern}[/cyan]")
-                return "TV"
-
-        if "subsplease" in path.lower() or "subsplease" in uuid.lower():
-            anime_pattern = r"(?:\s-\s)?(\d{1,3})\s*\((?:\d+p|480p|480i|576i|576p|720p|1080i|1080p|2160p)\)"
-            if re.search(anime_pattern, path.lower()) or re.search(anime_pattern, uuid.lower()):
-                logger.debug(f"[cyan]Matched Anime pattern for SubsPlease: {anime_pattern}[/cyan]")
-                return "TV"
-
-        return "MOVIE"
+        return prep_helpers.tv_or_movie_from_name(path, uuid)
 
     async def stream_optimized(self, stream_opt: bool) -> int:
         return 1 if stream_opt is True else 0
