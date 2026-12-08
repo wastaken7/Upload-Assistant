@@ -20,14 +20,16 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash is not available")
 
 # Marker files in the state dir:
 #   full       -> the old pymupdf distribution is installed
-#   module_ok  -> `import pymupdf` works
+#   module_ok  -> pymupdf.open is available
+#   namespace_only -> leftover files allow a bare import after uninstall
 #   fail_install -> the next pip install fails (simulated interruption)
 FAKE_PYTHON = r"""
 python() {
     printf '%s\n' "$*" >> "$STATE/calls"
     case "$*" in
         "-m pip show pymupdf") [ -f "$STATE/full" ] ;;
-        "-c import pymupdf") [ -f "$STATE/module_ok" ] ;;
+        "-c import pymupdf") [ -f "$STATE/module_ok" ] || [ -f "$STATE/namespace_only" ] ;;
+        "-c from pymupdf import open") [ -f "$STATE/module_ok" ] ;;
         "-m pip uninstall -y pymupdf") rm -f "$STATE/full" "$STATE/module_ok" ;;
         "-m pip install --force-reinstall --no-deps "*)
             if [ -f "$STATE/fail_install" ]; then
@@ -110,11 +112,12 @@ def test_rerun_after_interrupted_migration_reinstalls_lite(env: tuple[Path, Path
     (state / "full").touch()
     (state / "module_ok").touch()
     (state / "fail_install").touch()
+    (state / "namespace_only").touch()
 
     first = _run_migration(state, workdir)
 
     # The uninstall ran, the reinstall failed: old metadata is gone and the
-    # module no longer imports, while pymupdf-lite metadata still claims it.
+    # remaining namespace imports but no longer provides pymupdf.open.
     assert first.returncode != 0
     assert UNINSTALL in _calls(state)
     assert not (state / "full").exists()

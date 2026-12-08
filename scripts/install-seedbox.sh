@@ -175,7 +175,7 @@ replace_full_pymupdf() {
     if python -m pip show pymupdf >/dev/null 2>&1; then
         log "Removing pymupdf; ${lite_requirement} provides the pymupdf module"
         python -m pip uninstall -y pymupdf
-    elif python -c 'import pymupdf' >/dev/null 2>&1; then
+    elif python -c 'from pymupdf import open' >/dev/null 2>&1; then
         return 0
     fi
     log "Reinstalling ${lite_requirement}"
