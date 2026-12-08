@@ -637,7 +637,7 @@ class ExoticaZ(AZTrackerBase):
         image_paths = self.get_image_paths(meta, data["category_id"])
         if meta.debug:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info({**data, "screenshots": [path.name for path in image_paths]}))
+            logger.info(Redaction.redact_private_info({**data, "screenshots": [path.name for path in image_paths]}), extra={"markup": False})
             if not data["extra[]"]:
                 logger.info(f"{self.tracker}: [yellow]No Asian/Softcore/Censored/Transexual/Gay flag was detected; Asian torrents must be marked as Asian.[/yellow]")
             meta.tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading."

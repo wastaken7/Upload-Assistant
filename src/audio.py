@@ -117,10 +117,9 @@ def handle_atmos_channel_count(channels: int, channel_layout: str) -> str:
     # Parse the layout to count bed and height channels
     bed_channels, lfe_count, height_channels = parse_atmos_layout(channel_layout)
 
+    # Release names give only the bed layer: 7.1.4 is named 7.1, and the height channels are left out
     if height_channels > 0:
-        if lfe_count > 0:
-            return f"{bed_channels}.{lfe_count}.{height_channels}"
-        return f"{bed_channels}.0.{height_channels}"
+        return f"{bed_channels}.{lfe_count}"
     # Fallback to standard counting
     return parse_channel_layout(channels, channel_layout)
 

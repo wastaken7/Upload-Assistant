@@ -97,3 +97,32 @@ async def test_arm64_integrity_failure_does_not_install_binary_or_version_marker
     binary_dir = tmp_path / "bin" / "pesto" / "linux" / "arm64"
     assert not (binary_dir / "pesto").exists()
     assert not (binary_dir / DEPENDENCY_VERSIONS["pesto"]).exists()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_removes_previous_version_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: list[str]) -> None:
+    monkeypatch.setattr(get_pesto.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(get_pesto.platform, "machine", lambda: "x86_64")
+    folder = tmp_path / "bin" / "pesto" / "linux" / "amd64"
+    folder.mkdir(parents=True)
+    (folder / "pesto").write_bytes(b"old executable")
+    (folder / "pesto-v0.0.1").write_text("old", encoding="utf-8")
+
+    result = Path(await get_pesto.PestoBinaryManager.ensure_pesto_binary(tmp_path))
+
+    assert result.read_bytes() == PAYLOAD
+    assert sorted(p.name for p in folder.iterdir()) == sorted(["pesto", DEPENDENCY_VERSIONS["pesto"]])
+    assert len(download) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_checksum_leaves_no_temporary_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: list[str]) -> None:
+    monkeypatch.setattr(get_pesto.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(get_pesto.platform, "machine", lambda: "x86_64")
+    monkeypatch.setitem(SHA256_BY_ASSET, "pesto-linux-x86_64", "0" * 64)
+
+    with pytest.raises(Exception, match="checksum mismatch"):
+        await get_pesto.PestoBinaryManager.ensure_pesto_binary(tmp_path)
+
+    assert list((tmp_path / "bin" / "pesto" / "linux" / "amd64").iterdir()) == []
+    assert len(download) == 1

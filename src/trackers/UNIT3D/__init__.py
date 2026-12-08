@@ -3,6 +3,7 @@ import asyncio
 import json
 import platform
 import re
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -16,12 +17,15 @@ from src.cogs.redaction import Redaction
 from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
+from src.rehostimages import ImageHostPolicy
 from src.slot_rules.profile import DISC, kind_from_type_label
 from src.trackers.common import Common
 from src.trackers.naming import add_incomplete_pack_marker
 
 type QueryValue = str | int | float | bool | None
 type ParamsList = list[tuple[str, QueryValue]]
+type FilePart = tuple[str, bytes, str]
+type MultipartFiles = list[tuple[str, FilePart]]
 
 # Upper bound on per-torrent detail requests made by one duplicate search.
 MAX_TORRENT_DETAIL_REQUESTS = 10
@@ -304,11 +308,15 @@ class UNIT3D:
         return {"name": add_incomplete_pack_marker(meta.name, meta, self.tracker)}
 
     async def get_description(self, meta: Meta) -> Any:
+        # Pack screenshots are hosted while the description is built: follow the tracker's host policy.
+        policy = getattr(self, "image_host_policy", None)
         return {
             "description": await DescriptionBuilder(self.tracker, self.config).general_description_generator(
                 meta,
                 mediainfo=False,
                 nfo=False,
+                approved_image_hosts=policy.approved_image_hosts if isinstance(policy, ImageHostPolicy) else None,
+                image_host_mapping=policy.url_host_mapping if isinstance(policy, ImageHostPolicy) else None,
             )
         }
 
@@ -586,9 +594,19 @@ class UNIT3D:
 
     async def get_data(self, meta: Meta, preview: bool = False) -> dict[str, str]:
         """Build the upload form; a ``preview`` leaves out the description, MediaInfo and BDInfo."""
+        return await self._build_data(meta, preview)
+
+    async def _build_data(
+        self,
+        meta: Meta,
+        preview: bool,
+        *,
+        description_builder: Callable[[Meta], Awaitable[dict[str, str]]] | None = None,
+    ) -> dict[str, str]:
+        describe = description_builder or self.get_description
         results = await asyncio.gather(
             self.get_name(meta),
-            *(() if preview else (self.get_description(meta), self.get_mediainfo(meta), self.get_bdinfo(meta))),
+            *(() if preview else (describe(meta), self.get_mediainfo(meta), self.get_bdinfo(meta))),
             self.get_category_id(meta),
             self.get_type_id(meta),
             self.get_resolution_id(meta),
@@ -689,7 +707,7 @@ class UNIT3D:
             deferred["mediainfo"] = "Read from the MediaInfo report at upload time"
         return payload_preview.describe(self.tracker, data, await self.get_payload_specs(meta), deferred=deferred)
 
-    async def get_image_file(self, image_path: str | Path, max_size: int | None = None) -> tuple[str, bytes, str] | None:
+    async def get_image_file(self, image_path: str | Path, max_size: int | None = None) -> FilePart | None:
         """Read an image unchanged and return it with a content type verified from its signature."""
         path = Path(image_path)
         try:
@@ -723,8 +741,8 @@ class UNIT3D:
         extension, media_type = image_type
         return (f"{path.stem}{extension}", image_bytes, media_type)
 
-    async def get_additional_files(self, meta: Meta) -> dict[str, tuple[str, bytes, str]]:
-        files: dict[str, tuple[str, bytes, str]] = {}
+    async def get_additional_files(self, meta: Meta) -> dict[str, FilePart]:
+        files: dict[str, FilePart] = {}
         base_dir = meta.base_dir
         uuid = meta.uuid
         specified_dir = Path(base_dir) / "tmp" / uuid
@@ -753,15 +771,19 @@ class UNIT3D:
 
         return files
 
+    async def get_upload_payload(self, meta: Meta) -> tuple[dict[str, str], MultipartFiles]:
+        """Build form fields and file parts, allowing trackers to repeat multipart names."""
+        return await self.get_data(meta), list((await self.get_additional_files(meta)).items())
+
     async def upload(self, meta: Meta) -> bool:
-        data = payload_preview.apply_payload_edits(meta, self.tracker, await self.get_data(meta))
+        fields, attachments = await self.get_upload_payload(meta)
+        data = payload_preview.apply_payload_edits(meta, self.tracker, fields)
         torrent_file_path = await self.common.get_base_torrent_path(meta, self.tracker, self.tracker_config)
         if torrent_file_path is None:
             raise FileNotFoundError("No selected base torrent is available")
         async with aiofiles.open(torrent_file_path, "rb") as f:
             torrent_bytes = await f.read()
-        files = {"torrent": ("torrent.torrent", torrent_bytes, "application/x-bittorrent")}
-        files.update(await self.get_additional_files(meta))
+        files = [("torrent", ("torrent.torrent", torrent_bytes, "application/x-bittorrent")), *attachments]
         headers = {
             "User-Agent": f"{meta.ua_name} {meta.current_version} ({platform.system()} {platform.release()})",
             "authorization": f"Bearer {self.api_key}",
@@ -858,7 +880,7 @@ class UNIT3D:
                 return True
         else:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info(data))
+            logger.info(Redaction.redact_private_info(data), extra={"markup": False})
             meta.tracker_status[self.tracker]["status_message"] = f"Debug mode enabled, not uploading: {self.tracker}."
             await self.common.create_torrent_for_upload(
                 meta,

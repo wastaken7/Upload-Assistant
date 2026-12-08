@@ -17,6 +17,7 @@ from src.clients import Clients
 from src.meta import Meta
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, single_file_content_path, tracker_directory
 from src.torrent_clients.qbittorrent import _link_torrent_files, create_cross_seed_links
+from src.torrent_clients.rtorrent import rtorrent_quote
 
 
 @pytest.mark.asyncio
@@ -25,6 +26,7 @@ async def test_qbittorrent_rejects_mismatched_loose_file_root_without_linking(tm
     downloads.mkdir()
     video = downloads / "fictional.mkv"
     video.write_bytes(b"fictional video")
+    (downloads / "other.mkv").write_bytes(b"another fictional video")
     torrent = Torrent(path=downloads)
     torrent.name = "Fictional.Movie.2025"
     torrent.generate()
@@ -33,6 +35,55 @@ async def test_qbittorrent_rejects_mismatched_loose_file_root_without_linking(tm
     with patch.object(client, "init_qbittorrent_client", AsyncMock()) as init_client, pytest.raises(ValueError, match="does not match source directory"):
         await client.qbittorrent(str(video), torrent, str(tmp_path), str(tmp_path), {}, "", meta.filelist, meta, "EXAMPLE")
     init_client.assert_not_awaited()
+
+
+EPISODE = "Show.S01E01.720p.WEB-DL.DDP5.1.H.264-GRP"
+
+
+def wrapped_episode(tmp_path: Path, *, in_folder: bool) -> tuple[Path, Path, Torrent]:
+    """An episode file, loose or in its own folder, and its torrent with a top-level folder."""
+    folder = tmp_path / "downloads" / EPISODE if in_folder else tmp_path / "downloads"
+    folder.mkdir(parents=True)
+    video = folder / f"{EPISODE}.mkv"
+    video.write_bytes(b"fictional episode")
+    generated = Torrent(path=video)
+    generated.generate()
+    generated.write(tmp_path / "single.torrent")
+    single = Torrent.read(tmp_path / "single.torrent")
+    info = single.metainfo["info"]
+    info["files"] = [{"length": info.pop("length"), "path": [video.name]}]
+    info["name"] = EPISODE
+    single.write(tmp_path / "wrapped.torrent")
+    return folder, video, Torrent.read(tmp_path / "wrapped.torrent")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_proxy", [False, True])
+async def test_qbittorrent_seeds_a_folder_wrapped_loose_file_in_place(tmp_path, use_proxy):
+    downloads, video, torrent = wrapped_episode(tmp_path, in_folder=False)
+    meta = Meta({"path": str(video), "filelist": [str(video)], "isdir": False})
+    client = Clients({"TRACKERS": {"EXAMPLE": {}}})
+    add = AsyncMock()
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: [{"hash": torrent.infohash}])),
+        post=AsyncMock(return_value=SimpleNamespace(status_code=200)),
+        aclose=AsyncMock(),
+    )
+    config = {"content_layout": "Original", **({"qui_proxy_url": "https://qbit.invalid"} if use_proxy else {})}
+    with (
+        patch.object(client, "init_qbittorrent_client", AsyncMock(return_value=object())),
+        patch.object(client, "_add_torrent_direct", add),
+        patch.object(client, "_add_torrent_via_proxy", add),
+        patch.object(client, "retry_qbt_operation", AsyncMock(return_value=[object()])),
+        patch.object(client, "create_ssl_context_for_client", return_value=None),
+        patch("src.torrent_clients.qbittorrent.httpx.AsyncClient", return_value=session),
+    ):
+        await client.qbittorrent(str(video), torrent, str(tmp_path), str(tmp_path), config, "", meta.filelist, meta, "EXAMPLE")
+
+    add.assert_awaited_once()
+    payload = add.call_args.args[3] if use_proxy else add.call_args.args[2]
+    assert Path(payload["savepath"] if use_proxy else payload["save_path"]) == downloads
+    assert payload["contentLayout" if use_proxy else "content_layout"] == "NoSubfolder"
 
 
 @pytest.mark.asyncio
@@ -248,6 +299,13 @@ def test_rtorrent_coerce_str_list_parses_stringified_paths() -> None:
     assert coerce_str_list("['/local', '/remote']") == ["/local", "/remote"]
 
 
+def test_rtorrent_quote_keeps_a_release_name_with_spaces_in_one_value() -> None:
+    path = "/downloads/Example Film (2026) (2160p WEB-DL H265 DV HDR DDP Atmos 5.1 English - TESTGROUP)"
+
+    assert rtorrent_quote(path) == f'"{path}"'
+    assert rtorrent_quote('/media/"Quoted" \\ Name') == '"/media/\\"Quoted\\" \\\\ Name"'
+
+
 def test_rtorrent_keeps_multifile_release_directory_as_base(tmp_path: Path) -> None:
     for category in ("BOOK", "GAME"):
         release_dir = tmp_path / category
@@ -297,7 +355,87 @@ def test_rtorrent_keeps_multifile_release_directory_as_base(tmp_path: Path) -> N
                 "TRACKER",
             )
 
-        assert start_verbose.call_args.args[2] == f"d.directory_base.set={release_dir}"
+        assert start_verbose.call_args.args[2] == f"d.directory_base.set={rtorrent_quote(str(release_dir))}"
+
+
+@pytest.mark.parametrize("in_folder", [False, True])
+def test_deluge_seeds_a_folder_wrapped_single_file_in_place(tmp_path: Path, in_folder: bool) -> None:
+    folder, video, torrent = wrapped_episode(tmp_path, in_folder=in_folder)
+    deluge = Mock(connected=True)
+    client = {"deluge_url": "localhost", "deluge_port": "58846", "deluge_user": "user", "deluge_pass": "pass"}
+    with patch("src.torrent_clients.deluge.DelugeRPCClient", return_value=deluge):
+        Clients({}).deluge(str(folder if in_folder else video), str(tmp_path / "wrapped.torrent"), torrent, str(tmp_path), str(tmp_path), client, [str(video)])
+
+    options = deluge.call.call_args.args[3]
+    if in_folder:
+        assert options == {"seed_mode": True, "download_location": folder.parent.as_posix()}
+    else:
+        assert options == {"seed_mode": True, "download_location": folder.as_posix(), "mapped_files": {0: video.name}}
+
+
+@pytest.mark.parametrize("in_folder", [False, True])
+def test_transmission_seeds_a_folder_wrapped_single_file_in_place(tmp_path: Path, in_folder: bool) -> None:
+    folder, video, torrent = wrapped_episode(tmp_path, in_folder=in_folder)
+    transmission = Mock()
+    client = {"transmission_protocol": "http", "transmission_host": "localhost", "transmission_port": "9091", "transmission_username": "", "transmission_password": ""}
+    with patch("src.torrent_clients.transmission.transmission_rpc.Client", return_value=transmission):
+        Clients({}).transmission(str(folder if in_folder else video), torrent, str(tmp_path), str(tmp_path), client, Meta({"filelist": [str(video)]}))
+
+    download_dir = transmission.add_torrent.call_args.kwargs["download_dir"]
+    if in_folder:
+        assert download_dir == folder.parent.as_posix()
+        assert sorted(path.name for path in folder.iterdir()) == [video.name]
+    else:
+        assert download_dir == folder.as_posix()
+        assert (folder / EPISODE / video.name).samefile(video)
+
+
+def test_deluge_and_transmission_map_a_torrent_folder_that_is_the_local_path(tmp_path: Path) -> None:
+    folder, video, torrent = wrapped_episode(tmp_path, in_folder=True)
+    deluge = Mock(connected=True)
+    transmission = Mock()
+    deluge_client = {"deluge_url": "localhost", "deluge_port": "58846", "deluge_user": "user", "deluge_pass": "pass"}
+    transmission_client = {
+        "transmission_protocol": "http",
+        "transmission_host": "localhost",
+        "transmission_port": "9091",
+        "transmission_username": "",
+        "transmission_password": "",
+    }
+    with (
+        patch("src.torrent_clients.deluge.DelugeRPCClient", return_value=deluge),
+        patch("src.torrent_clients.transmission.transmission_rpc.Client", return_value=transmission),
+    ):
+        Clients({}).deluge(str(folder), str(tmp_path / "wrapped.torrent"), torrent, str(folder), f"/remote/{EPISODE}", deluge_client, [str(video)])
+        Clients({}).transmission(str(folder), torrent, str(folder), f"/remote/{EPISODE}", transmission_client, Meta({"filelist": [str(video)]}))
+
+    assert deluge.call.call_args.args[3]["download_location"] == "/remote"
+    assert transmission.add_torrent.call_args.kwargs["download_dir"] == "/remote"
+
+
+def test_rtorrent_seeds_a_folder_wrapped_loose_file_from_its_directory(tmp_path: Path) -> None:
+    downloads, video, torrent = wrapped_episode(tmp_path, in_folder=False)
+    start_verbose = Mock()
+    rtorrent_server = SimpleNamespace(load=SimpleNamespace(start_verbose=start_verbose))
+    meta = Meta({"category": "TV", "filelist": [str(video)], "path": str(video)})
+    with (
+        patch("src.torrent_clients.rtorrent.xmlrpc.client.Server", return_value=rtorrent_server),
+        patch("src.torrent_clients.rtorrent.time.sleep"),
+    ):
+        Clients({}).rtorrent(
+            str(video),
+            str(tmp_path / "wrapped.torrent"),
+            torrent,
+            meta,
+            str(tmp_path),
+            str(tmp_path),
+            {"linking": None, "rtorrent_label": None, "rtorrent_url": "https://rtorrent.invalid"},
+            "TRACKER",
+        )
+
+    assert start_verbose.call_args.args[2] == f"d.directory_base.set={rtorrent_quote(downloads.as_posix())}"
+    resume = bencode.bread(start_verbose.call_args.args[1])
+    assert len(resume["libtorrent_resume"]["files"]) == 1
 
 
 def test_tracker_directory_falls_back_to_tracker_name() -> None:

@@ -12,7 +12,7 @@ import aiofiles
 import cli_ui
 from rich.markup import escape
 
-from src import confirm_options, payload_preview, trump_reports, upload_history, webui_events
+from src import confirm_options, notifications, payload_preview, trump_reports, upload_history, webui_events
 from src.audible import resolve_audible_url
 from src.bdinfo_comparator import compare_bdinfo, has_bdinfo_content
 from src.cleanup import cleanup_manager
@@ -1040,6 +1040,9 @@ class UploadHelper:
             return True
         if bool(self.default_config.get("sfx_on_prompt", True)):
             play_prompt_sound()
+        # Only runs nobody is watching in a terminal: the WebUI, or --unattended with --unattended-confirm.
+        if webui_events.enabled() or meta.unattended:
+            notifications.notify_waiting_for_input(meta, self.config)
 
         if meta.is_disc:
             meta.keep_folder = False

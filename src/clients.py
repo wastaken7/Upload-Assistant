@@ -153,11 +153,11 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
             return
 
         inject_clients: list[str] = []
-        client_value = meta.client
-        if isinstance(client_value, str) and client_value != "none":
-            inject_clients = [client_value]
+        requested_clients = meta.requested_clients()
+        if requested_clients:
+            inject_clients = requested_clients
             logger.debug(f"[cyan]DEBUG: Using client from meta: {inject_clients}[/cyan]")
-        elif client_value == "none":
+        elif meta.client == "none":
             logger.debug("[cyan]DEBUG: meta client is 'none', skipping adding to client[/cyan]")
             return
         else:
@@ -230,7 +230,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     # when a one-video folder was turned into a single-file torrent.
                     content_path = single_file_content_path(meta.path, torrent.name, torrent.mode == "singlefile", meta.filelist)
                     if torrent_client.lower() == "deluge":
-                        self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client)
+                        self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client, meta.filelist)
                     else:
                         self.transmission(content_path, torrent, local_path, remote_path, client, meta)
                 elif torrent_client.lower() == "watch":
@@ -301,9 +301,9 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         """Collect and register reusable variants from every configured search client."""
         if meta.get("skip_auto_torrent", False):
             return []
-        requested = meta.client
-        if isinstance(requested, str) and requested != "none":
-            client_names = [requested]
+        requested = meta.requested_clients()
+        if requested:
+            client_names = requested
         else:
             default_cfg = self.config.get("DEFAULT")
             configured: object = default_cfg.get("searching_client_list", []) if _is_str_dict(default_cfg) else []
@@ -396,9 +396,9 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         default_torrent_client = cast(str, self.config["DEFAULT"]["default_torrent_client"])
 
         clients_to_search: list[str]
-        meta_client = meta.client
-        if isinstance(meta_client, str) and meta_client != "none":
-            clients_to_search = [meta_client]
+        requested_clients = meta.requested_clients()
+        if requested_clients:
+            clients_to_search = requested_clients
             logger.debug(f"[cyan]DEBUG: Using client from meta: {clients_to_search}[/cyan]")
         else:
             searching_list = self.config["DEFAULT"].get("searching_client_list", [])

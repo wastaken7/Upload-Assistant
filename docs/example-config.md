@@ -75,7 +75,7 @@ Important gotchas:
 
 Order matters: `img_host_1` is primary, later hosts are fallbacks.
 
-- `img_host_1`..`img_host_5` (str): Image host names. Valid examples include `catbox`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
+- `img_host_1`..`img_host_5` (str): Image host names. Valid examples include `catbox`, `freeimage`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
 - `smart_image_host_selection` (bool, default `true`): Before uploads begin, prefer the first configured host accepted by every selected tracker that declares an image-host policy. Set it to `false` to retain the former per-tracker selection behavior. If there is no common host, normal per-tracker fallback and rehosting behavior is retained.
 - `image_upload_concurrency` (int): Maximum number of image uploads running at once. Set to `0` to use the image host default.
 - `image_upload_delay` (float): Minimum delay in seconds between starting image uploads.
@@ -85,6 +85,7 @@ Order matters: `img_host_1` is primary, later hosts are fallbacks.
 - `catbox_userhash` (str): Optional Catbox userhash. Leave blank for anonymous uploads.
 
 - `imgbb_api` (str): API key for imgbb.
+- `freeimage_api` (str): API key from your own freeimage.host account. Uploads are public and the host does not guarantee they stay online.
 - `lostimg_api` (str): API key for lostimg.
 - `lensdump_api` (str): API key for lensdump.
 - `ptscreens_api` (str): API key for ptscreens.
@@ -348,6 +349,13 @@ Implementation notes:
 - `post_upload_hooks` (list[str]): Trusted Python scripts in `STATE_DIR/custom_hooks` (Docker: `/state/custom_hooks`) to run after each item's upload flow. Each receives final metadata as JSON on standard input; its output is shown in the terminal.
 - `post_upload_inprocess_hooks` (list[str]): Trusted hooks in the same folder, loaded into Upload Assistant and called as `on_upload_finished(meta, config)`. They receive deep copies and can use the project logger directly.
 - `post_upload_hook_timeout` (number): Maximum seconds for each subprocess post-upload hook; defaults to 30. A failed hook does not fail the upload.
+- `notifications_enabled` (bool, default `False`): Send alerts to the configured notification services. See [Notifications](notifications.md).
+- `notification_events` (list[str]): Events to send: `upload_success` (not sent in `--debug` runs), `upload_failed`, `dupes_found` and `waiting_for_input` (WebUI and `--unattended --unattended-confirm` runs only).
+- `notification_timeout` (number, default `10`): Maximum seconds for each alert request, up to 30. Alerts are sent in the background and never affect the upload.
+- `notify_discord_webhook_url` (str): Discord webhook URL.
+- `notify_telegram_bot_token` / `notify_telegram_chat_id` (str): Telegram bot token and the chat to send to.
+- `notify_ntfy_server` / `notify_ntfy_topic` / `notify_ntfy_token` (str): ntfy server (default `https://ntfy.sh`), topic, and optional access token.
+- `notify_pushover_user_key` / `notify_pushover_app_token` (str): Pushover user key and application API token.
 - `show_upload_duration` (bool): Print how long each tracker upload took.
 - `print_tracker_messages` (bool): Print tracker API messages returned during upload.
 - `print_tracker_links` (bool): Print direct torrent links after upload.

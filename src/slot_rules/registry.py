@@ -22,6 +22,7 @@ from src.slot_rules.trackers.hdtorrents import HDTorrentsSlotRules
 from src.slot_rules.trackers.lst import LstSlotRules
 from src.slot_rules.trackers.luminarr import LuminarrSlotRules
 from src.slot_rules.trackers.orpheus import SLOT_DECISION_KEY as ORPHEUS_SLOT_DECISION_KEY
+from src.slot_rules.trackers.seedcore import SLOT_DECISION_KEY as SEEDCORE_SLOT_DECISION_KEY
 from src.slot_rules.trackers.simple import DreadVaultSlotRules, MTeamSlotRules, SeedpoolSlotRules, TorrentLeechSlotRules
 from src.slot_rules.trackers.ulcx import UlcxSlotRules
 from src.slot_rules.trackers.webproviders import HomieHelpDeskSlotRules, SkipTheCommercialsSlotRules
@@ -55,6 +56,8 @@ SLOT_RULES: dict[str, type[SlotRules]] = {
 SLOT_CATEGORIES = frozenset({"MOVIE", "TV"})
 # Music trackers store their decision in meta under this key while searching.
 MUSIC_SLOT_RULES = {"ORPHEUS": ORPHEUS_SLOT_DECISION_KEY}
+# Trackers that ask the site's own slot check during the search.
+SITE_SLOT_DECISIONS = {"SEEDCORE": SEEDCORE_SLOT_DECISION_KEY}
 
 
 def slot_rules_enabled(config: Mapping[str, Any]) -> bool:
@@ -98,6 +101,9 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
         # The music tracker evaluates its own release group during the search.
         stored = meta.get(MUSIC_SLOT_RULES[tracker])
         return stored if meta.category == "MUSIC" and slot_rules_enabled(config) and isinstance(stored, SlotDecision) else None
+    if tracker in SITE_SLOT_DECISIONS:
+        stored = meta.get(SITE_SLOT_DECISIONS[tracker])
+        return stored if slot_rules_apply(meta, config) and isinstance(stored, SlotDecision) else None
     rules_cls = SLOT_RULES.get(tracker)
     if rules_cls is None or not slot_rules_apply(meta, config):
         return None

@@ -21,6 +21,7 @@ from web_ui.request_utils import _request_cookie_text, _request_form_text, _requ
 from web_ui.routes import account as routes_account
 from web_ui.routes import browse as routes_browse
 from web_ui.routes import config as routes_config
+from web_ui.routes import debug as routes_debug
 from web_ui.routes import history as routes_history
 from web_ui.routes import pages as routes_pages
 from web_ui.routes import review as routes_review
@@ -203,12 +204,14 @@ def _require_auth_for_webui():  # pyright: ignore[reportUnusedFunction]
                 if username:
                     g.username = username
             return None
+        # Only rejected credentials count towards the IP blacklist. A request that sent
+        # none (a logged-out tab still polling, an expired session) is not a guess, and
+        # counting it would lock the owner out of the login page.
+        if _request_header("Authorization"):
+            _handle_failed_auth(client_ip)
         # If request accepts HTML (browser), redirect to login; else 401 for API clients
         if "text/html" in (_request_header("Accept") or ""):
-            if _request_header("Authorization"):
-                _handle_failed_auth(client_ip)
             return redirect(url_for("pages.login_page"))
-        _handle_failed_auth(client_ip)
         return jsonify({"error": "Authentication required", "success": False}), 401
 
     # For web routes
@@ -360,6 +363,7 @@ for _blueprint in (
     routes_account.bp,
     routes_system.bp,
     routes_history.bp,
+    routes_debug.bp,
     routes_config.bp,
     routes_trackers.bp,
     routes_browse.bp,
@@ -367,6 +371,12 @@ for _blueprint in (
     routes_sessions.bp,
 ):
     app.register_blueprint(_blueprint)
+
+
+@app.context_processor
+def _inject_debug_tools_flag():  # pyright: ignore[reportUnusedFunction]
+    """Tell every page whether to show the Debug section in its navigation."""
+    return {"ua_debug_tools": routes_debug.debug_tools_on()}
 
 
 # Startup notices: shared seedboxes expose group/world-readable credentials to
@@ -380,6 +390,17 @@ with contextlib.suppress(Exception):
             + ". Restrict them with 'chmod 600 <file>' (or 'chmod 700' on their directory).",
             markup=False,
         )
+with contextlib.suppress(Exception):
+    # The account file location depends on platform, container and
+    # XDG_CONFIG_HOME, so print the real path for password resets. Print it
+    # on first run too: the account is created later in this same run, and
+    # the login page's reset help points to this line.
+    console.print(
+        f"WebUI account file: {context_mod.cfg_dir / 'webui_auth.json'} (stop Upload Assistant and delete it to reset a forgotten password)",
+        markup=False,
+        soft_wrap=True,
+    )
+# Separate block: a failed print must not skip the first-run setup code.
 with contextlib.suppress(Exception):
     if _load_user_record() is None:
         _first_run_setup_code()

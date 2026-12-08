@@ -54,3 +54,17 @@ def test_torrenthr_checks_image_host_policy() -> None:
     meta = Meta(category="MOVIE")
     asyncio.run(check_tracker_image_hosts(meta, tracker))
     tracker.rehost_images_manager.check_policy.assert_awaited_once_with(meta, "TORRENTHR", tracker.image_host_policy)
+
+
+def test_torrenthr_description_follows_image_host_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    async def generator(_builder: object, _meta: Meta, **kwargs: object) -> str:
+        calls.append((kwargs["approved_image_hosts"], kwargs["image_host_mapping"]))
+        return ""
+
+    monkeypatch.setattr("src.trackers.UNIT3D.DescriptionBuilder.general_description_generator", generator)
+    tracker = _tracker()
+    asyncio.run(tracker.get_description(Meta()))
+
+    assert calls == [(("thrimg",), tracker.image_host_policy.url_host_mapping)]

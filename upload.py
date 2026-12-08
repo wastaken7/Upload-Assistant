@@ -92,7 +92,7 @@ from rich.markup import escape
 
 from bin.get_ffmpeg import FfmpegBinaryManager
 from bin.get_mkbrr import MkbrrBinaryManager
-from src import trump_reports, upload_history, webui_events
+from src import notifications, trump_reports, upload_history, webui_events
 from src.add_comparison import ComparisonManager
 from src.app_paths import CODE_DIR, STATE_DIR
 from src.args import Args, cli_argument_catalog, cli_option_choices, read_paths_from_stdin
@@ -1683,8 +1683,16 @@ async def _process_meta_screens(
             # Remote images can be reviewed in the WebUI.  Replacements and
             # additions remain local until this normal hosting stage, even if
             # the original remote list already satisfies the cutoff.
-            needs_shared_image_host = any(tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images for tracker in meta.trackers)
-            if (len(meta.image_list) < cutoff or reviewed_uploads) and meta.skip_imghost_upload is False and meta.category not in ("GAME", "MUSIC") and needs_shared_image_host:
+            needs_shared_image_host = any(
+                tracker != "PEERGARDEN" and (tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images) for tracker in meta.trackers
+            )
+            needs_review_image_host = "PEERGARDEN" in meta.trackers and bool(reviewed_uploads)
+            if (
+                (needs_shared_image_host or needs_review_image_host)
+                and (len(meta.image_list) < cutoff or reviewed_uploads)
+                and meta.skip_imghost_upload is False
+                and meta.category not in ("GAME", "MUSIC")
+            ):
                 # Validate and (if needed) rehost images to tracker-approved hosts before uploading any new screenshots.
                 trackers_with_image_host_requirements = {
                     "BEYONDHD",
@@ -1698,7 +1706,18 @@ async def _process_meta_screens(
                     "TVCHAOSUK",
                 }
 
-                relevant_trackers = [t for t in cast(list[Any], meta.trackers) if isinstance(t, str) and t in trackers_with_image_host_requirements and t in tracker_class_map]
+                # Trackers skipped at the dupe check (or declined) do not get their images rehosted.
+                # A tracker with no recorded status is kept, as is every tracker of a manual run.
+                status_map = cast(dict[str, Any], meta.tracker_status or {})
+                manual_run = "MANUAL" in cast(list[Any], meta.trackers)
+                upload_targets = [
+                    t
+                    for t in cast(list[Any], meta.trackers)
+                    if isinstance(t, str)
+                    and t not in {"MANUAL", "USENET"}
+                    and (manual_run or t not in status_map or bool(cast(dict[str, Any], status_map[t]).get("upload", False)))
+                ]
+                relevant_trackers = [t for t in upload_targets if t in trackers_with_image_host_requirements and t in tracker_class_map]
 
                 # Prefer a configured host accepted by all relevant trackers.  If that is
                 # not possible, keep processing the compatible trackers and skip only
@@ -1763,11 +1782,21 @@ async def _process_meta_screens(
                             if common_configured_hosts:
                                 allowed_hosts = common_configured_hosts
                             else:
-                                configured_host_set = set(configured_hosts)
+                                approved_by_tracker = dict(zip(relevant_trackers, approved_sets, strict=True))
+                                # A tracker can rehost with its own image settings (DigitalCore's
+                                # force_rehost_images adds ShareX), so those hosts count too.
+                                hosts_by_tracker: dict[str, list[str]] = {}
+                                for tracker_name in relevant_trackers:
+                                    tracker_hosts = list(configured_hosts)
+                                    own_config = getattr(getattr(tracker_instances[tracker_name], "rehost_images_manager", None), "default_config", None)
+                                    if isinstance(own_config, dict):
+                                        for host_index in range(1, 10):
+                                            own_host = cast(dict[str, Any], own_config).get(f"img_host_{host_index}")
+                                            if own_host and str(own_host) not in tracker_hosts:
+                                                tracker_hosts.append(str(own_host))
+                                    hosts_by_tracker[tracker_name] = tracker_hosts
                                 incompatible_trackers = [
-                                    tracker_name
-                                    for tracker_name, approved_hosts in zip(relevant_trackers, approved_sets, strict=True)
-                                    if not approved_hosts & configured_host_set
+                                    tracker_name for tracker_name in relevant_trackers if not approved_by_tracker[tracker_name] & set(hosts_by_tracker[tracker_name])
                                 ]
 
                                 if incompatible_trackers:
@@ -1788,6 +1817,14 @@ async def _process_meta_screens(
                                         "[yellow]No single configured image host supports every remaining tracker. "
                                         "Compatible trackers will use their own configured image-host fallback when needed.[/yellow]"
                                     )
+                                    # When every upload target has host rules, a host none of them accepts
+                                    # would only be rehosted away: start on the first tracker's host instead.
+                                    if all(t in trackers_with_image_host_requirements for t in upload_targets):
+                                        first_hosts = [h for h in hosts_by_tracker[relevant_trackers[0]] if h in approved_by_tracker[relevant_trackers[0]]]
+                                        current_host = str(meta.imghost or config["DEFAULT"].get("img_host_1") or "")
+                                        if first_hosts and not any(current_host in approved for approved in approved_by_tracker.values()):
+                                            logger.debug(f"[cyan]Image host debug: no target accepts '{current_host}'; starting on '{first_hosts[0]}'.[/cyan]")
+                                            meta.imghost = first_hosts[0]
 
                             # Prefer the user-selected host if it's valid for all relevant trackers; otherwise
                             # fall back to the first common configured host by config priority (img_host_1..img_host_9).
@@ -1816,51 +1853,52 @@ async def _process_meta_screens(
                     logger.debug(
                         f"[cyan]Image host debug: pre-upload_screens meta.imghost={meta.imghost} image_list={len(image_list_for_debug)} cutoff={meta.cutoff} screens={meta.screens}[/cyan]"
                     )
-                return_dict: dict[str, Any] = {}
                 try:
-                    default_cfg_obj = config.get("DEFAULT", {})
-                    default_cfg = cast(dict[str, Any], default_cfg_obj) if isinstance(default_cfg_obj, dict) else {}
-                    min_successful_uploads = int(default_cfg.get("min_successful_image_uploads", 3))
-                    if meta.category == "BOOK":
-                        meta.screens, min_successful_uploads = book_screens(meta, min_successful_uploads)
-                    elif meta.category == "XXX":
-                        min_successful_uploads = xxx_min_successful_uploads(meta, min_successful_uploads)
+                    if needs_shared_image_host:
+                        return_dict: dict[str, Any] = {}
+                        default_cfg_obj = config.get("DEFAULT", {})
+                        default_cfg = cast(dict[str, Any], default_cfg_obj) if isinstance(default_cfg_obj, dict) else {}
+                        min_successful_uploads = int(default_cfg.get("min_successful_image_uploads", 3))
+                        if meta.category == "BOOK":
+                            meta.screens, min_successful_uploads = book_screens(meta, min_successful_uploads)
+                        elif meta.category == "XXX":
+                            min_successful_uploads = xxx_min_successful_uploads(meta, min_successful_uploads)
 
-                    host_order: list[str] = []
-                    for host_index in range(1, 10):
-                        host_key = f"img_host_{host_index}"
-                        host = default_cfg.get(host_key)
-                        if host and host not in host_order:
-                            host_str = str(host)
-                            if allowed_hosts is None or host_str in allowed_hosts:
-                                host_order.append(host_str)
+                        host_order: list[str] = []
+                        for host_index in range(1, 10):
+                            host_key = f"img_host_{host_index}"
+                            host = default_cfg.get(host_key)
+                            if host and host not in host_order:
+                                host_str = str(host)
+                                if allowed_hosts is None or host_str in allowed_hosts:
+                                    host_order.append(host_str)
 
-                    current_img_host = str(meta.imghost or default_cfg.get("img_host_1") or "")
-                    if current_img_host and current_img_host not in host_order and (allowed_hosts is None or current_img_host in allowed_hosts):
-                        host_order.insert(0, current_img_host)
+                        current_img_host = str(meta.imghost or default_cfg.get("img_host_1") or "")
+                        if current_img_host and current_img_host not in host_order and (allowed_hosts is None or current_img_host in allowed_hosts):
+                            host_order.insert(0, current_img_host)
 
-                    if not host_order and allowed_hosts:
-                        host_order = list(allowed_hosts)
+                        if not host_order and allowed_hosts:
+                            host_order = list(allowed_hosts)
 
-                    start_index = host_order.index(current_img_host) if current_img_host in host_order else 0
-                    image_list_count = 0
+                        start_index = host_order.index(current_img_host) if current_img_host in host_order else 0
+                        image_list_count = 0
 
-                    for idx in range(start_index, len(host_order)):
-                        meta.imghost = host_order[idx]
-                        await uploadscreens_manager.upload_screens(meta, meta.screens, 1, 0, meta.screens, [], return_dict=return_dict, allowed_hosts=allowed_hosts)
-                        image_list_count = len(meta.image_list or [])
-                        logger.debug(f"[cyan]Image host debug: post-upload_screens image_list={image_list_count}[/cyan]")
+                        for idx in range(start_index, len(host_order)):
+                            meta.imghost = host_order[idx]
+                            await uploadscreens_manager.upload_screens(meta, meta.screens, 1, 0, meta.screens, [], return_dict=return_dict, allowed_hosts=allowed_hosts)
+                            image_list_count = len(meta.image_list or [])
+                            logger.debug(f"[cyan]Image host debug: post-upload_screens image_list={image_list_count}[/cyan]")
 
-                        if image_list_count >= min_successful_uploads:
-                            break
+                            if image_list_count >= min_successful_uploads:
+                                break
 
-                        if idx + 1 < len(host_order):
-                            logger.info(
-                                f"[yellow]Only {image_list_count} images uploaded; minimum is {min_successful_uploads}. Switching to next host: {host_order[idx + 1]}[/yellow]"
-                            )
+                            if idx + 1 < len(host_order):
+                                logger.info(
+                                    f"[yellow]Only {image_list_count} images uploaded; minimum is {min_successful_uploads}. Switching to next host: {host_order[idx + 1]}[/yellow]"
+                                )
 
-                    if image_list_count < min_successful_uploads:
-                        raise Exception(f"Minimum of {min_successful_uploads} successful image uploads required, but only {image_list_count} were uploaded.")
+                        if image_list_count < min_successful_uploads:
+                            raise Exception(f"Minimum of {min_successful_uploads} successful image uploads required, but only {image_list_count} were uploaded.")
 
                     if reviewed_uploads:
                         from src.screenshot_review import apply_staged_remote_uploads
@@ -1884,6 +1922,9 @@ async def _process_meta_screens(
                             uploaded_review_images,
                             reviewed_uploads,
                         )
+                        if needs_review_image_host:
+                            # Include explicit additions when PeerGarden uses the reviewed hosted set.
+                            meta.screens = max(meta.screens, len(meta.image_list))
 
                     # Now that image_list exists, populate tracker-specific keys (and only reupload if required)
                     for tracker_name in relevant_trackers:
@@ -2003,6 +2044,25 @@ def _randomized_torrents_possible(meta: Meta, base_torrent: Path | None) -> bool
     return base_torrent is not None or not meta.nohash
 
 
+def _restrict_to_retry_trackers(meta: Meta) -> None:
+    """Keep a Web UI tracker retry to the trackers it retries.
+
+    Release overrides (user-args.json) applied during prep may select trackers
+    again, including ones whose upload already succeeded; a retry must not
+    upload to those a second time.
+    """
+    retry_trackers = webui_events.retry_trackers()
+    if not retry_trackers:
+        return
+    raw_trackers: list[str] | str = meta.trackers or []
+    trackers = [str(t).strip().upper() for t in (raw_trackers.split(",") if isinstance(raw_trackers, str) else raw_trackers) if str(t).strip()]
+    kept = [tracker for tracker in trackers if tracker in retry_trackers]
+    dropped = [tracker for tracker in trackers if tracker not in retry_trackers]
+    if dropped:
+        logger.info(f"[yellow]Retry limited to {', '.join(kept) or 'no trackers'}; not uploading again to {', '.join(dropped)}.[/yellow]")
+    meta.trackers = kept
+
+
 async def process_meta(meta: Meta, base_dir: str) -> bool:
     """Process the metadata for each queued path."""
     if not meta.imghost:
@@ -2062,6 +2122,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         for tracker in remove_list:
             if tracker in meta.trackers:
                 meta.trackers.remove(tracker)
+    _restrict_to_retry_trackers(meta)
 
     # The category is final after gather_prep.  Remove incompatible trackers
     # before generating tracker-specific names, prompting for confirmation, or
@@ -2122,6 +2183,8 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         return False
 
     webui_events.stage("confirm", "done")
+    # Edits at the confirmation re-run prep, so apply the retry limit again.
+    _restrict_to_retry_trackers(meta)
 
     meta.client_skipped_trackers = []
     if meta.remove_trackers:
@@ -2668,6 +2731,7 @@ async def _execute_upload_flows(
                 from src.usenetcreate import (
                     apply_episode_upload_summary,
                     build_usenet_indexer_metas,
+                    mark_usenet_post_failed,
                     prepare_and_upload_usenet,
                     prepare_usenet_episode_screenshots,
                     select_usenet_indexers_for_submission,
@@ -2792,19 +2856,19 @@ async def _execute_upload_flows(
                                     logger.info(f"  [cyan]{episode_name}[/cyan]: {', '.join(results)}")
                     else:
                         logger.info("[bold red]Usenet upload failed.[/bold red]")
-                        status_map = meta.tracker_status
-                        for t in selected_usenet_trackers:
-                            status_map.setdefault(t, {})["status_message"] = "data error: Usenet upload failed, NZB missing"
-                            status_map[t]["upload"] = False
+                        # Only indexers that were to get the NZB failed; duplicates and skips keep their result
+                        mark_usenet_post_failed(meta.tracker_status, [*pack_usenet_trackers, *episode_usenet_trackers])
                 except Exception as e:
                     logger.info(f"[bold red]Error in Usenet upload pipeline: {e}[/bold red]")
                     import traceback
 
                     logger.info(traceback.format_exc())
-                    status_map = meta.tracker_status
-                    for t in selected_usenet_trackers:
-                        status_map.setdefault(t, {})["status_message"] = f"data error: Usenet upload failed: {e}"
-                        status_map[t]["upload"] = False
+                    # Same as a missing NZB: a failed result for the indexers that were to get it
+                    mark_usenet_post_failed(
+                        meta.tracker_status,
+                        [*pack_usenet_trackers, *episode_usenet_trackers],
+                        f"data error: Usenet upload failed: {e}",
+                    )
                 finally:
                     if not meta.debug:
                         for artifact_dir in episode_artifact_dirs:
@@ -3418,8 +3482,8 @@ async def do_the_thing(base_dir: str) -> None:
                         tracker_status = tracker_status_map.get(tracker, {})
                         if tracker_status.get("upload") is not True:
                             logger.debug(f"[yellow]{tracker} was previously marked to skip upload. Skipping double dupe check.[/yellow]")
+                            # Its status stays, so the results and duplicate alerts still report it
                             trackers_list.remove(tracker)
-                            tracker_status_map.pop(tracker, None)
                             continue
 
                     if trackers_list:
@@ -3502,6 +3566,8 @@ async def do_the_thing(base_dir: str) -> None:
             await record_completed_item_stats_async(meta, tracker_class_map)
             await write_meta_file(meta)
             _publish_webui_preview_target(cast(str, meta.path or ""), meta.uuid or None)
+            # Queued for a background thread; never delays or fails the upload.
+            notifications.notify_item_finished(meta, config)
             await run_post_upload_hooks(meta, config)
 
             if meta.site_check and "queue" in meta and meta.queue is not None:
@@ -3787,6 +3853,9 @@ async def main() -> None:
     finally:
         with contextlib.suppress(Exception):
             await close_tvdb()
+        # Give queued notifications a short, bounded chance to finish before exit.
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(notifications.flush, config)
 
 
 def run() -> None:

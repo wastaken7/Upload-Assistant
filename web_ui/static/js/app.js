@@ -1431,6 +1431,9 @@ const WorkspaceSwitcher = ({
     { id: "config", label: "Configuration", href: `${appBase}/config` },
     { id: "stats", label: "Stats", href: `${appBase}/stats` },
     { id: "history", label: "History", href: `${appBase}/history` },
+    ...(window.UA_DEBUG_TOOLS
+      ? [{ id: "debug", label: "Debug", href: `${appBase}/debug` }]
+      : []),
   ];
 
   return (
@@ -1494,6 +1497,16 @@ const ApplicationRail = ({
       href: `${appBase}/history`,
       icon: <HistoryIcon />,
     },
+    ...(window.UA_DEBUG_TOOLS
+      ? [
+          {
+            id: "debug",
+            label: "Debug",
+            href: `${appBase}/debug`,
+            icon: <WebUiIcon name="debug" />,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -2963,6 +2976,8 @@ function AudionutsUAGUI() {
   const [runGuiResultsCollapsed, setRunGuiResultsCollapsed] = useState(
     () => storage.get(RUN_GUI_RESULTS_COLLAPSED_KEY) === "true",
   );
+  // Why the last "Retry" in Results was refused, and for which session.
+  const [runGuiRetryError, setRunGuiRetryError] = useState(null);
   // Queue items folded in Results, as "sessionId:index", so they survive reloads.
   const [collapsedRunGuiItems, setCollapsedRunGuiItems] = useState(
     () => new Set(getStoredCollapsedRunGuiItems()),
@@ -6714,6 +6729,16 @@ function AudionutsUAGUI() {
           tabId,
         );
         outcome.exitCode = data.code;
+      } else if (data.type === "retry") {
+        // A tracker retry continues this session past its earlier exit.
+        applyRunGuiEvent(data, tabId);
+        outcome.exitCode = null;
+        appendSystemMessage("", "info", tabId);
+        appendSystemMessage(
+          `Retrying ${(Array.isArray(data.trackers) ? data.trackers : []).join(", ")}...`,
+          "info",
+          tabId,
+        );
       } else if (data.type === "scheduled") {
         outcome.scheduled = true;
       } else if (data.type === "started") {
@@ -7077,6 +7102,56 @@ function AudionutsUAGUI() {
   };
 
   /**
+   * Upload one item of the tab's finished session again, to the given failed
+   * trackers only. The server reruns it in the same session, reusing the
+   * prepared screenshots, image links and description, and its results
+   * replace the failed rows.
+   */
+  const retryFailedTrackers = async (item, trackers) => {
+    if (screenshotMode || !trackers.length) return;
+    const tabId = activeTabIdRef.current;
+    const runtime = getTabRuntime(tabId);
+    const session = runtime?.sessionRecord;
+    if (!runtime || !session || runtime.run.isExecuting) return;
+    window.uaPromptSound?.unlock();
+    setRunGuiRetryError(null);
+    const controller = new AbortController();
+    runtime.controller = controller;
+    updateTabRun(tabId, { isExecuting: true, sessionId: session });
+    const reportError = (message) => {
+      setRunGuiRetryError({ session, message });
+      appendSystemMessage(`Error: ${message}`, "error", tabId);
+    };
+    try {
+      const response = await apiFetch(`${API_BASE}/session_retry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: session, item, trackers }),
+        signal: controller.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) {
+        reportError(data.error || `Retry failed (${response.status})`);
+        return;
+      }
+      runtime.result = "";
+      const result = await followSession(tabId, controller);
+      await finishTabSession(tabId, controller, result);
+    } catch (error) {
+      if (!controller.signal.aborted) reportError(error.message);
+    } finally {
+      runtime.awaiting = false;
+      runtime.waiting.clear();
+      if (runtime.controller === controller) runtime.controller = null;
+      updateTabRun(tabId, {
+        isExecuting: false,
+        sessionId: "",
+        progressItems: [],
+      });
+    }
+  };
+
+  /**
    * Recreate tabs for uploads still known to the server, plus forms this
    * browser had prepared, so closing or reloading the page loses neither.
    */
@@ -7085,8 +7160,10 @@ function AudionutsUAGUI() {
     // Take it before waiting for the server, and fill the first tab (the one
     // shown now) right away, so later edits are kept and restoring sessions
     // or drafts does not replace that tab.
-    const handoffPath = window.UAUploadHandoff?.take() || "";
+    const handoff = window.UAUploadHandoff?.takeRun() || { path: "", args: "" };
+    const handoffPath = handoff.path;
     if (handoffPath) handlePathInputChange(handoffPath);
+    if (handoffPath && handoff.args) setCustomArgs(handoff.args);
     let sessions = [];
     try {
       const response = await apiFetch(`${API_BASE}/sessions`, {
@@ -10088,8 +10165,10 @@ function AudionutsUAGUI() {
   /** Add ``flag value`` to the GUI answer, unless the flag is already there. */
   const insertRunGuiArg = (flag, value) => {
     const text = String(value || "");
-    const quoted = /[\s"']/.test(text)
-      ? `"${text.replace(/"/g, '\\"')}"`
+    // The answer is split with POSIX shlex, which drops a bare backslash and
+    // reads ``\\`` and ``\"`` as escapes inside double quotes.
+    const quoted = /[\s"'\\]/.test(text)
+      ? `"${text.replace(/[\\"]/g, "\\$&")}"`
       : text;
     setUserInput((current) => {
       const existing = String(current || "").trim();
@@ -10791,7 +10870,14 @@ function AudionutsUAGUI() {
     const hasOptionImages = optionImages.some((image) =>
       /^https?:\/\//i.test(String(image || "")),
     );
-    const selectionKey = `${sessionId}:${prompt?.item}:${prompt?.id}`;
+    // Prompt ids restart in a retry's new process; the attempt keeps an old
+    // prompt's unsent edits out of the retry's prompt with the same id.
+    const selectionKey = [
+      sessionId,
+      view.attempt || 0,
+      prompt?.item,
+      prompt?.id,
+    ].join(":");
     const selectedChoices =
       runGuiSelected.key === selectionKey ? runGuiSelected.values : [];
     const optionButtons =
@@ -11251,10 +11337,64 @@ function AudionutsUAGUI() {
     </ol>
   );
 
+  /** The session a retry runs in; failed trackers need one the server keeps. */
+  const runGuiRetrySession = () =>
+    screenshotMode ? "" : getTabRuntime(activeTabId)?.sessionRecord || "";
+
+  /** A compact "Retry" button for failed trackers of a finished upload. */
+  const renderRunGuiRetryButton = (item, trackers, label, title) => (
+    <button
+      type="button"
+      onClick={() => retryFailedTrackers(item, trackers)}
+      disabled={isExecuting}
+      title={title}
+      className="ua-run-gui-choice inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold disabled:opacity-50"
+    >
+      <LucideIcon name="refresh-cw" className="h-3.5 w-3.5" />
+      {label}
+    </button>
+  );
+
+  /** "Retry all failed" when several trackers of an item failed, and why a retry was refused. */
+  const renderRunGuiRetryAll = (rows, view) => {
+    const session = runGuiRetrySession();
+    if (!session) return null;
+    const item = rows[0]?.item;
+    const failed = RunGui.getRetryableTrackers(view, item);
+    const error =
+      runGuiRetryError && runGuiRetryError.session === session
+        ? runGuiRetryError.message
+        : "";
+    if (failed.length < 2 && !(error && failed.length)) return null;
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1.5">
+        {failed.length > 1 &&
+          renderRunGuiRetryButton(
+            item,
+            failed,
+            "Retry all failed",
+            `Upload again to ${failed.join(", ")}, reusing the prepared screenshots and description`,
+          )}
+        {error && (
+          <span
+            className="ua-run-gui-tone-text text-xs font-semibold"
+            data-tone="error"
+            role="alert"
+          >
+            {error}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   const renderRunGuiResultRow = (entry, view) => {
     const status =
       RUN_GUI_TRACKER_STATUS[entry.status] || RUN_GUI_TRACKER_STATUS.pending;
     const card = view.trackerDetails[`${entry.item}:${entry.tracker}`];
+    const retryable =
+      Boolean(runGuiRetrySession()) &&
+      RunGui.getRetryableTrackers(view, entry.item).includes(entry.tracker);
     return (
       <li key={`${entry.item}-${entry.tracker}`} className="py-1.5 text-sm">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -11278,6 +11418,13 @@ function AudionutsUAGUI() {
               entry.link,
               entry.torrentId ? `#${entry.torrentId}` : "Open",
               "text-xs",
+            )}
+          {retryable &&
+            renderRunGuiRetryButton(
+              entry.item,
+              [entry.tracker],
+              "Retry",
+              `Upload again to ${entry.tracker}, reusing the prepared screenshots and description`,
             )}
         </div>
         {entry.message && (
@@ -11412,6 +11559,8 @@ function AudionutsUAGUI() {
                       )}
                     </ul>
                   )}
+                  {group.rows.length > 0 &&
+                    renderRunGuiRetryAll(group.rows, view)}
                   {renderRunGuiItemNotes(group.notes)}
                 </div>
               </>,
@@ -11825,6 +11974,8 @@ function AudionutsUAGUI() {
                               )}
                             </ul>
                           )}
+                          {group.rows.length > 0 &&
+                            renderRunGuiRetryAll(group.rows, view)}
                           {renderRunGuiItemNotes(group.notes)}
                         </>,
                       )}

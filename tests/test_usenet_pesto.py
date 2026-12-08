@@ -7,6 +7,7 @@ import os
 import random
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -709,3 +710,29 @@ async def test_run_pesto_escapes_labels_for_rich_markup(monkeypatch) -> None:
     assert "Posting to Usenet [1/3] [grp] Show.S01E01" in rendered
     starts = [e["label"] for e in events if e["id"] == "pesto-upload" and e.get("detail") == "Starting"]
     assert starts == [*_episode_start_labels(names), "Posting to Usenet [season PAR2]"]
+
+
+def test_missing_nzb_fails_only_indexers_that_were_to_get_it() -> None:
+    statuses: dict[str, dict[str, Any]] = {
+        "APPROVED": {"upload": True},
+        "DUPED": {"upload": False, "dupe": True, "status_message": "Possible dupe on this tracker"},
+        "SKIPPED": {"upload": False, "skipped": True},
+    }
+
+    usenetcreate.mark_usenet_post_failed(statuses, ["APPROVED", "APPROVED"])
+
+    assert statuses["APPROVED"] == {"upload": False, "upload_success": False, "status_message": "data error: Usenet upload failed, NZB missing"}
+    assert statuses["DUPED"] == {"upload": False, "dupe": True, "status_message": "Possible dupe on this tracker"}
+    assert statuses["SKIPPED"] == {"upload": False, "skipped": True}
+
+
+def test_usenet_pipeline_exception_keeps_indexers_already_delivered() -> None:
+    statuses: dict[str, dict[str, Any]] = {
+        "DONE": {"upload": True, "upload_success": True, "status_message": "Upload successful"},
+        "PENDING": {"upload": True},
+    }
+
+    usenetcreate.mark_usenet_post_failed(statuses, ["DONE", "PENDING"], "data error: Usenet upload failed: boom")
+
+    assert statuses["DONE"] == {"upload": True, "upload_success": True, "status_message": "Upload successful"}
+    assert statuses["PENDING"] == {"upload": False, "upload_success": False, "status_message": "data error: Usenet upload failed: boom"}
