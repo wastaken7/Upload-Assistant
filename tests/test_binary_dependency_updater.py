@@ -355,7 +355,7 @@ def test_pesto_skips_newer_releases_of_other_products_in_its_repository(monkeypa
 
     assert version == "pesto-v0.12.0"
     assert set(assets) == set(pesto_assets)
-    assert urls == ["https://api.github.com/repos/franzopl/pesto/releases?per_page=100"]
+    assert urls == ["https://api.github.com/repos/franzopl/pesto/releases?per_page=100&page=1"]
 
 
 def test_pesto_without_any_stable_pesto_release_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -363,3 +363,56 @@ def test_pesto_without_any_stable_pesto_release_fails(monkeypatch: pytest.Monkey
 
     with pytest.raises(RuntimeError, match="no stable release tagged pesto-v"):
         updater.fetch_latest("pesto")
+
+
+def test_pesto_follows_pagination_to_a_later_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    pesto_assets = updater.DEPENDENCY_SPECS["pesto"].assets("pesto-v0.9.0")
+    pages = {
+        1: [_release(f"penne-v0.{n}.0", ()) for n in range(updater.RELEASE_LIST_PAGE_SIZE)],
+        2: [_release("penne-v0.0.1", ()), _release("pesto-v0.9.0", pesto_assets)],
+    }
+    urls: list[str] = []
+
+    def fake_list(url: str) -> list[dict[str, object]]:
+        urls.append(url)
+        return pages[int(url.rsplit("page=", 1)[1])]
+
+    monkeypatch.setattr(updater, "_request_release_list", fake_list)
+
+    version, _assets = updater.fetch_latest("pesto")
+
+    assert version == "pesto-v0.9.0"
+    assert urls == [
+        "https://api.github.com/repos/franzopl/pesto/releases?per_page=100&page=1",
+        "https://api.github.com/repos/franzopl/pesto/releases?per_page=100&page=2",
+    ]
+
+
+def test_pesto_stops_at_last_page_when_no_page_matches(monkeypatch: pytest.MonkeyPatch) -> None:
+    full_page = [_release(f"penne-v0.{n}.0", ()) for n in range(updater.RELEASE_LIST_PAGE_SIZE)]
+    urls: list[str] = []
+
+    def fake_list(url: str) -> list[dict[str, object]]:
+        urls.append(url)
+        return full_page if url.endswith("page=1") else [_release("penne-v0.0.1", ())]
+
+    monkeypatch.setattr(updater, "_request_release_list", fake_list)
+
+    with pytest.raises(RuntimeError, match="no stable release tagged pesto-v"):
+        updater.fetch_latest("pesto")
+    assert len(urls) == 2
+
+
+def test_pesto_pagination_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    full_page = [_release(f"penne-v0.{n}.0", ()) for n in range(updater.RELEASE_LIST_PAGE_SIZE)]
+    urls: list[str] = []
+
+    def fake_list(url: str) -> list[dict[str, object]]:
+        urls.append(url)
+        return full_page
+
+    monkeypatch.setattr(updater, "_request_release_list", fake_list)
+
+    with pytest.raises(RuntimeError, match="no stable release tagged pesto-v"):
+        updater.fetch_latest("pesto")
+    assert len(urls) == updater.RELEASE_LIST_MAX_PAGES

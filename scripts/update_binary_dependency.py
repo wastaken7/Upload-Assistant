@@ -114,6 +114,10 @@ def _request_json(url: str) -> dict[str, Any]:
     return cast(dict[str, Any], payload)
 
 
+RELEASE_LIST_PAGE_SIZE = 100
+RELEASE_LIST_MAX_PAGES = 10
+
+
 def _request_release_list(url: str) -> list[dict[str, Any]]:
     request = urllib.request.Request(url, headers=_request_headers())  # noqa: S310 - fixed GitHub API URL
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - fixed GitHub API URL
@@ -128,11 +132,16 @@ def _latest_release(dependency: str) -> dict[str, Any]:
     prefix = DEPENDENCY_SPECS[dependency].tag_prefix
     if prefix is None:
         return _request_json(f"https://api.github.com/repos/{repository}/releases/latest")
-    # GitHub lists releases newest first; take the newest stable one of this product.
-    for release in _request_release_list(f"https://api.github.com/repos/{repository}/releases?per_page=100"):
-        tag = release.get("tag_name")
-        if isinstance(tag, str) and tag.startswith(prefix) and release.get("draft") is False and release.get("prerelease") is False:
-            return release
+    # GitHub lists releases newest first; take the newest stable one of this product,
+    # following pages until a match, a short (last) page, or the safety cap.
+    for page in range(1, RELEASE_LIST_MAX_PAGES + 1):
+        releases = _request_release_list(f"https://api.github.com/repos/{repository}/releases?per_page={RELEASE_LIST_PAGE_SIZE}&page={page}")
+        for release in releases:
+            tag = release.get("tag_name")
+            if isinstance(tag, str) and tag.startswith(prefix) and release.get("draft") is False and release.get("prerelease") is False:
+                return release
+        if len(releases) < RELEASE_LIST_PAGE_SIZE:
+            break
     raise RuntimeError(f"{repository} has no stable release tagged {prefix}*")
 
 
