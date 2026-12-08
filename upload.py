@@ -1683,8 +1683,17 @@ async def _process_meta_screens(
             # Remote images can be reviewed in the WebUI.  Replacements and
             # additions remain local until this normal hosting stage, even if
             # the original remote list already satisfies the cutoff.
-            needs_shared_image_host = any(tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images for tracker in meta.trackers)
-            if (len(meta.image_list) < cutoff or reviewed_uploads) and meta.skip_imghost_upload is False and meta.category not in ("GAME", "MUSIC") and needs_shared_image_host:
+            needs_shared_image_host = any(
+                tracker != "PEERGARDEN" and (tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images)
+                for tracker in meta.trackers
+            )
+            needs_review_image_host = "PEERGARDEN" in meta.trackers and bool(reviewed_uploads)
+            if (
+                (needs_shared_image_host or needs_review_image_host)
+                and (len(meta.image_list) < cutoff or reviewed_uploads)
+                and meta.skip_imghost_upload is False
+                and meta.category not in ("GAME", "MUSIC")
+            ):
                 # Validate and (if needed) rehost images to tracker-approved hosts before uploading any new screenshots.
                 trackers_with_image_host_requirements = {
                     "BEYONDHD",
@@ -1845,51 +1854,52 @@ async def _process_meta_screens(
                     logger.debug(
                         f"[cyan]Image host debug: pre-upload_screens meta.imghost={meta.imghost} image_list={len(image_list_for_debug)} cutoff={meta.cutoff} screens={meta.screens}[/cyan]"
                     )
-                return_dict: dict[str, Any] = {}
                 try:
-                    default_cfg_obj = config.get("DEFAULT", {})
-                    default_cfg = cast(dict[str, Any], default_cfg_obj) if isinstance(default_cfg_obj, dict) else {}
-                    min_successful_uploads = int(default_cfg.get("min_successful_image_uploads", 3))
-                    if meta.category == "BOOK":
-                        meta.screens, min_successful_uploads = book_screens(meta, min_successful_uploads)
-                    elif meta.category == "XXX":
-                        min_successful_uploads = xxx_min_successful_uploads(meta, min_successful_uploads)
+                    if needs_shared_image_host:
+                        return_dict: dict[str, Any] = {}
+                        default_cfg_obj = config.get("DEFAULT", {})
+                        default_cfg = cast(dict[str, Any], default_cfg_obj) if isinstance(default_cfg_obj, dict) else {}
+                        min_successful_uploads = int(default_cfg.get("min_successful_image_uploads", 3))
+                        if meta.category == "BOOK":
+                            meta.screens, min_successful_uploads = book_screens(meta, min_successful_uploads)
+                        elif meta.category == "XXX":
+                            min_successful_uploads = xxx_min_successful_uploads(meta, min_successful_uploads)
 
-                    host_order: list[str] = []
-                    for host_index in range(1, 10):
-                        host_key = f"img_host_{host_index}"
-                        host = default_cfg.get(host_key)
-                        if host and host not in host_order:
-                            host_str = str(host)
-                            if allowed_hosts is None or host_str in allowed_hosts:
-                                host_order.append(host_str)
+                        host_order: list[str] = []
+                        for host_index in range(1, 10):
+                            host_key = f"img_host_{host_index}"
+                            host = default_cfg.get(host_key)
+                            if host and host not in host_order:
+                                host_str = str(host)
+                                if allowed_hosts is None or host_str in allowed_hosts:
+                                    host_order.append(host_str)
 
-                    current_img_host = str(meta.imghost or default_cfg.get("img_host_1") or "")
-                    if current_img_host and current_img_host not in host_order and (allowed_hosts is None or current_img_host in allowed_hosts):
-                        host_order.insert(0, current_img_host)
+                        current_img_host = str(meta.imghost or default_cfg.get("img_host_1") or "")
+                        if current_img_host and current_img_host not in host_order and (allowed_hosts is None or current_img_host in allowed_hosts):
+                            host_order.insert(0, current_img_host)
 
-                    if not host_order and allowed_hosts:
-                        host_order = list(allowed_hosts)
+                        if not host_order and allowed_hosts:
+                            host_order = list(allowed_hosts)
 
-                    start_index = host_order.index(current_img_host) if current_img_host in host_order else 0
-                    image_list_count = 0
+                        start_index = host_order.index(current_img_host) if current_img_host in host_order else 0
+                        image_list_count = 0
 
-                    for idx in range(start_index, len(host_order)):
-                        meta.imghost = host_order[idx]
-                        await uploadscreens_manager.upload_screens(meta, meta.screens, 1, 0, meta.screens, [], return_dict=return_dict, allowed_hosts=allowed_hosts)
-                        image_list_count = len(meta.image_list or [])
-                        logger.debug(f"[cyan]Image host debug: post-upload_screens image_list={image_list_count}[/cyan]")
+                        for idx in range(start_index, len(host_order)):
+                            meta.imghost = host_order[idx]
+                            await uploadscreens_manager.upload_screens(meta, meta.screens, 1, 0, meta.screens, [], return_dict=return_dict, allowed_hosts=allowed_hosts)
+                            image_list_count = len(meta.image_list or [])
+                            logger.debug(f"[cyan]Image host debug: post-upload_screens image_list={image_list_count}[/cyan]")
 
-                        if image_list_count >= min_successful_uploads:
-                            break
+                            if image_list_count >= min_successful_uploads:
+                                break
 
-                        if idx + 1 < len(host_order):
-                            logger.info(
-                                f"[yellow]Only {image_list_count} images uploaded; minimum is {min_successful_uploads}. Switching to next host: {host_order[idx + 1]}[/yellow]"
-                            )
+                            if idx + 1 < len(host_order):
+                                logger.info(
+                                    f"[yellow]Only {image_list_count} images uploaded; minimum is {min_successful_uploads}. Switching to next host: {host_order[idx + 1]}[/yellow]"
+                                )
 
-                    if image_list_count < min_successful_uploads:
-                        raise Exception(f"Minimum of {min_successful_uploads} successful image uploads required, but only {image_list_count} were uploaded.")
+                        if image_list_count < min_successful_uploads:
+                            raise Exception(f"Minimum of {min_successful_uploads} successful image uploads required, but only {image_list_count} were uploaded.")
 
                     if reviewed_uploads:
                         from src.screenshot_review import apply_staged_remote_uploads
@@ -1913,6 +1923,9 @@ async def _process_meta_screens(
                             uploaded_review_images,
                             reviewed_uploads,
                         )
+                        if needs_review_image_host:
+                            # Include explicit additions when PeerGarden uses the reviewed hosted set.
+                            meta.screens = max(meta.screens, len(meta.image_list))
 
                     # Now that image_list exists, populate tracker-specific keys (and only reupload if required)
                     for tracker_name in relevant_trackers:
