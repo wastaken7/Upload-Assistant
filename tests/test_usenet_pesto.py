@@ -724,3 +724,15 @@ def test_missing_nzb_fails_only_indexers_that_were_to_get_it() -> None:
     assert statuses["APPROVED"] == {"upload": False, "upload_success": False, "status_message": "data error: Usenet upload failed, NZB missing"}
     assert statuses["DUPED"] == {"upload": False, "dupe": True, "status_message": "Possible dupe on this tracker"}
     assert statuses["SKIPPED"] == {"upload": False, "skipped": True}
+
+
+def test_usenet_pipeline_exception_keeps_indexers_already_delivered() -> None:
+    statuses: dict[str, dict[str, Any]] = {
+        "DONE": {"upload": True, "upload_success": True, "status_message": "Upload successful"},
+        "PENDING": {"upload": True},
+    }
+
+    usenetcreate.mark_usenet_post_failed(statuses, ["DONE", "PENDING"], "data error: Usenet upload failed: boom")
+
+    assert statuses["DONE"] == {"upload": True, "upload_success": True, "status_message": "Upload successful"}
+    assert statuses["PENDING"] == {"upload": False, "upload_success": False, "status_message": "data error: Usenet upload failed: boom"}

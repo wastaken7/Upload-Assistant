@@ -2800,10 +2800,12 @@ async def _execute_upload_flows(
                     import traceback
 
                     logger.info(traceback.format_exc())
-                    status_map = meta.tracker_status
-                    for t in selected_usenet_trackers:
-                        status_map.setdefault(t, {})["status_message"] = f"data error: Usenet upload failed: {e}"
-                        status_map[t]["upload"] = False
+                    # Same as a missing NZB: a failed result for the indexers that were to get it
+                    mark_usenet_post_failed(
+                        meta.tracker_status,
+                        [*pack_usenet_trackers, *episode_usenet_trackers],
+                        f"data error: Usenet upload failed: {e}",
+                    )
                 finally:
                     if not meta.debug:
                         for artifact_dir in episode_artifact_dirs:

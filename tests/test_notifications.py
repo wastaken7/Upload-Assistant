@@ -427,3 +427,19 @@ def test_failed_usenet_preparation_is_reported_as_failure() -> None:
 
     notes = notifications.item_notifications(_meta(tracker_status=statuses))
     assert [(note.event, note.lines[-1]) for note in notes] == [("upload_failed", "NZBINDEX: data error: Usenet upload failed, NZB missing")]
+
+
+def test_usenet_pipeline_exception_is_reported_as_failure() -> None:
+    from src.usenetcreate import mark_usenet_post_failed
+
+    statuses: dict[str, dict[str, Any]] = {
+        "NZBINDEX": {"upload": True},
+        "DUPED": {"upload": False, "dupe": True, "status_message": "Possible dupe on this tracker"},
+    }
+    # What upload.py records when NZB preparation raises
+    mark_usenet_post_failed(statuses, ["NZBINDEX"], "data error: Usenet upload failed: boom")
+
+    notes = notifications.item_notifications(_meta(tracker_status=statuses))
+    failed = [note for note in notes if note.event == "upload_failed"]
+    assert len(failed) == 1
+    assert failed[0].lines[-1] == "NZBINDEX: data error: Usenet upload failed: boom"
