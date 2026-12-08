@@ -748,6 +748,8 @@ def retry_session_trackers():
     with _session_condition(process_state):
         resolved = tracker_retry_mod.resolve_item(process_state, item)
         failed = tracker_retry_mod.failed_trackers(process_state, item)
+        # Every run, retries included, gets a new token: unchanged at reservation means this failed set still holds.
+        selected_run_token = process_state.get("run_token")
     if resolved is None:
         return jsonify({"error": "This upload cannot be retried", "success": False}), 400
     item_path, item_args, item_total, anon = resolved
@@ -781,7 +783,11 @@ def retry_session_trackers():
     content_paths = frozenset({os.path.normcase(os.path.realpath(validated_path))})
 
     with active_processes_lock:
-        if session_state_mod.active_processes.get(session_id) is not process_state or _session_is_running(process_state):
+        if (
+            session_state_mod.active_processes.get(session_id) is not process_state
+            or _session_is_running(process_state)
+            or process_state.get("run_token") != selected_run_token
+        ):
             return jsonify({"error": "Session changed; reload and try again", "success": False}), 409
         conflict = _execution_conflict_locked(session_id, content_paths)
         if conflict is not None:

@@ -1103,3 +1103,90 @@ test("a changed name or a cleared staff option drops the cross-field warnings", 
   assert.doesNotMatch(warnings.resolution_id, /The name/);
   assert.match(warnings.name, /answer No/);
 });
+
+const failedRun = () => [
+  gui({ kind: "item", index: 1, total: 1, name: "Fictional.Movie.2020.mkv" }),
+  gui({
+    kind: "tracker",
+    tracker: "FAKE",
+    status: "failed",
+    message: "API error: 500",
+    item: 1,
+  }),
+  { type: "exit", code: 0 },
+];
+
+test("a retry that ends without a new result puts the earlier failure back", () => {
+  const view = selectRunGuiView(
+    run(
+      ...failedRun(),
+      { type: "retry", item: 1, trackers: ["FAKE"] },
+      // The retry's dupe check publishes a pending result, then it stops early.
+      gui({ kind: "tracker", tracker: "FAKE", status: "pending", item: 1 }),
+      { type: "finished", exit_code: 1 },
+    ),
+  );
+
+  const fake = view.trackers.find((entry) => entry.tracker === "FAKE");
+  assert.equal(fake.status, "failed");
+  assert.equal(fake.message, "API error: 500 (retry ended without a result)");
+  assert.deepEqual(plain(getRetryableTrackers(view, 1)), ["FAKE"]);
+});
+
+test("a retry that could not start restores the failed rows", () => {
+  const view = selectRunGuiView(
+    run(
+      ...failedRun(),
+      { type: "retry", item: 1, trackers: ["FAKE"] },
+      { type: "error", data: "Execution error" },
+      { type: "finished", exit_code: null },
+    ),
+  );
+
+  assert.equal(
+    view.trackers.find((entry) => entry.tracker === "FAKE").status,
+    "failed",
+  );
+  assert.deepEqual(plain(getRetryableTrackers(view, 1)), ["FAKE"]);
+});
+
+test("a retry's new result is kept when its run ends", () => {
+  const view = selectRunGuiView(
+    run(
+      ...failedRun(),
+      { type: "retry", item: 1, trackers: ["FAKE"] },
+      gui({ kind: "tracker", tracker: "FAKE", status: "success", item: 1 }),
+      { type: "exit", code: 0 },
+    ),
+  );
+
+  assert.equal(
+    view.trackers.find((entry) => entry.tracker === "FAKE").status,
+    "success",
+  );
+});
+
+test("an earlier attempt's errors move under the item once it is retried", () => {
+  const error = gui({
+    kind: "notice",
+    level: "error",
+    text: "Upload failed",
+    item: 1,
+  });
+  const retried = run(
+    gui({ kind: "item", index: 1, total: 1, name: "Fictional.Movie.2020.mkv" }),
+    error,
+    { type: "exit", code: 0 },
+    { type: "retry", item: 1, trackers: ["FAKE"] },
+  );
+  const view = selectRunGuiView(retried);
+  assert.deepEqual(plain(view.errors), []);
+  assert.equal(view.itemNotes[1].problems.length, 1);
+  assert.equal(view.attempt, 1);
+
+  // The same error from the retry itself is shown again, not merged into the old one.
+  const repeated = selectRunGuiView(reduceRunGuiEvent(retried, error));
+  assert.equal(repeated.errors.length, 1);
+  assert.equal(repeated.errors[0].count, 1);
+  assert.equal(repeated.itemNotes[1].problems.length, 1);
+});

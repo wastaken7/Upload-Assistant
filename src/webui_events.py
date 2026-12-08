@@ -182,6 +182,12 @@ def _emit(kind: str, payload: Mapping[str, Any]) -> None:
         sys.stdout.flush()
 
 
+def retry_trackers() -> frozenset[str]:
+    """Return the trackers a Web UI tracker retry may upload to; empty outside a retry."""
+    raw = os.environ.get(GUI_RETRY_TRACKERS_ENV, "")
+    return frozenset(tracker.strip().upper() for tracker in raw.split(",") if tracker.strip())
+
+
 def _item_position(index: int, total: int) -> tuple[int, int]:
     """Return the item position, replaced by the original one in a tracker retry."""
     with contextlib.suppress(ValueError):

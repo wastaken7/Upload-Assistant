@@ -10853,7 +10853,14 @@ function AudionutsUAGUI() {
     const hasOptionImages = optionImages.some((image) =>
       /^https?:\/\//i.test(String(image || "")),
     );
-    const selectionKey = `${sessionId}:${prompt?.item}:${prompt?.id}`;
+    // Prompt ids restart in a retry's new process; the attempt keeps an old
+    // prompt's unsent edits out of the retry's prompt with the same id.
+    const selectionKey = [
+      sessionId,
+      view.attempt || 0,
+      prompt?.item,
+      prompt?.id,
+    ].join(":");
     const selectedChoices =
       runGuiSelected.key === selectionKey ? runGuiSelected.values : [];
     const optionButtons =

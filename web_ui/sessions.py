@@ -301,6 +301,8 @@ def _sse(event: Mapping[str, object]) -> str:
 def _stream_session_events(session_id: str, process_state: dict[str, object], after: int) -> Iterator[str]:
     """Replay logged events after ``after`` and follow the session until it finishes."""
     condition = _session_condition(process_state)
+    # The run this stream saw finish; a retry started after it is not this stream's to clean up.
+    ended_run_token: object = None
     with condition:
         process_state["clients"] = cast(int, process_state["clients"]) + 1
     try:
@@ -323,12 +325,14 @@ def _stream_session_events(session_id: str, process_state: dict[str, object], af
                 )
                 pending = [(seq, payload) for seq, payload in _session_events(process_state) if seq > last_seq]
                 finished = bool(process_state.get("finished"))
+                run_token = process_state.get("run_token")
             for seq, payload in pending:
                 yield f"data: {payload}\n\n"
                 last_seq = seq
             if not pending:
                 if finished:
                     # Tells the browser the session is over, not that the connection dropped.
+                    ended_run_token = run_token
                     yield _sse({"type": "finished", "exit_code": process_state.get("exit_code")})
                     break
                 yield _sse({"type": "keepalive"})
@@ -338,7 +342,9 @@ def _stream_session_events(session_id: str, process_state: dict[str, object], af
             process_state["clients"] = clients
             if clients == 0:
                 process_state["detached_at"] = time.time()
-            orphaned = clients == 0 and not process_state.get("finished")
+            # Not finished because a retry began after this stream's run ended: the retry is not orphaned.
+            retry_started = ended_run_token is not None and process_state.get("run_token") != ended_run_token
+            orphaned = clients == 0 and not process_state.get("finished") and not retry_started
         if orphaned and not process_state.get("keep_running", True):
             # Legacy behaviour: the upload lives only as long as a browser follows it.
             process = cast(_WebUIProcess | None, process_state.get("process"))

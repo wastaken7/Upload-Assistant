@@ -33,6 +33,10 @@
     requests: [],
     finished: false,
     exitCode: null,
+    // Tracker retries started in this session; prompt edits are kept per attempt.
+    attempt: 0,
+    // Each retried tracker's result before its retry, until the retry reports a new one.
+    retrying: {},
   });
 
   const text = (value) => (typeof value === "string" ? value : "");
@@ -316,16 +320,24 @@
         if (!tracker) return state;
         const key = trackerKey(item, tracker);
         const previous = state.trackers[key] || {};
+        const status = text(data.status) || previous.status || "pending";
+        // A retried tracker keeps its earlier result until the retry reports a final one.
+        let retrying = state.retrying;
+        if (status !== "pending" && retrying[key]) {
+          retrying = { ...retrying };
+          delete retrying[key];
+        }
         // A final snapshot has no link or duration; keep the live result's.
         return {
           ...state,
+          retrying,
           trackers: {
             ...state.trackers,
             [key]: {
               tracker,
               item,
               order: previous.order ?? Object.keys(state.trackers).length,
-              status: text(data.status) || previous.status || "pending",
+              status,
               link: text(data.link) || previous.link || "",
               torrentId: text(data.torrent_id) || previous.torrentId || "",
               message:
@@ -393,9 +405,14 @@
           .map((tracker) => text(tracker).toUpperCase())
           .filter(Boolean),
       );
+      const attempt = state.attempt + 1;
       const trackers = { ...state.trackers };
+      const retrying = { ...state.retrying };
       Object.entries(state.trackers).forEach(([key, entry]) => {
         if (entry.item === item && retried.has(entry.tracker.toUpperCase())) {
+          // Kept until the retry reports a final result, so a retry that ends
+          // early can put the earlier failure back.
+          if (entry.status !== "pending") retrying[key] = entry;
           trackers[key] = {
             ...entry,
             status: "pending",
@@ -406,9 +423,25 @@
           };
         }
       });
+      // The failed attempt's errors and warnings move under the item's results;
+      // a new key keeps a repeat of the same error from merging into them.
+      const notices = state.notices.map((notice) =>
+        notice.item === item &&
+        !notice.historical &&
+        (notice.level === "error" || notice.level === "warning")
+          ? {
+              ...notice,
+              historical: true,
+              key: `${notice.key}|attempt:${attempt}`,
+            }
+          : notice,
+      );
       return {
         ...state,
+        attempt,
         trackers,
+        retrying,
+        notices,
         stages: { ...state.stages, [item]: {} },
         currentItem: item,
         finished: false,
@@ -424,8 +457,27 @@
         : Number.isInteger(event.exit_code)
           ? event.exit_code
           : state.exitCode;
+      // A retried tracker without a new final result (the retry failed to
+      // start, was cancelled or stopped early) gets its earlier result back,
+      // so its failure detail and Retry button return.
+      let trackers = state.trackers;
+      if (Object.keys(state.retrying).length) {
+        trackers = { ...state.trackers };
+        Object.entries(state.retrying).forEach(([key, earlier]) => {
+          if (trackers[key]?.status !== "pending") return;
+          trackers[key] = {
+            ...earlier,
+            order: trackers[key].order,
+            message: earlier.message
+              ? `${earlier.message} (retry ended without a result)`
+              : "Retry ended without a result",
+          };
+        });
+      }
       return {
         ...state,
+        trackers,
+        retrying: {},
         finished: true,
         exitCode: code,
         awaiting: false,
@@ -587,7 +639,8 @@
         (notice) => notice.level === "error" || notice.level === "warning",
       )
       .forEach((notice) => {
-        if (!isEarlierItem(notice.item)) {
+        // An earlier attempt's problems belong to the item, not to the retry.
+        if (!notice.historical && !isEarlierItem(notice.item)) {
           (notice.level === "error" ? currentErrors : currentWarnings).push(
             notice,
           );
@@ -639,6 +692,7 @@
       counts,
       finished: state.finished,
       exitCode: state.exitCode,
+      attempt: state.attempt,
     };
   };
 

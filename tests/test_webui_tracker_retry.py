@@ -406,3 +406,43 @@ def test_retry_command_does_not_publish_item_secrets(harness, monkeypatch) -> No
     assert "Executing:" in logged
     assert "fictional-secret" not in logged
     assert "other-secret" not in logged
+
+
+def test_retry_refuses_when_another_run_starts_after_the_failed_trackers_were_read(harness, monkeypatch) -> None:
+    _release, launches, finished_run = harness
+    finished_run("race", "--trackers FAKE", ("FAKE", "failed"))
+    state = webui_session_state.active_processes["race"]
+
+    def another_retry_ran():
+        # Another retry reserved, ran and finished between this request's read and its reservation.
+        with webui_sessions._session_condition(state):
+            state["run_token"] = "another-run"  # noqa: S105
+        return {"FAKE", "OTHER", "DUPE"}
+
+    monkeypatch.setattr(tracker_retry, "supported_tracker_names", another_retry_ran)
+    launched = len(launches)
+
+    response = _retry("race", ["FAKE"])
+    assert response.status_code == 409, response.get_json()
+    assert len(launches) == launched
+
+
+def test_finished_stream_does_not_discard_a_retry_started_after_it(harness, monkeypatch) -> None:
+    _release, launches, _finished_run = harness
+    # Legacy mode: a session lives only while a browser follows it.
+    monkeypatch.setattr(webui_sessions, "_webui_session_settings", lambda: (False, 0.0))
+    response = _start("legacy")
+    state = webui_session_state.active_processes["legacy"]
+    launches[-1][2].exit(0)
+    _wait_for(lambda: state.get("finished") is True)
+    stream = response.response  # type: ignore[attr-defined]
+    for chunk in stream:
+        if json.loads(chunk.decode().removeprefix("data: "))["type"] == "finished":
+            break
+
+    # A retry reserves the session before this stream's cleanup runs.
+    with webui_sessions._session_condition(state):
+        state.update({"run_token": "retry-run", "finished": False})
+    response.close()  # type: ignore[attr-defined]
+
+    assert webui_session_state.active_processes.get("legacy") is state

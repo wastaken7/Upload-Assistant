@@ -2010,8 +2010,7 @@ def _restrict_to_retry_trackers(meta: Meta) -> None:
     again, including ones whose upload already succeeded; a retry must not
     upload to those a second time.
     """
-    raw_retry = os.environ.get(webui_events.GUI_RETRY_TRACKERS_ENV, "")
-    retry_trackers = {tracker.strip().upper() for tracker in raw_retry.split(",") if tracker.strip()}
+    retry_trackers = webui_events.retry_trackers()
     if not retry_trackers:
         return
     raw_trackers: list[str] | str = meta.trackers or []
