@@ -86,6 +86,7 @@
       window.UA_LOGO_URL = {{ url_for('static', filename='img/logo.svg') | tojson }};
       window.UA_APP_VERSION = {{ app_version | tojson }};
       window.UA_CSRF_TOKEN = {{ csrf_token | tojson }};
+      window.UA_DEBUG_TOOLS = {{ (ua_debug_tools | default(false)) | tojson }};
     </script>
     <script
       src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"

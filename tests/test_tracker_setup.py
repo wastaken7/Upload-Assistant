@@ -152,6 +152,47 @@ async def test_ulcx_falls_back_to_the_built_in_list_when_the_api_fails(tmp_path,
     assert await setup.check_banned_group("ULCX", ["FakeGrp"], Meta(base_dir=str(tmp_path), tag="-OtherGrp", unattended=True)) is False
 
 
+class _MidnightSceneNamingRulesResponse:
+    status_code = 200
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "updated_at": "2026-11-29T11:54:27Z",
+            "banned_groups": [{"name": "FakeGrp", "types": [], "reason": "Low quality encodes"}, {"name": "OtherFake", "types": [], "reason": ""}],
+            "internal_groups": ["ExampleInternal"],
+            "allowed": {"categories": ["Movies"], "resolutions": ["1080p"], "types": ["Encode"]},
+        }
+
+
+@pytest.mark.asyncio
+async def test_midnightscene_reads_banned_groups_from_the_naming_rules(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    requests: list[dict[str, Any]] = []
+    monkeypatch.setattr("src.trackersetup.httpx.AsyncClient", lambda: _UlcxClient(requests, _MidnightSceneNamingRulesResponse()))
+    monkeypatch.setattr("src.trackersetup.observe_tracker_response", lambda *_args, **_kwargs: None)
+    notes: list[str] = []
+    monkeypatch.setattr("src.trackersetup.logger.info", lambda message, *_args, **_kwargs: notes.append(str(message)))
+    setup = TrackerSetup({"TRACKERS": {"MIDNIGHTSCENE": {"api_key": "test-token"}}})
+
+    assert await setup.check_banned_group("MIDNIGHTSCENE", [], Meta(base_dir=str(tmp_path), tag="-FakeGrp", unattended=True)) is True
+
+    assert len(requests) == 1
+    assert requests[0]["url"] == "https://midnightscene.cc/api/rules/naming"
+    assert requests[0]["headers"]["Authorization"] == "Bearer test-token"
+    assert any("Low quality encodes" in note for note in notes)
+    saved = json.loads((tmp_path / "data" / "banned" / "MIDNIGHTSCENE_banned_groups.json").read_text(encoding="utf-8"))
+    assert saved["banned_groups"] == "FakeGrp, OtherFake"
+    assert await setup.check_banned_group("MIDNIGHTSCENE", [], Meta(base_dir=str(tmp_path), tag="-ExampleInternal", unattended=True)) is False
+
+
+@pytest.mark.asyncio
+async def test_midnightscene_falls_back_to_the_built_in_list_when_the_api_fails(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("src.trackersetup.httpx.AsyncClient", lambda: _UlcxClient([], _FailedResponse()))
+    monkeypatch.setattr("src.trackersetup.observe_tracker_response", lambda *_args, **_kwargs: None)
+    setup = TrackerSetup({"TRACKERS": {"MIDNIGHTSCENE": {"api_key": "test-token"}}})
+
+    assert await setup.check_banned_group("MIDNIGHTSCENE", ["FakeGrp"], Meta(base_dir=str(tmp_path), tag="-FakeGrp", unattended=True)) is True
+
+
 @pytest.mark.asyncio
 async def test_ulcx_falls_back_to_the_built_in_list_when_the_cache_cannot_be_read(tmp_path, monkeypatch: pytest.MonkeyPatch):
     async def unwritten_cache(_meta: Meta, _tracker: str) -> Any:

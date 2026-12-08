@@ -72,7 +72,7 @@ class Nightbloom(UNIT3D):
         if reverse:
             return {v: k for k, v in category_id.items()}
         resolved = category or meta.category or ""
-        if meta.anime and resolved in ("MOVIE", "TV"):
+        if meta.anime and resolved == "TV":
             resolved = "ANIME"
         return {"category_id": category_id.get(resolved, "0")}
 

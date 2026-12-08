@@ -4,6 +4,8 @@ Upload Assistant includes a flexible hook system that allows you to execute cust
 
 Hooks are completely decoupled from core upload logic: failures, exceptions, or timeouts in hook scripts will **never** fail or interrupt an upload.
 
+For simple upload alerts on Discord, Telegram, ntfy or Pushover, you do not need a hook: see [Notifications](notifications.md).
+
 ---
 
 ## Table of Contents
@@ -48,6 +50,24 @@ All hook scripts must be located inside the `custom_hooks/` directory in your `S
 | **Docker**                     | `/state/custom_hooks/`                                                  |
 | **Linux / macOS (Bare metal)** | `~/.local/state/Upload-Assistant/custom_hooks/` or `data/custom_hooks/` |
 | **Windows (Bare metal)**       | `%LOCALAPPDATA%\Upload-Assistant\custom_hooks\` or `data\custom_hooks\` |
+
+### Docker: where to put the file on the host
+
+`/state` is a path **inside** the container. On the host it is the folder you mounted at `/state` (your appdata folder), the one that already holds `data/`, `tmp/` and `config/`. Put `custom_hooks/` directly in that folder; do **not** create a `state` folder inside it.
+
+For example, with `-v /mnt/user/appdata/upload-assistant:/state`:
+
+| Correct                                                      | Wrong (the container sees `/state/state/custom_hooks/`)            |
+| :----------------------------------------------------------- | :----------------------------------------------------------------- |
+| `/mnt/user/appdata/upload-assistant/custom_hooks/my_hook.py` | `/mnt/user/appdata/upload-assistant/state/custom_hooks/my_hook.py` |
+
+Upload Assistant creates `custom_hooks/` itself at the end of an upload when a hook is configured, so the folder may not exist yet; creating it yourself is fine.
+
+### Checking that a hook runs
+
+Placing a script in `custom_hooks/` is not enough: also list its file name in `post_upload_hooks` or `post_upload_inprocess_hooks` (see below). After an upload, the log shows `[hook: <script_name>] Starting.` If it shows `Configured post-upload hook was not found: <path>` instead, that path is exactly where Upload Assistant looked for the file.
+
+Hooks inherit Upload Assistant's environment. On Docker, pass any variable a hook needs (an API key, for example) to the container with `-e NAME=value` or the Compose `environment:` list; an `export` typed in a console inside the container does not reach it.
 
 ---
 

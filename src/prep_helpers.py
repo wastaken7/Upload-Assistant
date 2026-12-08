@@ -29,7 +29,7 @@ from src.exportmi import export_info, get_conformance_error, mi_resolution, vali
 from src.get_source import get_source
 from src.imdb import imdb_manager, imdb_match_rejection
 from src.languages import languages_manager
-from src.media_extensions import VIDEO_EXTENSIONS
+from src.media_extensions import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from src.meta import Meta
 from src.region import get_distributor, get_mediainfo_service, get_region, get_service
 from src.sports import detect_sports
@@ -86,11 +86,60 @@ def extract_xxx_metadata(name: str) -> dict[str, Any]:
     return {"publisher": match.group("publisher"), "release_date": release_date, "year": int(year), "title": title}
 
 
+_TV_PATH_PATTERNS = (
+    r"(?i)[\\/](?:tv|tvshows|tv.shows|series|shows)[\\/]",
+    r"(?i)[\\/](?:season\s*\d+|s\d+)[\\/]",
+    r"(?i)[\\/](?:s\d{1,2}e\d{1,2}|s\d{1,2}|season\s*\d+)",
+    r"(?i)(?:tv pack|season\s*\d+)",
+)
+_TV_FILENAME_PATTERNS = (
+    r"(?i)s\d{1,2}e\d{1,2}",
+    r"(?i)s\d{1,2}",
+    r"(?i)\b\d{1,2}x\d{2}\b",
+    r"(?i)(?:season|series)\s*\d+",
+    r"(?i)e\d{2,3}\s*\-",
+    r"(?i)\d{4}\.\d{1,2}\.\d{1,2}",
+)
+_SUBSPLEASE_EPISODE_PATTERN = r"(?:\s-\s)?(\d{1,3})\s*\((?:\d+p|480p|480i|576i|576p|720p|1080i|1080p|2160p)\)"
+
+
+def is_music_release_name(path: str) -> bool:
+    """Return whether a name ends in an audio file extension."""
+    return Path(path).suffix.lower() in AUDIO_EXTENSIONS
+
+
+def is_xxx_video_name(name: str) -> bool:
+    """The name-only part of ``is_xxx_video_release``: a video file name with an XXX platform marker."""
+    candidate = Path(name)
+    return candidate.suffix.lower() in _VIDEO_EXTENSIONS and bool(_XXX_RELEASE_MARKER_RE.search(candidate.name))
+
+
+def tv_or_movie_from_name(path: str, uuid: str) -> str:
+    """Return "TV" or "MOVIE" from a release's path and name alone, without touching the filesystem."""
+    for pattern in _TV_PATH_PATTERNS:
+        if re.search(pattern, path):
+            logger.debug(f"[cyan]Matched TV pattern in path: {pattern}[/cyan]")
+            return "TV"
+
+    for pattern in _TV_FILENAME_PATTERNS:
+        if re.search(pattern, uuid) or re.search(pattern, Path(path).name):
+            logger.debug(f"[cyan]Matched TV pattern in filename: {pattern}[/cyan]")
+            return "TV"
+
+    if ("subsplease" in path.lower() or "subsplease" in uuid.lower()) and (
+        re.search(_SUBSPLEASE_EPISODE_PATTERN, path.lower()) or re.search(_SUBSPLEASE_EPISODE_PATTERN, uuid.lower())
+    ):
+        logger.debug(f"[cyan]Matched Anime pattern for SubsPlease: {_SUBSPLEASE_EPISODE_PATTERN}[/cyan]")
+        return "TV"
+
+    return "MOVIE"
+
+
 def is_xxx_video_release(path: str | Path) -> bool:
     """Return whether a video release name carries a specific XXX platform marker."""
     candidate = Path(path)
     if candidate.is_file():
-        return candidate.suffix.lower() in _VIDEO_EXTENSIONS and bool(_XXX_RELEASE_MARKER_RE.search(candidate.name))
+        return is_xxx_video_name(candidate.name)
 
     if not candidate.is_dir() or not _XXX_RELEASE_MARKER_RE.search(candidate.name):
         return False

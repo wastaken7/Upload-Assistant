@@ -23,6 +23,10 @@ class MidnightScene(UNIT3D):
     display_name = "MidnightScene"
     allows_bloated_audio = True
     base_url = "https://midnightscene.cc"
+    # The naming rules endpoint lists the banned groups; the built-in list
+    # below is only used when it cannot be reached.
+    banned_url = f"{base_url}/api/rules/naming"
+    banned_groups_response_key = "banned_groups"
     banned_groups = (
         "4K4U",
         "AROMA",
@@ -101,6 +105,11 @@ class MidnightScene(UNIT3D):
         super().__init__(config, tracker_name="MIDNIGHTSCENE")
         self.config: Config = config
         self.common = Common(config)
+
+    async def get_additional_data(self, meta: Meta) -> dict[str, Any]:
+        return {
+            "mod_queue_opt_in": await self.get_flag(meta, "modq"),
+        }
 
     async def get_category_id(
         self,

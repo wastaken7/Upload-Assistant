@@ -64,3 +64,27 @@ test("an unreadable handoff is ignored", () => {
 
   assert.equal(handoff.take(), "");
 });
+
+test("a handoff can carry the run's arguments", () => {
+  const { handoff, stored } = fixture();
+
+  handoff.offer("/media/Fictional Movie (2020)", 1000, "--debug --screens 0");
+
+  assert.deepEqual(
+    { ...handoff.takeRun(2000) },
+    { path: "/media/Fictional Movie (2020)", args: "--debug --screens 0" },
+  );
+  assert.equal(stored.size, 0);
+  assert.deepEqual({ ...handoff.takeRun(2000) }, { path: "", args: "" });
+});
+
+test("a path-only handoff has no arguments", () => {
+  const { handoff } = fixture();
+
+  handoff.offer("/media/Fictional Show", 1000);
+
+  assert.deepEqual(
+    { ...handoff.takeRun(2000) },
+    { path: "/media/Fictional Show", args: "" },
+  );
+});

@@ -19,6 +19,8 @@ config: dict[str, Any] = {
         # Minutes a WebUI upload may wait at an unanswered prompt with no browser connected before it is killed.
         # Set to 0 to wait indefinitely.
         "webui_unattended_prompt_timeout": 60,
+        # Set to True to show the Debug section in the WebUI: developer tools such as the release name check.
+        "webui_debug_tools": False,
         # Set to True to apply argument overrides from data/templates/user-args.json.
         "user_overrides": False,
         # Apply --personalrelease when the detected release group matches any tag (case-insensitive).
@@ -578,6 +580,32 @@ config: dict[str, Any] = {
         # Maximum time, in seconds, allowed for each subprocess post-upload script.
         # Invalid or zero values use 30 seconds. A failed hook never changes the upload result.
         "post_upload_hook_timeout": 30,
+        # --- NOTIFICATIONS ---
+        # Set to True to send alerts to the services configured below. No script is needed.
+        # Alerts are sent in the background with a short timeout; a failed alert never affects the upload.
+        # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/notifications.md
+        "notifications_enabled": False,
+        # Which events to send. Remove any you do not want:
+        #   "upload_success"    - a tracker accepted the upload (not sent in --debug runs)
+        #   "upload_failed"     - a tracker upload failed, with a short reason
+        #   "dupes_found"       - a tracker was skipped because possible duplicates were found
+        #   "waiting_for_input" - a WebUI or --unattended --unattended-confirm run is waiting for confirmation
+        "notification_events": ["upload_success", "upload_failed", "dupes_found", "waiting_for_input"],
+        # Maximum time, in seconds, for each alert request. Invalid or zero values use 10 seconds; the maximum is 30.
+        "notification_timeout": 10,
+        # Discord: Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL.
+        "notify_discord_webhook_url": "",
+        # Telegram: create a bot with @BotFather for the token, then use your user, group or channel chat ID.
+        "notify_telegram_bot_token": "",
+        "notify_telegram_chat_id": "",
+        # ntfy: the server URL and topic to publish to. Topics on the public server can be read by anyone who knows them,
+        # so pick a hard-to-guess topic. The access token is only needed for protected topics or self-hosted servers.
+        "notify_ntfy_server": "https://ntfy.sh",
+        "notify_ntfy_topic": "",
+        "notify_ntfy_token": "",
+        # Pushover: your user key from the Pushover dashboard and the API token of an application you created there.
+        "notify_pushover_user_key": "",
+        "notify_pushover_app_token": "",
     },
     # these are used for DB links on ALPHARATIO
     "IMAGES": {
@@ -598,7 +626,7 @@ config: dict[str, Any] = {
         #   IMMORTALSEED, INFINITYHD, IPTORRENTS, ITATORRENTS, KUFIRC, LAJIDUI, LASTDIGITALUNDERGROUND, LATTEAM, LEMONHD, LOCADORA, LONGPT, LST,
         #   LUMINARR, MAKINGOFF, MIDNIGHTSCENE, MTEAM, MYANONAMOUSE, NEBULANCE, NIGHTBLOOM, NORDICQUALITY, NZBGEEK, NZBNEST, OLDTOONSWORLD, ONLYENCODES, ORPHEUS, PASSTHEPOPCORN,
         #   PEERGARDEN, POLISHTORRENT, PORTUGAS, PRIVATEHD, PTCAFE, PTERCLUB, PTFANS, PTGTK, PTSKIT, PTZONE, QINGWA, RACING4EVERYONE, RAILGUNPT,
-        #   RASTASTUGAN, REELFLIX, RETROFLIX, RETROMOVIESCLUB, ROCKETHD, SAMARITANO, SEEDPOOL, SHADOW, SHAREISLAND, SIMURG, SKIPTHECOMMERCIALS, SPEEDAPP,
+        #   RASTASTUGAN, REELFLIX, RETROFLIX, RETROMOVIESCLUB, ROCKETHD, SAMARITANO, SEEDCORE, SEEDPOOL, SHADOW, SHAREISLAND, SIMURG, SKIPTHECOMMERCIALS, SPEEDAPP,
         #   SUIO, SWARMAZON, THELEACHZONE, THEOLDSCHOOL, TORRENTEROS, TORRENTHAVEN, TORRENTHR, TORRENTLEECH, TOTHEGLORY, TVCHAOSUK, ULCX, UTOPIA,
         #   VULTU, XINGYUNGEPT, YUSCENE, ZENITH, ZMPT
         # This list is validated against the tracker blocks below by the test suite.
@@ -3081,6 +3109,43 @@ config: dict[str, Any] = {
             "disc_menu_header": "[h2]Capturas de Tela do Menu do Disco[/h2]",
             "audio_spectrogram_header": "[h2]Espectrogramas de Áudio[/h2]",
             "dynamic_hdr_plot_header": "[h2]Metadados HDR Dinâmicos[/h2]",
+            "custom_signature": "",
+            "add_bluray_link": True,
+            "use_bluray_images": True,
+            "bluray_image_size": "",
+            "add_audio_spectrogram": True,
+            "inject_delay": 0,
+        },
+        "SEEDCORE": {
+            "cli_alias": "SC",
+            # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
+            "link_dir_name": "",
+            # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
+            "use_for_search": False,
+            "api_key": "",
+            "announce_url": "",
+            "anon": False,
+            # Send uploads to the moderation queue for staff review
+            "modq": False,
+            # Use SeedCore's own description layout. Set to False for the usual description and the settings below
+            "standard_description": True,
+            # The configurations below override the DEFAULT configuration when standard_description is False
+            "add_logo": True,
+            "logo_size": "",
+            "thumbnail_size": "",
+            "screens_per_row": "",
+            "episode_overview": True,
+            "tonemapped_header": "[note]Screenshots have been adapted for SDR viewing, for reference only.[/note]",
+            "multiScreens": "",
+            "pack_thumb_size": "",
+            "charLimit": "",
+            "fileLimit": "",
+            "processLimit": "",
+            "custom_description_header": "",
+            "screenshot_header": "[h2]Screenshots[/h2]",
+            "disc_menu_header": "[h2]Disc Menu Screenshots[/h2]",
+            "audio_spectrogram_header": "[h2]Audio Spectrogram[/h2]",
+            "dynamic_hdr_plot_header": "[h2]Dynamic HDR Metadata[/h2]",
             "custom_signature": "",
             "add_bluray_link": True,
             "use_bluray_images": True,

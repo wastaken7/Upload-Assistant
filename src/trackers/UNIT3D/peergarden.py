@@ -1,11 +1,18 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 from typing import Any
 
+from src.get_desc import DescriptionBuilder
 from src.meta import Meta
+from src.rehostimages import ImageHostPolicy
+from src.screenshot_manifest import files as manifest_files
+from src.screenshot_review import excluded_screenshot_sources
+from src.temp_paths import release_temp_dir
 from src.trackers.common import Common
-from src.trackers.UNIT3D import UNIT3D
+from src.trackers.UNIT3D import UNIT3D, MultipartFiles
 
 Config = dict[str, Any]
+MAX_SCREENSHOTS = 12
+MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024
 
 
 class PeerGarden(UNIT3D):
@@ -256,12 +263,49 @@ class PeerGarden(UNIT3D):
             "mod_queue_opt_in": await self.get_flag(meta, "modq"),
         }
 
-    async def get_data(self, meta: Meta, preview: bool = False) -> dict[str, Any]:
+    async def _get_gallery_description(self, meta: Meta) -> dict[str, str]:
+        # Same host policy as UNIT3D.get_description: pack screenshots are still hosted here.
+        policy = getattr(self, "image_host_policy", None)
+        return {
+            "description": await DescriptionBuilder(self.tracker, self.config).general_description_generator(
+                meta,
+                mediainfo=False,
+                nfo=False,
+                approved_image_hosts=policy.approved_image_hosts if isinstance(policy, ImageHostPolicy) else None,
+                image_host_mapping=policy.url_host_mapping if isinstance(policy, ImageHostPolicy) else None,
+                main_screenshots=False,
+            )
+        }
+
+    async def get_data(self, meta: Meta, preview: bool = False, *, gallery: bool = False) -> dict[str, str]:
         """Build PeerGarden-specific upload payload, filtering out prohibited fields."""
-        data = await super().get_data(meta, preview)
+        if gallery:
+            data = await self._build_data(meta, preview, description_builder=self._get_gallery_description)
+        else:
+            data = await super().get_data(meta, preview)
 
         # Pop prohibited administrative flags
         for field in ("free", "featured", "doubleup", "sticky"):
             data.pop(field, None)
 
         return data
+
+    async def get_upload_payload(self, meta: Meta) -> tuple[dict[str, str], MultipartFiles]:
+        screenshots: MultipartFiles = []
+        limit = min(meta.screens, MAX_SCREENSHOTS)
+        if limit > 0:
+            excluded = excluded_screenshot_sources(release_temp_dir(meta.base_dir, meta.uuid), meta.image_list)
+            paths = [path for path in manifest_files(meta.base_dir, meta.uuid, "main") if path.name not in excluded]
+            main_sources = {path.name for path in paths}
+            # Hosted replacements and additions live outside the manifest. Keep that reviewed set in the description.
+            has_hosted_edits = any(isinstance(source := image.get("source_file"), str) and source and source not in main_sources for image in meta.image_list)
+            if not has_hosted_edits:
+                for path in paths:
+                    if image := await self.get_image_file(path, max_size=MAX_SCREENSHOT_BYTES):
+                        screenshots.append(("screenshots[]", image))
+                        if len(screenshots) == limit:
+                            break
+
+        data = await self.get_data(meta, gallery=bool(screenshots))
+        files = await self.get_additional_files(meta)
+        return data, [*files.items(), *screenshots]

@@ -11,6 +11,7 @@ from pathlib import Path
 import aiofiles
 import httpx
 
+from bin.binary_cache import remove_stale_version_markers
 from bin.binary_dependencies import DEPENDENCY_VERSIONS, static_release_system
 from bin.download_integrity import verify_downloaded_asset
 
@@ -85,20 +86,8 @@ class BDInfoBinaryManager:
         binary_executable = system == "windows" or os.access(binary_path, os.X_OK)
         binary_valid = binary_exists and binary_executable
 
-        def cleanup_old_version_files() -> None:
-            for candidate in bin_dir.iterdir():
-                if not candidate.is_file():
-                    continue
-                if candidate.name == version or candidate.name == binary_name:
-                    continue
-                if candidate.name.startswith("v"):
-                    if system != "windows":
-                        Path(candidate).chmod(0o644)
-                    candidate.unlink()
-                    logger.debug(f"[blue]Removed old version file at: {candidate}[/blue]")
-
         if version_path.exists() and version_path.is_file() and binary_valid:
-            cleanup_old_version_files()
+            remove_stale_version_markers(bin_dir, version)
             logger.debug("[blue]bdinfo version is up to date[/blue]")
             return str(binary_path)
 
@@ -115,27 +104,27 @@ class BDInfoBinaryManager:
             version_path.unlink()
             logger.debug(f"[blue]Removed existing version file at: {version_path}[/blue]")
 
-        cleanup_old_version_files()
+        remove_stale_version_markers(bin_dir, version)
 
         # Construct download URL using autobrr/go-bdinfo release asset filename.
         download_url = f"https://github.com/autobrr/go-bdinfo/releases/download/{version}/{file_pattern}"
         logger.debug(f"[blue]Download URL: {download_url}[/blue]")
 
+        temp_archive = bin_dir / f"temp_{file_pattern}"
         try:
             async with (
                 httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client,
                 client.stream("GET", download_url, timeout=60.0) as response,
             ):
                 response.raise_for_status()
-                temp_archive = bin_dir / f"temp_{file_pattern}"
                 async with aiofiles.open(temp_archive, "wb") as f:
                     async for chunk in response.aiter_bytes(chunk_size=8192):
                         await f.write(chunk)
             logger.debug(f"[green]Downloaded {file_pattern}[/green]")
-            verify_downloaded_asset(temp_archive, file_pattern)
 
-            # Extract archive safely and ensure temporary archive is always removed.
+            # Verify and extract the archive, and always remove it afterwards.
             try:
+                verify_downloaded_asset(temp_archive, file_pattern)
                 if file_pattern.endswith(".zip"):
                     with zipfile.ZipFile(temp_archive, "r") as zip_ref:
 
@@ -230,3 +219,5 @@ class BDInfoBinaryManager:
             raise Exception(f"Failed to download bdinfo binary: {e}") from e
         except (zipfile.BadZipFile, tarfile.TarError) as e:
             raise Exception(f"Failed to extract bdinfo binary: {e}") from e
+        finally:
+            temp_archive.unlink(missing_ok=True)
