@@ -21,6 +21,7 @@ from web_ui.request_utils import _request_cookie_text, _request_form_text, _requ
 from web_ui.routes import account as routes_account
 from web_ui.routes import browse as routes_browse
 from web_ui.routes import config as routes_config
+from web_ui.routes import debug as routes_debug
 from web_ui.routes import history as routes_history
 from web_ui.routes import pages as routes_pages
 from web_ui.routes import review as routes_review
@@ -362,6 +363,7 @@ for _blueprint in (
     routes_account.bp,
     routes_system.bp,
     routes_history.bp,
+    routes_debug.bp,
     routes_config.bp,
     routes_trackers.bp,
     routes_browse.bp,
@@ -369,6 +371,12 @@ for _blueprint in (
     routes_sessions.bp,
 ):
     app.register_blueprint(_blueprint)
+
+
+@app.context_processor
+def _inject_debug_tools_flag():  # pyright: ignore[reportUnusedFunction]
+    """Tell every page whether to show the Debug section in its navigation."""
+    return {"ua_debug_tools": routes_debug.debug_tools_on()}
 
 
 # Startup notices: shared seedboxes expose group/world-readable credentials to

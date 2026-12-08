@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from bin.binary_cache import remove_stale_version_markers
 from bin.binary_dependencies import DEPENDENCY_VERSIONS
 from bin.download_integrity import verify_downloaded_content
 from src.console import logger
@@ -101,6 +102,7 @@ async def get_tool(base_dir: str, tool: str) -> str:
         if system != "windows":
             binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         version_file.write_text(f"{command} {TOOLS[tool]['version']}\n", encoding="utf-8")
+        remove_stale_version_markers(target_dir, version_file.name)
         return str(binary)
     finally:
         shutil.rmtree(staging, ignore_errors=True)

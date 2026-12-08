@@ -9,6 +9,7 @@ from pathlib import Path
 import aiofiles
 import httpx
 
+from bin.binary_cache import remove_stale_version_markers
 from bin.binary_dependencies import DEPENDENCY_VERSIONS
 from bin.download_integrity import verify_downloaded_asset
 
@@ -93,13 +94,13 @@ class SevenZipBinaryManager:
         download_url = f"https://github.com/ip7z/7zip/releases/download/{version}/{file_pattern}"
         logger.debug(f"[blue]7-Zip Download URL: {download_url}[/blue]")
 
+        temp_file = bin_dir / f"temp_{file_pattern}"
         try:
             async with (
                 httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client,
                 client.stream("GET", download_url, timeout=60.0) as response,
             ):
                 response.raise_for_status()
-                temp_file = bin_dir / f"temp_{file_pattern}"
                 async with aiofiles.open(temp_file, "wb") as f:
                     async for chunk in response.aiter_bytes(chunk_size=8192):
                         await f.write(chunk)
@@ -141,8 +142,11 @@ class SevenZipBinaryManager:
 
             async with aiofiles.open(version_path, "w", encoding="utf-8") as version_file:
                 await version_file.write(f"7-Zip version {version} installed successfully.")
+            remove_stale_version_markers(bin_dir, version)
 
             return str(binary_path)
 
         except Exception as e:
             raise Exception(f"Failed to setup 7z binary: {e}") from e
+        finally:
+            temp_file.unlink(missing_ok=True)

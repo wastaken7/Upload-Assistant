@@ -90,13 +90,13 @@ class NyuuBinaryManager:
         download_url = f"https://github.com/animetosho/Nyuu/releases/download/{version}/{file_pattern}"
         logger.debug(f"[blue]Nyuu Download URL: {download_url}[/blue]")
 
+        temp_file = bin_dir / f"temp_{file_pattern}"
         try:
             async with (
                 httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client,
                 client.stream("GET", download_url, timeout=60.0) as response,
             ):
                 response.raise_for_status()
-                temp_file = bin_dir / f"temp_{file_pattern}"
                 async with aiofiles.open(temp_file, "wb") as f:
                     async for chunk in response.aiter_bytes(chunk_size=8192):
                         await f.write(chunk)
@@ -168,3 +168,5 @@ class NyuuBinaryManager:
 
         except Exception as e:
             raise Exception(f"Failed to setup Nyuu binary: {e}") from e
+        finally:
+            temp_file.unlink(missing_ok=True)

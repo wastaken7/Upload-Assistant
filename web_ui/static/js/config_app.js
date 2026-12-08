@@ -304,6 +304,9 @@ const WorkspaceSwitcher = ({ activeWorkspace, isDarkMode, stretch }) => {
     { id: "config", label: "Configuration", href: `${APP_BASE}/config` },
     { id: "stats", label: "Stats", href: `${APP_BASE}/stats` },
     { id: "history", label: "History", href: `${APP_BASE}/history` },
+    ...(window.UA_DEBUG_TOOLS
+      ? [{ id: "debug", label: "Debug", href: `${APP_BASE}/debug` }]
+      : []),
   ];
 
   return (
@@ -428,6 +431,15 @@ function ConfigApplicationRail({
           <RailAssetIcon name="history" />
           <span>History</span>
         </a>
+        {window.UA_DEBUG_TOOLS && (
+          <a
+            href={`${APP_BASE}/debug`}
+            className="ua-app-rail-button rounded-lg"
+          >
+            <RailAssetIcon name="debug" />
+            <span>Debug</span>
+          </a>
+        )}
       </nav>
 
       <div className="min-h-4 flex-1"></div>
@@ -934,7 +946,7 @@ const loadCsrfToken =
   (typeof window !== "undefined" && window.loadCsrfToken) || (async () => {});
 
 const sensitiveKeyPattern =
-  /(api|username|password|announce_url|rss_key|passkey|qui_proxy_url|userhash|secret|token|client_id|login_answer|rtorrent_url|^cookies$)/i;
+  /(api|username|password|announce_url|rss_key|passkey|qui_proxy_url|userhash|secret|token|client_id|login_answer|rtorrent_url|webhook|user_key|ntfy_topic|^cookies$)/i;
 const isSensitiveKey = (key) => sensitiveKeyPattern.test(key || "");
 const isTorrentClientUserPass = (key, pathParts) =>
   pathParts.includes("TORRENT_CLIENTS") && /(user|pass)/i.test(key || "");
@@ -5965,7 +5977,9 @@ function TrackerSettings({
     : standardDescriptionItem?.value;
   const overridesLocked =
     Boolean(standardDescriptionItem) &&
-    String(standardDescriptionValue ?? true).trim().toLowerCase() !== "false";
+    String(standardDescriptionValue ?? true)
+      .trim()
+      .toLowerCase() !== "false";
   const groupDefinitions = [
     {
       id: "authentication",

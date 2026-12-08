@@ -323,6 +323,12 @@ class AvistaZNetworkRouter:
                 continue
 
             destination = decision.destination
+            retry_trackers = webui_events.retry_trackers()
+            if retry_trackers and destination not in retry_trackers:
+                # A Web UI retry uploads only to the trackers it retries, so it never redirects elsewhere.
+                source_status["routing_suggested_to"] = destination
+                logger.info(f"{source}: [yellow]Not redirecting to {destination} during a retry of {source}: {decision.reason}.[/yellow]")
+                continue
             if meta.unattended:
                 enabled = self._config_enabled(self.config.get("DEFAULT", {}).get("avistaz_network_auto_redirect", False))
                 if not enabled:

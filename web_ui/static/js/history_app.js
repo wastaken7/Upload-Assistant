@@ -179,6 +179,7 @@ function WorkspaceNav({
     ["config", "Config", "/config"],
     ["stats", "Stats", "/stats"],
     ["history", "History", "/history"],
+    ...(window.UA_DEBUG_TOOLS ? [["debug", "Debug", "/debug"]] : []),
   ];
   useEffect(() => {
     if (!appearanceOpen) return undefined;
