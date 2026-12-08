@@ -22,6 +22,7 @@ _TRACKER_ID_ALIASES = {
     "OE": "ONLYENCODES",
     "PTP": "PASSTHEPOPCORN",
     "RHD": "ROCKETHD",
+    "SC": "SEEDCORE",
     "FLD": "FLOOD",
 }
 
@@ -680,6 +681,21 @@ class Meta:
 
         copied_dict = {k: copy.deepcopy(self[k], memo) for k in self.to_dict()}
         return Meta(copied_dict)
+
+    def requested_clients(self) -> list[str] | None:
+        """Return the clients named by --client, or None when it was not given.
+
+        The value may name several clients separated by commas. "none" (which
+        disables client use) and an unset value both return None.
+        """
+        if not isinstance(self.client, str) or self.client == "none":
+            return None
+        names: list[str] = []
+        for part in self.client.split(","):
+            name = part.strip().strip("\"'")
+            if name and name != "none" and name not in names:
+                names.append(name)
+        return names or None
 
     def populate_cast(self, limit: int = 5) -> None:
         """Build the canonical cast list from manual, IMDb, and TMDb sources."""

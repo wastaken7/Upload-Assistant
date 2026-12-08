@@ -31,13 +31,23 @@ Dockerfile
 docs
 
 # Local configuration, credentials and runtime state (never bake into the image)
-data/config*.py
+# config* also covers config.py.backup-<timestamp> files from config upgrades
+data/config*
 data/cookies
 data/cache
 data/nfos
 data/tvdb
 data/banned
 data/web_ui
+# WebUI account, secrets and sessions (stored in data/ on Unix without XDG_CONFIG_HOME)
+data/webui_auth.json
+data/session_secret
+data/session_key
+data/sessions
+data/access_log.log
+# Saved upload arguments (can hold values such as --archive-password)
+data/templates/user-args.json
+data/argument_presets.json
 
 # Runtime artifacts that should not leak into the build context
 tmp

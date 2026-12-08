@@ -20,7 +20,7 @@ from src.get_desc import DescriptionBuilder
 from src.manualpackage import ManualPackageManager
 from src.meta import Meta
 from src.qbitwait import Wait
-from src.rehostimages import check_tracker_image_hosts, has_restricted_image_hosts, select_common_image_host
+from src.rehostimages import ImageHostPolicy, check_tracker_image_hosts, has_restricted_image_hosts, select_common_image_host
 from src.slot_rules.models import Verdict
 from src.slot_rules.registry import evaluate_slots
 from src.stats import exception_error_reason, record_event_async
@@ -133,13 +133,27 @@ async def process_trackers(
             for tracker in enabled_trackers
             if tracker != "MANUAL" and (manual_targets or bool(cast(Mapping[str, Any], meta.tracker_status.get(tracker, {})).get("upload", False)))
         ]
-        selected_host = select_common_image_host(config["DEFAULT"], target_trackers, tracker_class_map)
+        # Instances, not classes: a tracker's settings can narrow its hosts (DigitalCore's force_rehost_images).
+        image_host_targets: dict[str, Any] = {}
+        for target in target_trackers:
+            key = str(target).replace(" ", "").upper()
+            tracker_cls = tracker_class_map.get(key)
+            if tracker_cls is None:
+                continue
+            if not isinstance(getattr(tracker_cls, "image_host_policy", None), ImageHostPolicy):
+                image_host_targets[key] = tracker_cls
+                continue
+            try:
+                image_host_targets[key] = tracker_cls(config=config)
+            except Exception:
+                image_host_targets[key] = tracker_cls
+        selected_host = select_common_image_host(config["DEFAULT"], target_trackers, image_host_targets)
         if selected_host:
             current_host = str(meta.imghost or config["DEFAULT"].get("img_host_1", "")).strip().lower()
             meta.imghost = selected_host
             if selected_host != current_host:
                 logger.info(f"[green]Smart image-host selection changed the target host: {current_host or 'unset'} -> {selected_host}[/green]")
-        elif has_restricted_image_hosts(target_trackers, tracker_class_map):
+        elif has_restricted_image_hosts(target_trackers, image_host_targets):
             logger.info("[yellow]No shared approved image host found; using per-tracker image-host selection.[/yellow]")
     manual_packager = ManualPackageManager(config)
     tracker_label_width = max(
@@ -312,6 +326,9 @@ async def process_trackers(
                     # A tracker sets skip_client_injection when the local .torrent may not match the site's.
                     if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
                         await client.add_to_client(meta, tracker_class.tracker)
+                        # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
+                        if after_client_add := getattr(tracker_class, "after_client_add", None):
+                            await after_client_add(meta)
                     print_tracker_result(tracker, tracker_class, status, True)
                 else:
                     status["upload_success"] = False
@@ -355,6 +372,9 @@ async def process_trackers(
                     # A tracker sets skip_client_injection when the local .torrent may not match the site's.
                     if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
                         await client.add_to_client(meta, tracker_class.tracker)
+                        # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
+                        if after_client_add := getattr(tracker_class, "after_client_add", None):
+                            await after_client_add(meta)
                     print_tracker_result(tracker, tracker_class, status, True)
                 else:
                     status["upload_success"] = False

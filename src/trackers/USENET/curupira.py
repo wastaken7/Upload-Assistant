@@ -503,7 +503,7 @@ class Curupira:
             logger.debug(f"{self.tracker}: URL: {self.upload_url}")
             logger.debug(f"{self.tracker}: Category ID: {self.get_category_id(meta)}")
             logger.debug(f"{self.tracker}: Fields:")
-            logger.debug(Redaction.redact_private_info(data))
+            logger.debug(Redaction.redact_private_info(data), extra={"markup": False})
             logger.debug(f"{self.tracker}: Files:")
             logger.debug({k: v[0] for k, v in files.items()})
 

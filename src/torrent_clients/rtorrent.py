@@ -31,6 +31,12 @@ _bencode_bencode = cast(Callable[[Any], bytes], bencode_any.bencode)
 _bencode_bwrite = cast(Callable[[Any, str], None], bencode_any.bwrite)
 
 
+def rtorrent_quote(value: str) -> str:
+    """Quote a value for an rTorrent command string, which otherwise ends at a space."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 class RtorrentClientMixin:
     config: dict[str, Any]
 
@@ -257,8 +263,9 @@ class RtorrentClientMixin:
         logger.debug(f"[cyan]Final path for rTorrent: {path}")
 
         logger.info("[bold yellow]Adding and starting torrent")
-        rtorrent.load.start_verbose("", fr_file, f"d.directory_base.set={path}")
-        logger.debug(f"[green]rTorrent load start for {fr_file} with d.directory_base.set={path}")
+        directory_command = f"d.directory_base.set={rtorrent_quote(path)}"
+        rtorrent.load.start_verbose("", fr_file, directory_command)
+        logger.debug(f"[green]rTorrent load start for {fr_file} with {directory_command}")
         time.sleep(1)
         # Add labels
         if client.get("rtorrent_label") is not None:
@@ -294,6 +301,9 @@ class RtorrentClientMixin:
                 }
             ]
         else:
+            if Path(datapath).is_file():
+                # A single file in a folder torrent is seeded from its directory.
+                datapath = str(Path(datapath).parent)
             files = cast(list[dict[str, Any]], files_value)
 
         # Prepare resume data

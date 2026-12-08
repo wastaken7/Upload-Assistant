@@ -285,3 +285,129 @@ def test_anthelion_duplicate_search_pads_short_imdb_id(monkeypatch) -> None:
     assert asyncio.run(tracker.search_existing(meta)) == []  # noqa: S101
     assert SearchClient.params["imdbid"] == "tt0012345"  # noqa: S101
     assert SearchClient.params["limit"] == "100"  # noqa: S101
+
+
+def _upload_payload(tmp_path: Path, monkeypatch, **fields) -> dict:
+    class Success(_Response):
+        status_code = 201
+
+        def json(self):
+            return {"status": "success"}
+
+    sent: dict = {}
+
+    async def capture_post(_self, **kwargs):
+        sent.update(kwargs["data"])
+        return Success()
+
+    _Client.response = Success()
+    tracker = _tracker(monkeypatch)
+    monkeypatch.setattr(_Client, "post", capture_post)
+    meta = _meta(tmp_path)
+    (tmp_path / "tmp" / "release" / "BD_SUMMARY_00.txt").write_text("Disc Title: Example\n", encoding="utf-8")
+    for key, value in fields.items():
+        setattr(meta, key, value)
+
+    assert asyncio.run(tracker.upload(meta)) is True  # noqa: S101
+    return sent
+
+
+def test_anthelion_full_disk_sends_its_disc_country(tmp_path: Path, monkeypatch) -> None:
+    sent = _upload_payload(tmp_path, monkeypatch, is_disc="BDMV", region="JPN")
+
+    assert sent["disc_country"] == "JPN"  # noqa: S101
+
+
+def test_anthelion_uk_nation_disc_is_sent_as_gbr(tmp_path: Path, monkeypatch) -> None:
+    sent = _upload_payload(tmp_path, monkeypatch, is_disc="BDMV", region="ENG")
+
+    assert sent["disc_country"] == "GBR"  # noqa: S101
+
+
+def test_anthelion_region_that_names_no_country_is_not_sent(tmp_path: Path, monkeypatch) -> None:
+    for region in ("EUR", "CEE", ""):
+        sent = _upload_payload(tmp_path / region.lower(), monkeypatch, is_disc="BDMV", region=region)
+
+        assert "disc_country" not in sent  # noqa: S101
+
+
+def test_anthelion_disc_country_is_only_for_full_disks(tmp_path: Path, monkeypatch) -> None:
+    sent = _upload_payload(tmp_path, monkeypatch, is_disc="", region="USA")
+
+    assert "disc_country" not in sent  # noqa: S101
+
+
+def test_anthelion_payload_preview_shows_disc_country() -> None:
+    tracker = Anthelion({"TRACKERS": {"ANTHELION": {}}})
+    meta = SimpleNamespace(is_disc="BDMV", region="usa", scene=False, tmdb="1", tag="", anon=False)
+
+    tracker.get_type = lambda _meta: asyncio.sleep(0, result=0)
+    tracker.get_flags = lambda _meta: asyncio.sleep(0, result=[])
+    tracker.get_audio = lambda _meta: asyncio.sleep(0, result="DTS-HD MA")
+
+    preview = asyncio.run(tracker.get_payload_preview(meta))
+
+    fields = {field.key: field.value for field in preview.fields}
+
+    assert fields["disc_country"] == "USA"  # noqa: S101
+
+
+def _group_meta(tag: str, **fields) -> Meta:
+    return Meta(tag=tag, **fields)
+
+
+def test_anthelion_keeps_cased_release_group() -> None:
+    tracker = object.__new__(Anthelion)
+
+    assert asyncio.run(tracker.get_release_group(_group_meta("-B0MBARDiERS"))) == "B0MBARDiERS"  # noqa: S101
+    assert asyncio.run(tracker.get_release_group(_group_meta(""))) == ""  # noqa: S101
+
+
+def test_anthelion_takes_group_casing_from_release_folder() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-b0mbardiers",
+        uuid="Some.Movie.2020.1080p.BluRay.x264-B0MBARDiERS",
+        path="/media/Some.Movie.2020.1080p.BluRay.x264-B0MBARDiERS",
+        filelist=["/media/Some.Movie.2020.1080p.BluRay.x264-B0MBARDiERS/some.movie.2020.1080p.bluray.x264-b0mbardiers.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "B0MBARDiERS"  # noqa: S101
+
+
+def test_anthelion_uppercases_lowercase_group_without_cased_name() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-sparks",
+        uuid="some.movie.2020.1080p.bluray.x264-sparks",
+        path="/media/some.movie.2020.1080p.bluray.x264-sparks.mkv",
+        filelist=["/media/some.movie.2020.1080p.bluray.x264-sparks.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "SPARKS"  # noqa: S101
+
+
+def test_anthelion_ignores_group_text_inside_longer_words() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta("-evo", uuid="Some.Movie-eVoLVED.2020.1080p.WEB-DL-evo")
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "EVO"  # noqa: S101
+
+
+def test_anthelion_does_not_take_group_casing_from_title() -> None:
+    tracker = object.__new__(Anthelion)
+    meta = _group_meta(
+        "-sparks",
+        uuid="Lantern-Sparks.2019.1080p.BluRay.x264-sparks",
+        filelist=["/media/Lantern-Sparks.2019.1080p.BluRay.x264-sparks.mkv"],
+    )
+
+    assert asyncio.run(tracker.get_release_group(meta)) == "SPARKS"  # noqa: S101
+
+
+def test_anthelion_bans_groups_whatever_the_casing() -> None:
+    tracker = object.__new__(Anthelion)
+
+    assert tracker.is_banned_group("D3G")  # noqa: S101
+    assert tracker.is_banned_group("AXXO")  # noqa: S101
+    assert not tracker.is_banned_group("SPARKS")  # noqa: S101

@@ -1431,6 +1431,9 @@ const WorkspaceSwitcher = ({
     { id: "config", label: "Configuration", href: `${appBase}/config` },
     { id: "stats", label: "Stats", href: `${appBase}/stats` },
     { id: "history", label: "History", href: `${appBase}/history` },
+    ...(window.UA_DEBUG_TOOLS
+      ? [{ id: "debug", label: "Debug", href: `${appBase}/debug` }]
+      : []),
   ];
 
   return (
@@ -1494,6 +1497,16 @@ const ApplicationRail = ({
       href: `${appBase}/history`,
       icon: <HistoryIcon />,
     },
+    ...(window.UA_DEBUG_TOOLS
+      ? [
+          {
+            id: "debug",
+            label: "Debug",
+            href: `${appBase}/debug`,
+            icon: <WebUiIcon name="debug" />,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -7147,8 +7160,10 @@ function AudionutsUAGUI() {
     // Take it before waiting for the server, and fill the first tab (the one
     // shown now) right away, so later edits are kept and restoring sessions
     // or drafts does not replace that tab.
-    const handoffPath = window.UAUploadHandoff?.take() || "";
+    const handoff = window.UAUploadHandoff?.takeRun() || { path: "", args: "" };
+    const handoffPath = handoff.path;
     if (handoffPath) handlePathInputChange(handoffPath);
+    if (handoffPath && handoff.args) setCustomArgs(handoff.args);
     let sessions = [];
     try {
       const response = await apiFetch(`${API_BASE}/sessions`, {
@@ -10150,8 +10165,10 @@ function AudionutsUAGUI() {
   /** Add ``flag value`` to the GUI answer, unless the flag is already there. */
   const insertRunGuiArg = (flag, value) => {
     const text = String(value || "");
-    const quoted = /[\s"']/.test(text)
-      ? `"${text.replace(/"/g, '\\"')}"`
+    // The answer is split with POSIX shlex, which drops a bare backslash and
+    // reads ``\\`` and ``\"`` as escapes inside double quotes.
+    const quoted = /[\s"'\\]/.test(text)
+      ? `"${text.replace(/[\\"]/g, "\\$&")}"`
       : text;
     setUserInput((current) => {
       const existing = String(current || "").trim();

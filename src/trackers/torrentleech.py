@@ -412,7 +412,7 @@ class TorrentLeech:
 
         else:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info(data))
+            logger.info(Redaction.redact_private_info(data), extra={"markup": False})
             await self.common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
             return True  # Debug mode - simulated success
         return False
@@ -458,7 +458,7 @@ class TorrentLeech:
 
         if meta.debug:
             logger.debug(f"{self.tracker}: [cyan]Request Data:")
-            logger.debug(Redaction.redact_private_info(data))
+            logger.debug(Redaction.redact_private_info(data), extra={"markup": False})
             await self.common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
             return True  # Debug mode - simulated success
         try:

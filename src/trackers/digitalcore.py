@@ -60,7 +60,10 @@ class DigitalCore:
             default_config: dict[str, Any] = dict(config.get("DEFAULT", {}))
             default_config["img_host_1"] = "sharex"
             image_config["DEFAULT"] = default_config
-            self.image_host_policy = ImageHostPolicy(self.image_host_policy.url_host_mapping, ("sharex",))
+            self.approved_image_hosts = ("sharex",)
+            self.image_host_policy = ImageHostPolicy(self.image_host_policy.url_host_mapping, self.approved_image_hosts)
+        # Descriptions host pack screenshots too, so they use the same image-host settings.
+        self.image_config = image_config
         self.rehost_images_manager = RehostImagesManager(image_config)
         self.api_key = tracker_config.get("api_key")
         self.session = httpx.AsyncClient(headers={"X-API-KEY": self.api_key}, timeout=30.0)
@@ -78,10 +81,11 @@ class DigitalCore:
         return mediainfo
 
     async def generate_description(self, meta: Meta) -> str:
-        builder = DescriptionBuilder(self.tracker, self.config)
+        builder = DescriptionBuilder(self.tracker, self.image_config)
         return await builder.general_description_generator(
             meta,
             approved_image_hosts=self.approved_image_hosts,
+            image_host_mapping=self.image_host_policy.url_host_mapping,
             bluray=False,
             custom_signature=False,
             logo=False,
@@ -412,7 +416,7 @@ class DigitalCore:
 
         else:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info(data))
+            logger.info(Redaction.redact_private_info(data), extra={"markup": False})
             meta.tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading"
             await self.common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
             return True  # Debug mode - simulated success

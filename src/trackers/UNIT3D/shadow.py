@@ -8,7 +8,6 @@ from src.meta import Meta
 from src.trackers.UNIT3D import UNIT3D, ParamsList
 from src.xxx_match import is_pack_name
 
-
 _ROMANIAN_LANGUAGE = r"(?:ro|ron|rum|romanian|română|romana)(?:[-_]ro)?"
 _ROMANIAN_LANGUAGE_LABEL = re.compile(rf"{_ROMANIAN_LANGUAGE}(?:$|[\s(])", re.IGNORECASE)
 _ROMANIAN_SUBTITLE_FILENAME = re.compile(rf"(?:^|[._ -]){_ROMANIAN_LANGUAGE}(?:[._ -](?:forced|sdh|cc))*$", re.IGNORECASE)
@@ -189,4 +188,3 @@ class Shadow(UNIT3D):
         type_choices = unit3d_catalogs.classification_choices(self.tracker, "types")
         specs["type_id"] = payload_preview.choice("Type", [(value, label) for value, label in type_choices if int(value) in types])
         return specs
-

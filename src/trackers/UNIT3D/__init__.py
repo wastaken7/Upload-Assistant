@@ -16,6 +16,7 @@ from src.cogs.redaction import Redaction
 from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
+from src.rehostimages import ImageHostPolicy
 from src.slot_rules.profile import DISC, kind_from_type_label
 from src.trackers.common import Common
 from src.trackers.naming import add_incomplete_pack_marker
@@ -304,11 +305,15 @@ class UNIT3D:
         return {"name": add_incomplete_pack_marker(meta.name, meta, self.tracker)}
 
     async def get_description(self, meta: Meta) -> Any:
+        # Pack screenshots are hosted while the description is built: follow the tracker's host policy.
+        policy = getattr(self, "image_host_policy", None)
         return {
             "description": await DescriptionBuilder(self.tracker, self.config).general_description_generator(
                 meta,
                 mediainfo=False,
                 nfo=False,
+                approved_image_hosts=policy.approved_image_hosts if isinstance(policy, ImageHostPolicy) else None,
+                image_host_mapping=policy.url_host_mapping if isinstance(policy, ImageHostPolicy) else None,
             )
         }
 
@@ -858,7 +863,7 @@ class UNIT3D:
                 return True
         else:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info(data))
+            logger.info(Redaction.redact_private_info(data), extra={"markup": False})
             meta.tracker_status[self.tracker]["status_message"] = f"Debug mode enabled, not uploading: {self.tracker}."
             await self.common.create_torrent_for_upload(
                 meta,

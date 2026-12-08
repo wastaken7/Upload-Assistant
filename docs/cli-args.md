@@ -77,7 +77,7 @@ If you pass a `.txt` file as the main positional input path (without specifying 
 - `-comps_index`, `--comparison_index N`: Which comparison index is the “main” images (required when using `--comparison`).
 - `-menus`, `--disc-menus PATH`: Raw Disc only (Blu-ray/DVD). Folder containing disc menu screenshots (all images in folder are used).
 - `-ih`, `--imghost HOST`: Select image host.
-  - Choices: `catbox`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
+  - Choices: `catbox`, `freeimage`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
 - `-siu`, `--skip-imagehost-upload`: Skip uploading images to an image host.
 
 ## Description inputs
@@ -256,7 +256,7 @@ policy.
 
 ## Torrent client integration
 
-- `-client`, `--client NAME`: Use this torrent client instead of default.
+- `-client`, `--client NAME[,NAME...]`: Use these torrent clients instead of the configured ones. Separate several clients with commas (for example `--client qbit,rtorrent`); new torrents are added to each of them, and existing torrents are searched for in each of them. `--client none` skips the client entirely.
 - `-qbt`, `--qbit-tag TAG`: Add to qBittorrent with this tag.
 - `-qbc`, `--qbit-cat CATEGORY`: Add to qBittorrent with this category.
 - `-qbcon`, `--qbit-bw-control`: Enable all qBittorrent bandwidth checks for the upload workflow.

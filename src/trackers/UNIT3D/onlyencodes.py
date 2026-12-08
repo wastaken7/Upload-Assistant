@@ -228,6 +228,7 @@ class OnlyEncodes(UNIT3D):
                 mediainfo=False,
                 nfo=False,
                 approved_image_hosts=list(self.approved_image_hosts),
+                image_host_mapping=self.image_host_policy.url_host_mapping,
             )
         }
 

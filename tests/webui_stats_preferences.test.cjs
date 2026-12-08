@@ -142,8 +142,8 @@ test("every distribution chart and expandable stats table has a stable preferenc
       keys.set(name, group);
     },
   });
-  assert.equal(keys.get("DistributionChart").size, 5);
-  assert.equal(keys.get("ChartWithTable").size, 10);
+  assert.equal(keys.get("DistributionChart").size, 7);
+  assert.equal(keys.get("ChartWithTable").size, 14);
 });
 
 test("daily activity restores each series and validates saved values independently", () => {

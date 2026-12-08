@@ -12,6 +12,8 @@
       - Notes: 32MB Cap, easy to signup and get your api key. Kinda slowish
     - imgbox
       - Notes: 10MB Cap. No signup needed. Recommended.
+    - freeimage
+      - Notes: freeimage.host (direct links on iili.io). Needs `freeimage_api` from your own account. Uploads are public and may not stay online; check that your trackers accept it.
     - lostimg
       - Notes: JSON response API. API Key can be created/found in Settings.
 

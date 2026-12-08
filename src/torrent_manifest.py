@@ -14,7 +14,8 @@ from torf import TorfError, Torrent
 from src.temp_paths import release_temp_dir
 from src.torrent_policy import PIECE_SIZE_MAX, TorrentPolicy, TorrentStats
 
-TorrentLayout = Literal["base", "base_subs"]
+# base_folder: a single-file base wrapped in a top-level folder.
+TorrentLayout = Literal["base", "base_subs", "base_folder"]
 
 
 def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:

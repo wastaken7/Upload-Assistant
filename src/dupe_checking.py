@@ -700,7 +700,9 @@ class DupeChecker:
                     return False
 
             if not skip_resolution_check:
-                if target_resolution and target_resolution not in each:
+                # Some trackers list the resolution beside the release, not in its name.
+                res_matches = bool(res_id and target_resolution) and str(res_id).lower() == str(target_resolution).lower()
+                if target_resolution and target_resolution not in each and not res_matches:
                     await log_exclusion(f"resolution '{target_resolution}' mismatch", each)
                     return True
                 if not await DupeChecker.has_matching_hdr(file_hdr, target_hdr, meta, tracker=tracker_name):

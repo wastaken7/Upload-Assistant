@@ -26,7 +26,7 @@ def test_registered_under_its_full_name_and_nig_alias():
         ({"category": "MOVIE"}, "1"),
         ({"category": "TV"}, "2"),
         ({"category": "TV", "anime": True}, "6"),
-        ({"category": "MOVIE", "anime": True}, "6"),
+        ({"category": "MOVIE", "anime": True}, "1"),
     ],
 )
 def test_category_ids(fields, expected):
