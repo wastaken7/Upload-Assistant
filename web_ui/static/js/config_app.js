@@ -5977,7 +5977,9 @@ function TrackerSettings({
     : standardDescriptionItem?.value;
   const overridesLocked =
     Boolean(standardDescriptionItem) &&
-    String(standardDescriptionValue ?? true).trim().toLowerCase() !== "false";
+    String(standardDescriptionValue ?? true)
+      .trim()
+      .toLowerCase() !== "false";
   const groupDefinitions = [
     {
       id: "authentication",

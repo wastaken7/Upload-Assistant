@@ -55,9 +55,9 @@ All hook scripts must be located inside the `custom_hooks/` directory in your `S
 
 For example, with `-v /mnt/user/appdata/upload-assistant:/state`:
 
-| Correct                                                             | Wrong (the container sees `/state/state/custom_hooks/`)                   |
-| :------------------------------------------------------------------ | :------------------------------------------------------------------------ |
-| `/mnt/user/appdata/upload-assistant/custom_hooks/my_hook.py`        | `/mnt/user/appdata/upload-assistant/state/custom_hooks/my_hook.py`        |
+| Correct                                                      | Wrong (the container sees `/state/state/custom_hooks/`)            |
+| :----------------------------------------------------------- | :----------------------------------------------------------------- |
+| `/mnt/user/appdata/upload-assistant/custom_hooks/my_hook.py` | `/mnt/user/appdata/upload-assistant/state/custom_hooks/my_hook.py` |
 
 Upload Assistant creates `custom_hooks/` itself at the end of an upload when a hook is configured, so the folder may not exist yet; creating it yourself is fine.
 

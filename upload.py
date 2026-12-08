@@ -1684,8 +1684,7 @@ async def _process_meta_screens(
             # additions remain local until this normal hosting stage, even if
             # the original remote list already satisfies the cutoff.
             needs_shared_image_host = any(
-                tracker != "PEERGARDEN" and (tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images)
-                for tracker in meta.trackers
+                tracker != "PEERGARDEN" and (tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images) for tracker in meta.trackers
             )
             needs_review_image_host = "PEERGARDEN" in meta.trackers and bool(reviewed_uploads)
             if (
