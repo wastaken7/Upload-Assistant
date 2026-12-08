@@ -175,7 +175,7 @@ def test_upload_page_takes_the_history_handoff_while_restoring_tabs():
     # Restoring sessions or drafts must not replace the tab that receives the path.
     # Taken and applied before the sessions request, so a slow server cannot expire it
     # and a tab the user switches to meanwhile is not overwritten.
-    take = restore.index("const handoffPath = window.UAUploadHandoff?.take()")
+    take = restore.index("const handoff = window.UAUploadHandoff?.takeRun()")
     assert take < restore.index("if (handoffPath) handlePathInputChange(handoffPath);") < restore.index("/sessions")
     assert "!handoffPath &&" in restore
     # Drafts left out because the handoff took a tab stay saved for a later load.

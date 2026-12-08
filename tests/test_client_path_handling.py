@@ -433,7 +433,7 @@ def test_rtorrent_seeds_a_folder_wrapped_loose_file_from_its_directory(tmp_path:
             "TRACKER",
         )
 
-    assert start_verbose.call_args.args[2] == f"d.directory_base.set={downloads.as_posix()}"
+    assert start_verbose.call_args.args[2] == f"d.directory_base.set={rtorrent_quote(downloads.as_posix())}"
     resume = bencode.bread(start_verbose.call_args.args[1])
     assert len(resume["libtorrent_resume"]["files"]) == 1
 

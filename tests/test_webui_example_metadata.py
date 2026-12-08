@@ -97,6 +97,7 @@ def test_webui_settings_are_grouped_without_changing_saved_paths(keep_running, t
         "history_retention_days": retention_days,
         "webui_keep_uploads_on_disconnect": keep_running,
         "webui_unattended_prompt_timeout": timeout,
+        "webui_debug_tools": not stats_enabled,
     }
 
     prepared = webui_config_store._prepare_default_webui_section(defaults, comments, subsections)

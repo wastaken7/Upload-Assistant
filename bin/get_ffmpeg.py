@@ -11,6 +11,7 @@ from pathlib import Path
 import aiofiles
 import httpx
 
+from bin.binary_cache import remove_stale_version_markers
 from bin.binary_dependencies import DEPENDENCY_VERSIONS
 from bin.download_integrity import verify_downloaded_asset
 from src.console import logger
@@ -71,6 +72,7 @@ class FfmpegBinaryManager:
                     shutil.copyfileobj(source, destination)
 
             (binary.parent / f"version_{cls.VERSION}").write_text(f"FFmpeg {cls.VERSION}\n", encoding="utf-8")
+            remove_stale_version_markers(binary.parent, f"version_{cls.VERSION}", prefix="version_")
             return str(binary)
         finally:
             if archive.exists():
