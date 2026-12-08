@@ -324,6 +324,7 @@ class TrackerStatusManager:
                         is_dupe, local_meta = await helper.dupe_check(dupes, local_meta, tracker_name, slot_decision)
                         if is_dupe:
                             local_tracker_status["dupe"] = True
+                            local_tracker_status["dupe_count"] = len(dupes)
 
                         cross_seed_key = f"{tracker_name}_cross_seed"
                         cross_seed_value = local_meta.get(cross_seed_key) if cross_seed_key in local_meta else None

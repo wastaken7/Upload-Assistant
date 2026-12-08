@@ -405,6 +405,27 @@ def test_discarding_remote_images_keeps_ids_stable_in_any_order(tmp_path: Path) 
         delete_screenshot(tmp_path, meta_data, "remote-9")
 
 
+@pytest.mark.parametrize("legacy_review", [False, True])
+def test_discarded_hosted_disc_image_is_hidden_from_local_review(release_dir, legacy_review) -> None:
+    old_capture, kept_capture = _register_images(release_dir, ["old.png", "kept.png"])
+    hosted = _hosted("old", "kept")
+    hosted[0]["source_file"] = old_capture.name
+    hosted[1]["source_file"] = kept_capture.name
+    meta_data = {"is_disc": "BDMV", "image_list": hosted}
+    stale_id = next(item.id for item in list_review_items(release_dir, meta_data) if item.path == old_capture)
+
+    if legacy_review:
+        (release_dir / "screenshot_review.json").write_text(json.dumps({"discarded_remote_urls": [hosted[0]["raw_url"]]}), encoding="utf-8")
+    else:
+        delete_screenshot(release_dir, meta_data, "remote-0")
+    fresh_capture = _register_images(release_dir, ["fresh.png"])[0]
+
+    assert [item.path for item in list_review_items(release_dir, meta_data) if item.source == "local"] == [kept_capture, fresh_capture]
+    assert old_capture.is_file()
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(replace_screenshot(release_dir, meta_data, stale_id))
+
+
 def test_discarding_replaced_remote_image_drops_pending_replacement(release_dir):
     replacement = _register_images(release_dir, ["replacement.png"])[0]
     (release_dir / "screenshot_review.json").write_text(json.dumps({"remote_replacements": {"remote-0": replacement.name}, "generations": {"remote-0": 1}}), encoding="utf-8")

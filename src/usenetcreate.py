@@ -295,6 +295,23 @@ def select_usenet_episode_indexers(trackers: list[str], tracker_status: dict[str
     return selected
 
 
+def mark_usenet_post_failed(
+    tracker_status: dict[str, dict[str, Any]],
+    trackers: list[str],
+    message: str = "data error: Usenet upload failed, NZB missing",
+) -> None:
+    """Record a failed upload for indexers that were to get the NZB the Usenet post never produced."""
+    for tracker in dict.fromkeys(trackers):
+        status = tracker_status.setdefault(tracker, {})
+        if status.get("upload_success") is True:
+            # Already delivered before the pipeline failed; keep that result
+            continue
+        status["status_message"] = message
+        status["upload"] = False
+        # A failed result, not a skip, so the results and failure alerts report it
+        status["upload_success"] = False
+
+
 def apply_episode_upload_summary(
     meta: Meta,
     failed_episode_nzbs: dict[str, list[str]],
