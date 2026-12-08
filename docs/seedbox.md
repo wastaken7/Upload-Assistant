@@ -93,6 +93,13 @@ pip install -U pip
 pip install -r requirements.txt
 ```
 
+PyMuPDF now comes from the `pymupdf-lite` package. If `pip show pymupdf` still finds the old `pymupdf` package in your `.venv`, remove it and reinstall `pymupdf-lite`. Both packages install the same `pymupdf` module, so the uninstall also removes files that `pymupdf-lite` needs. The installer script does this for you.
+
+```bash
+pip uninstall -y pymupdf
+pip install --force-reinstall --no-deps "$(grep -E '^pymupdf-lite==' requirements.txt)"
+```
+
 ## Notes about `local_path` / `remote_path`
 
 `local_path` and `remote_path` are only path-mapping settings for torrent client integration.
