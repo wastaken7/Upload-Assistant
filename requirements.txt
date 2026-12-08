@@ -11,14 +11,14 @@ beautifulsoup4==4.15.0
 bencode-py==4.1.0
 blinker==1.9.0
 cachelib==0.17.0
-certifi==2026.10.23
+certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.2
 cli-ui==0.19.0
 click==8.5.0
 cloudscraper==1.2.71
 colorama==0.4.6
-cryptography==50.0.2
+cryptography==51.0.1
 defusedxml==0.7.1
 deluge-client==1.10.2
 deprecated==3.0.1
@@ -39,7 +39,7 @@ jinja2==3.1.6
 langcodes==3.5.1
 limits==5.8.0
 loguru==0.7.3
-lxml==6.2.0
+lxml==6.2.1
 markdown-it-py==4.2.0
 markupsafe==3.0.4
 mdurl==0.1.2
@@ -47,7 +47,7 @@ mobi==0.4.1
 msgspec==0.22.0
 mutagen==1.48.1
 ordered-set==4.1.0
-packaging==26.3
+packaging==26.4
 pillow==13.0.0
 pluggy==1.7.0
 psutil==7.2.2
