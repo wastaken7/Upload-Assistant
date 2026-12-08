@@ -6714,7 +6714,7 @@ function AudionutsUAGUI() {
    * Apply one SSE response to a tab. Events before "replay_done" are history
    * from the server's session log, so they do not replay prompt sounds.
    */
-  const readSessionStream = async (tabId, response, controller) => {
+  const readSessionStream = async (tabId, response, controller, onAccepted) => {
     const outcome = {
       exitCode: null,
       finished: false,
@@ -6761,6 +6761,7 @@ function AudionutsUAGUI() {
       } else if (data.type === "replay_done") {
         live = true;
         outcome.started = true;
+        onAccepted?.();
       } else if (data.type === "label") {
         setUploadTabTitle(tabId, data.label, data.detail);
       } else if (data.type === "truncated") {
@@ -6793,6 +6794,7 @@ function AudionutsUAGUI() {
         );
       } else if (data.type === "scheduled") {
         outcome.scheduled = true;
+        onAccepted?.();
       } else if (data.type === "started") {
         appendSystemMessage("Scheduled upload started.", "info", tabId);
       } else if (data.type === "finished") {
@@ -6843,7 +6845,12 @@ function AudionutsUAGUI() {
    * detaches the browser; the server keeps the upload running, so reconnect
    * and replay whatever was missed.
    */
-  const followSession = async (tabId, controller, firstResponse = null) => {
+  const followSession = async (
+    tabId,
+    controller,
+    firstResponse = null,
+    onAccepted,
+  ) => {
     const { signal } = controller;
     const result = { exitCode: null, error: false, lost: false };
     let response = firstResponse;
@@ -6854,7 +6861,12 @@ function AudionutsUAGUI() {
       if (response) {
         let outcome = null;
         try {
-          outcome = await readSessionStream(tabId, response, controller);
+          outcome = await readSessionStream(
+            tabId,
+            response,
+            controller,
+            onAccepted,
+          );
         } catch (error) {
           if (signal.aborted) return { ...result, aborted: true };
         }
@@ -7100,12 +7112,14 @@ function AudionutsUAGUI() {
         runtime.result = "error";
         return reportError("Error: Execute failed: empty response body");
       }
-      // The server took the run: from now on a file browser click finds this tab.
-      runtime.paths = [...itemPaths];
+      // A 200 response may carry only a refusal. Wait for a session or scheduler acknowledgement.
+      const onAccepted = () => {
+        runtime.paths = itemPaths;
+      };
       const result = await followScheduledSession(
         tabId,
         controller,
-        await followSession(tabId, controller, response),
+        await followSession(tabId, controller, response, onAccepted),
       );
       return await finishTabSession(tabId, controller, result, {
         refreshFiles: true,
@@ -7462,21 +7476,13 @@ function AudionutsUAGUI() {
     if (isExecuting && sessionId) {
       const killedSessionId = sessionId;
       try {
-        // Abort the SSE fetch so the client stops processing incoming events
-        try {
-          runtime.controller?.abort();
-        } catch (e) {
-          /* ignore */
-        }
         const response = await apiFetch(`${API_BASE}/kill`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ session_id: killedSessionId }),
         });
 
-        // The abort ends the run in the browser at once, so a new run can start
-        // (or even finish) in this tab while the kill request is pending; leave
-        // that run and its results alone.
+        // The run can end on its own and another can start while Kill is pending.
         const newerRun =
           (runtime.run.isExecuting &&
             runtime.run.sessionId !== killedSessionId) ||
@@ -7491,6 +7497,7 @@ function AudionutsUAGUI() {
           );
           return;
         }
+        runtime.controller?.abort();
 
         appendSystemMessage(
           "Error: Process terminated by user",

@@ -87,6 +87,8 @@ function setup() {
     setActivePanel: () => {},
     resetRunGui: () => {},
     AbortController,
+    TextDecoder,
+    readSessionChunk: (reader) => reader.read(),
     hasDescFile: false,
     hasDescLink: false,
     schedulingEnabled: false,
@@ -137,6 +139,8 @@ function setup() {
     "clearTerminal",
     "getDescriptionArgsError",
     "executeSinglePath",
+    "readSessionStream",
+    "followSession",
   ]) {
     const node = declarations.get(name);
     vm.runInContext(
@@ -786,6 +790,7 @@ test("a kill the server refuses keeps the tab, its run and its selection", async
     ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
     const runtime = context.getTabRuntime("tab-1");
     runtime.output.appendChild({ textContent: "upload output" });
+    runtime.controller = new AbortController();
     context.apiFetch = kill;
 
     await context.clearTerminal();
@@ -797,6 +802,7 @@ test("a kill the server refuses keeps the tab, its run and its selection", async
     assert.equal(context.activeTabIdRef.current, "tab-1");
     assert.equal(context.selectedPath, "/media/a.mkv");
     assert.equal(runtime.sessionRecord, "tab-1-run");
+    assert.equal(runtime.controller.signal.aborted, false);
     assert.deepEqual(plain(runtime.paths), ["/media/a.mkv"]);
     assert.equal(runtime.output.children[0].textContent, "upload output");
     assert.match(
@@ -865,32 +871,41 @@ test("an execution the server refuses does not claim its release paths", async (
   assert.equal(context.activeTabIdRef.current, "tab-1");
 });
 
-test("an execution the server accepts records its release paths", async () => {
-  const context = setup();
-  context.addUploadTab();
-  context.apiFetch = async () => ({ ok: true, body: {} });
-  let pathsWhenFollowed;
-  context.followSession = async (tabId) => {
-    pathsWhenFollowed = [...context.getTabRuntime(tabId).paths];
-    return {};
-  };
-  context.followScheduledSession = async (_tabId, _controller, result) =>
-    result;
-  context.finishTabSession = async (tabId) => {
-    context.getTabRuntime(tabId).result = "done";
-    return true;
-  };
+for (const [label, events, accepted] of [
+  ["refused", [{ type: "error", data: "Invalid execution arguments" }], false],
+  ["scheduled", [{ type: "scheduled" }], true],
+  [
+    "started",
+    [{ type: "replay_done" }, { type: "finished", exit_code: 0 }],
+    true,
+  ],
+]) {
+  test(`release path matching for a ${label} execution stream`, async () => {
+    const context = setup();
+    context.addUploadTab();
+    context.apiFetch = async () =>
+      new Response(
+        events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+      );
+    context.followScheduledSession = async (_tabId, _controller, result) =>
+      result;
+    context.finishTabSession = async (tabId, _controller, result) => {
+      context.getTabRuntime(tabId).result = result.error ? "error" : "done";
+      return !result.error;
+    };
 
-  await context.executeSinglePath(
-    "/tmp/queue.json",
-    "session-ok",
-    "",
-    "tab-2",
-    "a",
-    ["/media/a.mkv"],
-  );
-  assert.deepEqual(pathsWhenFollowed, ["/media/a.mkv"]);
-  context.switchUploadTab("tab-1");
-  assert.equal(context.openUploadTabForPath("/media/a.mkv"), true);
-  assert.equal(context.activeTabIdRef.current, "tab-2");
-});
+    const path = "/media/a.mkv";
+    assert.equal(
+      await context.executeSinglePath(path, "session-a", "", "tab-2", "a", [
+        path,
+      ]),
+      accepted,
+    );
+    assert.deepEqual(
+      plain(context.getTabRuntime("tab-2").paths),
+      accepted ? [path] : [],
+    );
+    context.switchUploadTab("tab-1");
+    assert.equal(context.openUploadTabForPath(path), accepted);
+  });
+}
