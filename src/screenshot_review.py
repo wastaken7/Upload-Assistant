@@ -403,6 +403,7 @@ def _discard_remote_image(temp_dir: Path, meta_data: Mapping[str, object], scree
     review = _load_review(temp_dir)
     image = remote_images[index]
     review["discarded_remote_urls"] = sorted(_discarded_urls(review) | {_remote_key(image)})
+    _snapshot_main_captures(temp_dir, review)
     _remember_excluded_sources(review, {_string(image.get("source_file"))})
     _drop_remote_replacement(temp_dir, review, screenshot_id)
     for key in ("replacement_times", "generations"):
@@ -599,7 +600,12 @@ def discard_remote_images(temp_dir: Path, image_list: list[dict[str, Any]]) -> t
         discarded = _discarded_urls(review)
         removed = {index for index, image in enumerate(image_list) if isinstance(image, Mapping) and _remote_key(image) in discarded}
         # Older reviews only recorded URLs. Keep the local identities before the list is pruned.
-        if _remember_excluded_sources(review, {_string(image_list[index].get("source_file")) for index in removed}):
+        changed = _remember_excluded_sources(review, {_string(image_list[index].get("source_file")) for index in removed})
+        if discarded and "main_files_at_discard" not in review:
+            # Upgrade a URL-only review before any new frames are captured.
+            _snapshot_main_captures(temp_dir, review)
+            changed = True
+        if changed:
             _save_review(temp_dir, review)
     kept = [index for index in range(len(image_list)) if index not in removed]
     positions = {index: position for position, index in enumerate(kept)}
@@ -666,6 +672,29 @@ def _remote_key(image: Mapping[str, object]) -> str:
 
 def _discarded_urls(review: Mapping[str, object]) -> set[str]:
     return _review_strings(review.get("discarded_remote_urls"))
+
+
+def _snapshot_main_captures(temp_dir: Path, review: dict[str, object]) -> None:
+    review["main_files_at_discard"] = [path.name for path in manifest_files(temp_dir.parent.parent, temp_dir.name, "main")]
+
+
+def gallery_screenshot_paths(temp_dir: Path, hosted_images: Iterable[Mapping[str, object]]) -> list[Path]:
+    """Choose local gallery parts, or leave the reviewed hosted set in the description."""
+    review = _load_review(temp_dir)
+    excluded = _review_strings(review.get("discarded_source_files"))
+    paths = {path.name: path for path in manifest_files(temp_dir.parent.parent, temp_dir.name, "main") if path.name not in excluded}
+    discarded = _discarded_urls(review)
+    sources = [_string(image.get("source_file")) for image in hosted_images if _remote_key(image) not in discarded]
+    if discarded:
+        # Only retained hosted images can identify which older local frames survived.
+        if any(source not in paths for source in sources):
+            return []
+        selected = [paths[source] for source in sources]
+        before = _review_strings(review.get("main_files_at_discard")) if "main_files_at_discard" in review else set(paths)
+        return selected + [path for name, path in paths.items() if name not in before and name not in sources]
+    if any(source and source not in paths for source in sources):
+        return []  # Hosted replacements and additions can live outside the manifest.
+    return list(paths.values())
 
 
 def excluded_screenshot_sources(temp_dir: Path, hosted_images: Iterable[Mapping[str, object]] = ()) -> set[str]:

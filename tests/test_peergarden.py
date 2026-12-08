@@ -228,6 +228,48 @@ def test_peergarden_preserves_hosted_screenshot_review(tmp_path: Path, review: s
         assert files == [("screenshots[]", (paths[1].name, paths[1].read_bytes(), "image/png"))]
 
 
+@pytest.mark.parametrize("known_retained", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_peergarden_never_attaches_an_unmapped_discard(tmp_path: Path, known_retained: bool, legacy: bool) -> None:
+    tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {}}})
+    meta = Meta(base_dir=str(tmp_path), uuid="release", category="GAME", screens=1, language_checked=True)
+    release = tmp_path / "tmp" / meta.uuid
+    directory = release / "screenshots"
+    directory.mkdir(parents=True)
+    discarded = directory / "a.png"
+    retained = directory / "b.png"
+    Image.new("RGB", (2, 2), "red").save(discarded)
+    Image.new("RGB", (2, 2), "blue").save(retained)
+    _, retained = register_screenshots(meta.base_dir, meta.uuid, [discarded, retained], "main")
+    urls = ["https://images.example/a.png", "https://images.example/b.png"]
+    meta.image_list = [{"raw_url": url, "web_url": url} for url in urls]
+    if known_retained:
+        meta.image_list[1]["source_file"] = retained.name
+    if legacy:
+        (release / "screenshot_review.json").write_text(json.dumps({"discarded_remote_urls": urls[:1]}), encoding="utf-8")
+    else:
+        delete_screenshot(release, {"image_list": meta.image_list}, "remote-0")
+    meta.image_list, _ = discard_remote_images(release, meta.image_list)
+
+    fields, files = asyncio.run(tracker.get_upload_payload(meta))
+    assert urls[0] not in fields["description"]
+    if known_retained:
+        assert files == [("screenshots[]", (retained.name, retained.read_bytes(), "image/png"))]
+    else:
+        assert files == []
+        assert urls[1] in fields["description"]
+
+    # Removing the last hosted frame should still allow a newly captured frame.
+    delete_screenshot(release, {"image_list": meta.image_list}, "remote-0")
+    meta.image_list, _ = discard_remote_images(release, meta.image_list)
+    assert asyncio.run(tracker.get_upload_payload(meta))[1] == []
+    new = directory / "new.png"
+    Image.new("RGB", (2, 2), "green").save(new)
+    (new,) = register_screenshots(meta.base_dir, meta.uuid, [new], "main")
+    meta.image_list, _ = discard_remote_images(release, meta.image_list)
+    assert asyncio.run(tracker.get_upload_payload(meta))[1] == [("screenshots[]", (new.name, new.read_bytes(), "image/png"))]
+
+
 def test_peergarden_get_keywords_truncated_to_255():
     tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {}}})
 
