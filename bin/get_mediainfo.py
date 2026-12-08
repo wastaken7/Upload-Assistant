@@ -17,6 +17,7 @@ from pathlib import Path
 import aiofiles
 import httpx
 
+from bin.binary_cache import remove_stale_version_markers
 from bin.download_integrity import verify_downloaded_asset
 
 try:
@@ -124,6 +125,7 @@ class MediaInfoBinaryManager:
             if binary.suffix.lower() != ".exe":
                 binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
             version_marker.write_text(f"MediaInfo CLI {cls.VERSION}\n", encoding="utf-8")
+            remove_stale_version_markers(binary.parent, version_marker.name, prefix="version_")
             return str(binary)
         finally:
             if archive.exists():
