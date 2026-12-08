@@ -446,3 +446,54 @@ def test_finished_stream_does_not_discard_a_retry_started_after_it(harness, monk
     response.close()  # type: ignore[attr-defined]
 
     assert webui_session_state.active_processes.get("legacy") is state
+
+
+def test_retry_refuses_a_tracker_that_succeeded_after_the_failed_trackers_were_read(harness, monkeypatch) -> None:
+    _release, launches, finished_run = harness
+    finished_run("overlap", "--trackers FAKE", ("FAKE", "failed"))
+    state = webui_session_state.active_processes["overlap"]
+
+    def overlapping_retry_succeeded():
+        # This request read the new run's token while its results still held the
+        # old failure; that run then uploaded FAKE before this request reserves.
+        with webui_sessions._session_condition(state):
+            tracker_retry.record_gui_event(state, {"kind": "tracker", "tracker": "FAKE", "status": "success", "item": 1})
+        return {"FAKE", "OTHER", "DUPE"}
+
+    monkeypatch.setattr(tracker_retry, "supported_tracker_names", overlapping_retry_succeeded)
+    launched = len(launches)
+
+    response = _retry("overlap", ["FAKE"])
+    assert response.status_code == 409, response.get_json()
+    assert len(launches) == launched
+    assert state["finished"] is True
+
+
+def test_pending_result_does_not_replace_the_last_terminal_result() -> None:
+    state: dict[str, object] = {}
+    for status in ("pending", "failed", "pending"):
+        tracker_retry.record_gui_event(state, {"kind": "tracker", "tracker": "FAKE", "status": status, "item": 1})
+    assert tracker_retry.failed_trackers(state, 1) == {"FAKE"}
+
+    tracker_retry.record_gui_event(state, {"kind": "tracker", "tracker": "FAKE", "status": "success", "item": 1})
+    tracker_retry.record_gui_event(state, {"kind": "tracker", "tracker": "FAKE", "status": "pending", "item": 1})
+    assert tracker_retry.failed_trackers(state, 1) == set()
+
+
+def test_interrupted_retry_leaves_the_tracker_retryable(harness) -> None:
+    _release, launches, finished_run = harness
+    finished_run("interrupted", "--trackers FAKE", ("FAKE", "failed"))
+    assert _retry("interrupted", ["FAKE"]).status_code == 200
+    state = webui_session_state.active_processes["interrupted"]
+    process = launches[-1][2]
+
+    # The retry replays the failure, reports FAKE as pending again, then is killed.
+    process.stdout.feed(_gui_line(kind="item", index=1, total=1, name=RELEASE))
+    process.stdout.feed(_gui_line(kind="tracker", tracker="FAKE", status="failed", item=1))
+    process.stdout.feed(_gui_line(kind="tracker", tracker="FAKE", status="pending", item=1))
+    _wait_for(lambda: any(e.get("type") == "gui" and e["data"].get("status") == "pending" for e in _logged_events("interrupted")))  # type: ignore[union-attr]
+    process.exit(-15)
+    _wait_for(lambda: state.get("finished") is True)
+
+    assert tracker_retry.failed_trackers(state, 1) == {"FAKE"}
+    assert _retry("interrupted", ["FAKE"]).status_code == 200

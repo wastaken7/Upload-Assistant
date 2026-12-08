@@ -794,6 +794,11 @@ def retry_session_trackers():
             return jsonify({"error": conflict[1], "code": conflict[0], "success": False}), 409
         now = time.time()
         with _session_condition(process_state):
+            # The snapshot above may predate a retry that started and finished in
+            # between under the same token; only reserve trackers that still failed.
+            still_failed = tracker_retry_mod.failed_trackers(process_state, item)
+            if process_state.get("run_token") != selected_run_token or not still_failed.issuperset(trackers):
+                return jsonify({"error": "Session changed; reload and try again", "success": False}), 409
             process_state.update(
                 {
                     "run_token": secrets.token_hex(8),
