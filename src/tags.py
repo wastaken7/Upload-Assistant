@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from src.console import logger
+from src.media_extensions import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from src.meta import Meta
 
 guessit_module = import_module("guessit")
@@ -50,7 +51,12 @@ def guessit_fn(value: str, options: dict[str, Any] | None = None) -> dict[str, A
     return cast(dict[str, Any], guessit_module.guessit(value, options))
 
 
-async def get_tag(video: str, meta: Meta, season_pack_check: bool = False) -> str:
+async def get_tag(video: str, meta: Meta, season_pack_check: bool = False, check_filesystem: bool = True) -> str:
+    """Read the release group from ``video``.
+
+    ``check_filesystem=False`` treats ``video`` purely as text (no directory check),
+    for callers that pass untrusted names rather than real paths.
+    """
     # Using regex from cross-seed (https://github.com/cross-seed/cross-seed/tree/master?tab=Apache-2.0-1-ov-file)
     release_group = None
     matched_anime = False
@@ -66,7 +72,7 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False) -> st
             logger.debug(f"Anime regex match: {release_group}")
     if (not meta.anime or not matched_anime) and meta.is_disc != "BDMV":
         # Non-anime pattern: group at the end after last hyphen, avoiding resolutions and numbers
-        if Path(video).is_dir():
+        if check_filesystem and Path(video).is_dir():
             # If video is a directory, use the directory name as basename
             basename_stripped = Path(os.path.normpath(video)).name
         elif (meta.tv_pack or meta.keep_folder or meta.category in ("BOOK", "GAME")) and not season_pack_check:
@@ -75,8 +81,11 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False) -> st
             # If video is a file, use the filename without extension
             basename_no_path = Path(video).name
             name, ext = Path(basename_no_path).stem, Path(basename_no_path).suffix
-            # If the extension contains a hyphen, it's not a real extension
-            basename_stripped = basename_no_path if ext and "-" in ext else name
+            # If the extension contains a hyphen, it's not a real extension.
+            # A typed name (check_filesystem=False) may have no extension at all, so
+            # keep it whole and let the known-extension check below strip a real one;
+            # otherwise a dotted group such as "YTS.MX" would lose its last part.
+            basename_stripped = basename_no_path if (ext and "-" in ext) or not check_filesystem else name
         # Strip common file extensions if present (e.g. from directories or custom uuid paths)
         known_extensions = {
             ".mkv",
@@ -101,6 +110,8 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False) -> st
             ".rar",
             ".tar",
             ".7z",
+            *VIDEO_EXTENSIONS,
+            *AUDIO_EXTENSIONS,
         }
         name, ext = Path(basename_stripped).stem, Path(basename_stripped).suffix
         if ext.lower() in known_extensions:

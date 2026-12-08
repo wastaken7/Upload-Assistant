@@ -889,6 +889,8 @@ _SENSITIVE_KEY_PARTS = (
     "auth",
     "userhash",
     "client_id",
+    "webhook",
+    "ntfy_topic",
     "announce",
     "cookie",
     "login_answer",

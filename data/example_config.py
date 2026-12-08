@@ -19,6 +19,8 @@ config: dict[str, Any] = {
         # Minutes a WebUI upload may wait at an unanswered prompt with no browser connected before it is killed.
         # Set to 0 to wait indefinitely.
         "webui_unattended_prompt_timeout": 60,
+        # Set to True to show the Debug section in the WebUI: developer tools such as the release name check.
+        "webui_debug_tools": False,
         # Set to True to apply argument overrides from data/templates/user-args.json.
         "user_overrides": False,
         # Apply --personalrelease when the detected release group matches any tag (case-insensitive).
@@ -578,6 +580,32 @@ config: dict[str, Any] = {
         # Maximum time, in seconds, allowed for each subprocess post-upload script.
         # Invalid or zero values use 30 seconds. A failed hook never changes the upload result.
         "post_upload_hook_timeout": 30,
+        # --- NOTIFICATIONS ---
+        # Set to True to send alerts to the services configured below. No script is needed.
+        # Alerts are sent in the background with a short timeout; a failed alert never affects the upload.
+        # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/notifications.md
+        "notifications_enabled": False,
+        # Which events to send. Remove any you do not want:
+        #   "upload_success"    - a tracker accepted the upload (not sent in --debug runs)
+        #   "upload_failed"     - a tracker upload failed, with a short reason
+        #   "dupes_found"       - a tracker was skipped because possible duplicates were found
+        #   "waiting_for_input" - a WebUI or --unattended --unattended-confirm run is waiting for confirmation
+        "notification_events": ["upload_success", "upload_failed", "dupes_found", "waiting_for_input"],
+        # Maximum time, in seconds, for each alert request. Invalid or zero values use 10 seconds; the maximum is 30.
+        "notification_timeout": 10,
+        # Discord: Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL.
+        "notify_discord_webhook_url": "",
+        # Telegram: create a bot with @BotFather for the token, then use your user, group or channel chat ID.
+        "notify_telegram_bot_token": "",
+        "notify_telegram_chat_id": "",
+        # ntfy: the server URL and topic to publish to. Topics on the public server can be read by anyone who knows them,
+        # so pick a hard-to-guess topic. The access token is only needed for protected topics or self-hosted servers.
+        "notify_ntfy_server": "https://ntfy.sh",
+        "notify_ntfy_topic": "",
+        "notify_ntfy_token": "",
+        # Pushover: your user key from the Pushover dashboard and the API token of an application you created there.
+        "notify_pushover_user_key": "",
+        "notify_pushover_app_token": "",
     },
     # these are used for DB links on ALPHARATIO
     "IMAGES": {
