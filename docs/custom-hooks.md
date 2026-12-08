@@ -4,6 +4,8 @@ Upload Assistant includes a flexible hook system that allows you to execute cust
 
 Hooks are completely decoupled from core upload logic: failures, exceptions, or timeouts in hook scripts will **never** fail or interrupt an upload.
 
+For simple upload alerts on Discord, Telegram, ntfy or Pushover, you do not need a hook: see [Notifications](notifications.md).
+
 ---
 
 ## Table of Contents

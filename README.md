@@ -299,6 +299,7 @@ uv tool install --force git+https://github.com/wastaken7/Upload-Assistant.git
 | Find CLI options or create a queue             | [CLI arguments](docs/cli-args.md)                                        |
 | Upload to Usenet and indexers                  | [Usenet guide](docs/usenet.md)                                           |
 | Control upload order and qBittorrent bandwidth | [Upload order and bandwidth](docs/upload-order-and-bandwidth-control.md) |
+| Get upload alerts on your phone or Discord     | [Notifications](docs/notifications.md)                                   |
 | Browse the rest of the documentation           | [Documentation home](docs/home.md)                                       |
 
 ## Supported Sites
