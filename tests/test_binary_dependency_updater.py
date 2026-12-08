@@ -313,7 +313,7 @@ def test_pesto_update_requires_arm64_and_refreshes_all_platform_checksums(tmp_pa
     monkeypatch.setitem(updater.PIN_PATHS, "pesto", pin)
     monkeypatch.setitem(updater.DEPENDENCY_VERSIONS, "pesto", "pesto-v0.10.4")
     release = _release("pesto-v0.10.5", assets, digest="sha256:" + "a" * 64)
-    monkeypatch.setattr(updater, "_request_json", lambda _url: release)
+    monkeypatch.setattr(updater, "_request_release_list", lambda _url: [release])
 
     assert updater.update_dependency("pesto") == (True, "pesto-v0.10.5")
     contents = pin.read_text(encoding="utf-8")
@@ -327,9 +327,39 @@ def test_pesto_release_without_arm64_does_not_change_pins(tmp_path: Path, monkey
     pin.write_text("unchanged", encoding="utf-8")
     monkeypatch.setitem(updater.PIN_PATHS, "pesto", pin)
     release = _release("pesto-v0.10.5", ("pesto-linux-x86_64", "pesto-windows-x86_64.exe"), digest="sha256:" + "a" * 64)
-    monkeypatch.setattr(updater, "_request_json", lambda _url: release)
+    monkeypatch.setattr(updater, "_request_release_list", lambda _url: [release])
 
     with pytest.raises(RuntimeError, match="missing required assets: pesto-linux-aarch64"):
         updater.update_dependency("pesto")
 
     assert pin.read_text(encoding="utf-8") == "unchanged"
+
+
+def test_pesto_skips_newer_releases_of_other_products_in_its_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    pesto_assets = updater.DEPENDENCY_SPECS["pesto"].assets("pesto-v0.12.0")
+    releases = [
+        _release("penne-v0.8.1", ("penne-linux-x86_64", "penne-windows-x86_64.exe")),
+        {**_release("pesto-v0.13.0-rc1", pesto_assets), "prerelease": True},
+        _release("pesto-v0.12.0", pesto_assets),
+        _release("penne-v0.8.0", ("penne-linux-x86_64",)),
+    ]
+    urls: list[str] = []
+
+    def fake_list(url: str) -> list[dict[str, object]]:
+        urls.append(url)
+        return releases
+
+    monkeypatch.setattr(updater, "_request_release_list", fake_list)
+
+    version, assets = updater.fetch_latest("pesto")
+
+    assert version == "pesto-v0.12.0"
+    assert set(assets) == set(pesto_assets)
+    assert urls == ["https://api.github.com/repos/franzopl/pesto/releases?per_page=100"]
+
+
+def test_pesto_without_any_stable_pesto_release_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(updater, "_request_release_list", lambda _url: [_release("penne-v0.8.1", ())])
+
+    with pytest.raises(RuntimeError, match="no stable release tagged pesto-v"):
+        updater.fetch_latest("pesto")
