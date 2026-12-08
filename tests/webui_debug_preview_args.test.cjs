@@ -29,7 +29,7 @@ function loadBuildPreviewArgs() {
 
 const buildPreviewArgs = loadBuildPreviewArgs();
 const PREVIEW =
-  "--debug --screens 0 --skip-imagehost-upload --no-seed --nohash";
+  "--debug --skip-screens --skip-imagehost-upload --no-seed --nohash";
 
 test("tracker field comes first, then extra arguments, then the preview's fixed flags", () => {
   assert.equal(
@@ -38,10 +38,10 @@ test("tracker field comes first, then extra arguments, then the preview's fixed 
   );
 });
 
-test("the preview's fixed flags win over the same flags in extra arguments", () => {
+test("the preview skips capture without overriding the screenshot count", () => {
   const args = buildPreviewArgs("", "--screens 6");
   assert.equal(args, `--screens 6 ${PREVIEW}`);
-  assert.ok(args.indexOf("--screens 6") < args.indexOf("--screens 0"));
+  assert.ok(!PREVIEW.includes("--screens"));
 });
 
 test("a --trackers typed in extra arguments still overrides the tracker field", () => {

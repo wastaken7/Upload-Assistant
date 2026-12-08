@@ -79,6 +79,7 @@ If you pass a `.txt` file as the main positional input path (without specifying 
 - `-ih`, `--imghost HOST`: Select image host.
   - Choices: `catbox`, `freeimage`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
 - `-siu`, `--skip-imagehost-upload`: Skip uploading images to an image host.
+- `--skip-screens`: Skip screenshot capture. Unlike `--screens 0`, the configured screenshot count is kept, so tracker rules that require a minimum number of screenshots are still checked against it (used by the Web UI upload preview).
 
 ## Description inputs
 

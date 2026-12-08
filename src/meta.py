@@ -523,6 +523,9 @@ class Meta:
     skip_auto_torrent: bool = False
     skip_gen_desc: bool = False
     skip_imghost_upload: bool = False
+    # Skip screenshot capture (upload preview) without changing meta.screens,
+    # which tracker rules still read as the configured count.
+    skip_screens: bool = False
     skip_tracker_descriptions: bool = False
     skip_trackers: bool = False
     skip_uploading: int | bool = False
