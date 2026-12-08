@@ -8,6 +8,7 @@ import aiofiles
 import httpx
 
 from src import payload_preview
+from src.bbcode import BBCODE
 from src.cogs.redaction import Redaction
 from src.console import logger
 from src.get_desc import DescriptionBuilder
@@ -40,7 +41,6 @@ class RetroFlix:
     upload_url = f"{base_url}/api/upload"
     search_url = f"{base_url}/api/torrent"
     torrent_url = f"{base_url}/browse/t/"
-    forum_link = f"{base_url}/forums.php?action=viewtopic&topicid=3619"
     tracker_urls = ("peer.retroflix",)
     supported_categories = ("TV", "MOVIE")
 
@@ -57,13 +57,18 @@ class RetroFlix:
         description = ""
         if not preview:
             # The site shows the screenshots field in its own section, so they stay out of the description.
+            # It has no sized [img=N] tag, so a logo would show at full size: the poster field carries
+            # the artwork instead, and no tracker or UA footer is added (user signatures are kept).
             description = await DescriptionBuilder(self.tracker, self.config).general_description_generator(
                 meta,
+                logo=False,
                 mediainfo=False,
                 nfo=False,
                 screenshots=False,
-                signature=self.forum_link,
+                ua_signature=False,
             )
+            # Any other sized image (menu shots, plots, covers) falls back to a plain [img].
+            description = BBCODE().remove_img_resize(description)
             if meta.bdinfo:
                 async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/BD_SUMMARY_00.txt", encoding="utf-8") as f:
                     bd_dump = await f.read()

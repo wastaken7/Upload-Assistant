@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
+from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers import retroflix as rtf_module
 from src.trackers.retroflix import RetroFlix, bearer_authorization
@@ -122,23 +123,65 @@ def test_network_error_does_not_log_in(tmp_path: Path, monkeypatch: pytest.Monke
     assert [request.url.path for request in requests] == ["/api/test"]
 
 
-def test_upload_form_sends_the_description_without_screenshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[dict[str, Any]] = []
+LOGO = "https://image.tmdb.org/t/p/original/fictional-logo.png"
+POSTER = "https://image.tmdb.org/t/p/original/fictional-poster.jpg"
+SCREENSHOT = {"web_url": "https://img.example/page/1", "raw_url": "https://img.example/raw/1.png", "img_url": "https://img.example/thumb/1.png"}
 
-    async def fake_generator(_self: Any, _meta: Meta, **kwargs: Any) -> str:
-        calls.append(kwargs)
-        return "[b]Notes[/b]"
 
-    monkeypatch.setattr(rtf_module.DescriptionBuilder, "general_description_generator", fake_generator)
-    meta = _meta(tmp_path)
-    (tmp_path / "tmp" / "release").mkdir(parents=True)
+def _rendered_meta(tmp_path: Path, **values: Any) -> Meta:
+    (tmp_path / "tmp" / "release").mkdir(parents=True, exist_ok=True)
     (tmp_path / "tmp" / "release" / "MEDIAINFO.txt").write_text("Width : 1 920 pixels", encoding="utf-8")
+    defaults: dict[str, Any] = {
+        "description": "[b]Uploader note[/b]",
+        "logo": LOGO,
+        "artwork_url": POSTER,
+        "image_list": [SCREENSHOT],
+        "screens": 1,
+        "filelist": ["Fictional.Film.mkv"],
+        "language_checked": True,
+        "ua_signature": "Created by Upload Assistant",
+    }
+    defaults.update(values)
+    return _meta(tmp_path, **defaults)
 
-    data = asyncio.run(RetroFlix(_config()).get_data(meta))
 
-    assert data["descr"] == "[b]Notes[/b]"
-    assert calls[0]["screenshots"] is False
+def test_upload_form_renders_a_description_retroflix_can_show(tmp_path: Path) -> None:
+    meta = _rendered_meta(tmp_path)
+
+    data = asyncio.run(RetroFlix(_config(add_logo=True, logo_size="")).get_data(meta))
+
+    descr = data["descr"]
+    assert "[b]Uploader note[/b]" in descr
+    assert "topicid=3619" not in descr
+    assert "retroflix.club" not in descr
+    assert "[img=" not in descr.lower()
+    assert LOGO not in descr
+    assert "Created by Upload Assistant" not in descr
+    assert SCREENSHOT["raw_url"] not in descr
+    assert data["poster"] == POSTER
+    assert data["screenshots"] == [SCREENSHOT["raw_url"]]
     assert data["mediaInfo"] == "Width : 1,920 pixels"
+
+
+def test_upload_form_keeps_a_custom_signature_and_drops_image_sizes(tmp_path: Path) -> None:
+    plot = {"web_url": "https://img.example/page/plot", "raw_url": "https://img.example/raw/plot.png"}
+    meta = _rendered_meta(tmp_path, dynamic_hdr_plot=True, dynamic_hdr_plot_images=[plot])
+    config = _config(add_logo=True, custom_signature="[i]Thanks for seeding[/i]")
+
+    descr = asyncio.run(RetroFlix(config).get_data(meta))["descr"]
+
+    assert "[i]Thanks for seeding[/i]" in descr
+    assert f"[url={plot['web_url']}][img]{plot['raw_url']}[/img][/url]" in descr
+    assert "[img=" not in descr.lower()
+
+
+def test_other_trackers_still_get_a_sized_logo(tmp_path: Path) -> None:
+    meta = _rendered_meta(tmp_path)
+    config = {"DEFAULT": {"add_logo": True}, "TRACKERS": {"AITHER": {}}}
+
+    descr = asyncio.run(DescriptionBuilder("AITHER", config).general_description_generator(meta, screenshots=False, mediainfo=False, nfo=False))
+
+    assert f"[center][img=300]{LOGO}[/img][/center]" in descr
 
 
 def test_preview_defers_the_description(tmp_path: Path) -> None:
