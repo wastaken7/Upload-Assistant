@@ -11,6 +11,7 @@ import re
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, urlparse
@@ -115,7 +116,6 @@ def _request_json(url: str) -> dict[str, Any]:
 
 
 RELEASE_LIST_PAGE_SIZE = 100
-RELEASE_LIST_MAX_PAGES = 10
 
 
 def _request_release_list(url: str) -> list[dict[str, Any]]:
@@ -132,9 +132,9 @@ def _latest_release(dependency: str) -> dict[str, Any]:
     prefix = DEPENDENCY_SPECS[dependency].tag_prefix
     if prefix is None:
         return _request_json(f"https://api.github.com/repos/{repository}/releases/latest")
-    # GitHub lists releases newest first; take the newest stable one of this product,
-    # following pages until a match, a short (last) page, or the safety cap.
-    for page in range(1, RELEASE_LIST_MAX_PAGES + 1):
+    # GitHub lists releases newest first. A short page ends the history.
+    previous_page: list[dict[str, Any]] = []
+    for page in count(1):
         releases = _request_release_list(f"https://api.github.com/repos/{repository}/releases?per_page={RELEASE_LIST_PAGE_SIZE}&page={page}")
         for release in releases:
             tag = release.get("tag_name")
@@ -142,6 +142,9 @@ def _latest_release(dependency: str) -> dict[str, Any]:
                 return release
         if len(releases) < RELEASE_LIST_PAGE_SIZE:
             break
+        if releases == previous_page:
+            raise RuntimeError(f"{repository} repeated a release page while looking for {prefix}*")
+        previous_page = releases
     raise RuntimeError(f"{repository} has no stable release tagged {prefix}*")
 
 
