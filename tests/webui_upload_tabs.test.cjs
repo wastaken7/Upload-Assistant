@@ -86,6 +86,10 @@ function setup() {
     isMobile: false,
     setActivePanel: () => {},
     resetRunGui: () => {},
+    AbortController,
+    hasDescFile: false,
+    hasDescLink: false,
+    schedulingEnabled: false,
   });
   for (const [name, initial] of Object.entries(STATE)) {
     context[name] = structuredClone(initial);
@@ -131,6 +135,8 @@ function setup() {
     "canTakeTabForm",
     "carryTabArguments",
     "clearTerminal",
+    "getDescriptionArgsError",
+    "executeSinglePath",
   ]) {
     const node = declarations.get(name);
     vm.runInContext(
@@ -391,9 +397,10 @@ test("a scheduled upload has its own tab status", () => {
 const ranPaths = (context, id, paths, status) => {
   const runtime = context.getTabRuntime(id);
   runtime.paths = paths;
-  if (status === "running")
+  if (status === "running") {
+    runtime.sessionRecord = `${id}-run`;
     context.updateTabRun(id, { isExecuting: true, sessionId: `${id}-run` });
-  else runtime.result = status;
+  } else runtime.result = status;
 };
 
 test("a running tab is preferred over a finished one, then the newest finished", () => {
@@ -474,7 +481,11 @@ test("killing the only upload resets its tab and keeps the item selected", async
   ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
 
   await context.clearTerminal();
-  assert.deepEqual(plain(context.kills), [["/api/kill", "tab-1-run"]]);
+  // The killed run's server session is forgotten along with its tab.
+  assert.deepEqual(plain(context.kills), [
+    ["/api/kill", "tab-1-run"],
+    ["/api/session_dismiss", "tab-1-run"],
+  ]);
   assert.equal(context.uploadTabs.length, 1);
   assert.notEqual(context.uploadTabs[0].id, "tab-1");
   assert.equal(context.isExecuting, false);
@@ -759,4 +770,127 @@ test("a restored tab without its paths keeps its results when an item is picked"
   context.replaceFinishedUploadTab("/media/a.mkv");
   assert.equal(context.activeTabIdRef.current, "tab-1");
   assert.deepEqual(plain(context.kills), []);
+});
+
+test("a kill the server refuses keeps the tab, its run and its selection", async () => {
+  for (const kill of [
+    async () => ({ ok: false, status: 500 }),
+    async () => {
+      throw new Error("offline");
+    },
+  ]) {
+    const context = setup();
+    context.addUploadTab();
+    context.switchUploadTab("tab-1");
+    context.selectedPath = "/media/a.mkv";
+    ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+    const runtime = context.getTabRuntime("tab-1");
+    runtime.output.appendChild({ textContent: "upload output" });
+    context.apiFetch = kill;
+
+    await context.clearTerminal();
+    assert.deepEqual(plain(context.uploadTabs.map((tab) => tab.id)), [
+      "tab-1",
+      "tab-2",
+    ]);
+    assert.equal(context.getTabRuntime("tab-1"), runtime);
+    assert.equal(context.activeTabIdRef.current, "tab-1");
+    assert.equal(context.selectedPath, "/media/a.mkv");
+    assert.equal(runtime.sessionRecord, "tab-1-run");
+    assert.deepEqual(plain(runtime.paths), ["/media/a.mkv"]);
+    assert.equal(runtime.output.children[0].textContent, "upload output");
+    assert.match(
+      runtime.output.children.at(-1).textContent,
+      /Could not stop the process/,
+    );
+  }
+});
+
+test("a kill that completes late leaves a newer finished run's results alone", async () => {
+  const context = setup();
+  context.selectedPath = "/media/a.mkv";
+  ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+  let finishKill;
+  context.apiFetch = (url, options) => {
+    context.kills.push([url, JSON.parse(options.body).session_id]);
+    return new Promise((resolve) => {
+      finishKill = () => resolve({ ok: true });
+    });
+  };
+
+  const killing = context.clearTerminal();
+  // The aborted run ends in the browser; a newer run starts and finishes.
+  context.updateTabRun("tab-1", { isExecuting: false, sessionId: "" });
+  const runtime = context.getTabRuntime("tab-1");
+  runtime.sessionRecord = "tab-1-newer";
+  runtime.paths = ["/media/b.mkv"];
+  runtime.result = "done";
+  finishKill();
+  await killing;
+
+  assert.deepEqual(plain(context.uploadTabs.map((tab) => tab.id)), ["tab-1"]);
+  assert.equal(context.getTabRuntime("tab-1"), runtime);
+  assert.equal(runtime.result, "done");
+  assert.equal(runtime.sessionRecord, "tab-1-newer");
+  assert.deepEqual(plain(runtime.paths), ["/media/b.mkv"]);
+});
+
+test("an execution the server refuses does not claim its release paths", async () => {
+  const context = setup();
+  context.addUploadTab();
+  // tab-2 had shown an earlier run of another release.
+  ranPaths(context, "tab-2", ["/media/old.mkv"], "done");
+  context.apiFetch = async () => ({
+    ok: false,
+    status: 500,
+    text: async () => "boom",
+  });
+
+  const started = await context.executeSinglePath(
+    "/tmp/queue.json",
+    "session-refused",
+    "",
+    "tab-2",
+    "a",
+    ["/media/a.mkv"],
+  );
+  assert.equal(started, false);
+  const runtime = context.getTabRuntime("tab-2");
+  assert.equal(runtime.result, "error");
+  assert.deepEqual(plain(runtime.paths), []);
+
+  context.switchUploadTab("tab-1");
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), false);
+  assert.equal(context.openUploadTabForPath("/media/old.mkv"), false);
+  assert.equal(context.activeTabIdRef.current, "tab-1");
+});
+
+test("an execution the server accepts records its release paths", async () => {
+  const context = setup();
+  context.addUploadTab();
+  context.apiFetch = async () => ({ ok: true, body: {} });
+  let pathsWhenFollowed;
+  context.followSession = async (tabId) => {
+    pathsWhenFollowed = [...context.getTabRuntime(tabId).paths];
+    return {};
+  };
+  context.followScheduledSession = async (_tabId, _controller, result) =>
+    result;
+  context.finishTabSession = async (tabId) => {
+    context.getTabRuntime(tabId).result = "done";
+    return true;
+  };
+
+  await context.executeSinglePath(
+    "/tmp/queue.json",
+    "session-ok",
+    "",
+    "tab-2",
+    "a",
+    ["/media/a.mkv"],
+  );
+  assert.deepEqual(pathsWhenFollowed, ["/media/a.mkv"]);
+  context.switchUploadTab("tab-1");
+  assert.equal(context.openUploadTabForPath("/media/a.mkv"), true);
+  assert.equal(context.activeTabIdRef.current, "tab-2");
 });

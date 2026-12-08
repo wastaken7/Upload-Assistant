@@ -7013,6 +7013,7 @@ function AudionutsUAGUI() {
     itemArgs = "",
     tabId = activeTabIdRef.current,
     label = "",
+    itemPaths = [],
   ) => {
     const executionArgs = [customArgs, itemArgs].filter(Boolean).join(" ");
     const reportError = (message) => {
@@ -7031,6 +7032,9 @@ function AudionutsUAGUI() {
     runtime.awaiting = false;
     runtime.waiting.clear();
     runtime.result = "";
+    // Until /execute accepts the run, the tab claims no release paths: a refused
+    // run ends with an error result but never uploaded anything.
+    runtime.paths = [];
     runtime.sessionRecord = newSessionId;
     updateTabRun(tabId, { sessionId: newSessionId, progressItems: [] });
 
@@ -7071,6 +7075,8 @@ function AudionutsUAGUI() {
         runtime.result = "error";
         return reportError("Error: Execute failed: empty response body");
       }
+      // The server took the run: from now on a file browser click finds this tab.
+      runtime.paths = [...itemPaths];
       const result = await followScheduledSession(
         tabId,
         controller,
@@ -7353,7 +7359,6 @@ function AudionutsUAGUI() {
         appendSystemMessage(descriptionError, "error", tabId);
         return;
       }
-      runtime.paths = items.map((item) => item.path);
       runtime.output.replaceChildren();
       resetRunGui(tabId);
       await executeSinglePath(
@@ -7362,6 +7367,7 @@ function AudionutsUAGUI() {
         items.length === 1 ? items[0].args : "",
         tabId,
         getUploadTabTitle(items),
+        items.map((item) => item.path),
       );
     } catch (error) {
       reportTabPathError(tabId, `Could not prepare upload: ${error.message}`);
@@ -7385,17 +7391,29 @@ function AudionutsUAGUI() {
         } catch (e) {
           /* ignore */
         }
-        await apiFetch(`${API_BASE}/kill`, {
+        const response = await apiFetch(`${API_BASE}/kill`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ session_id: killedSessionId }),
         });
 
         // The abort ends the run in the browser at once, so a new run can start
-        // in this tab while the kill request is pending; leave that run alone.
+        // (or even finish) in this tab while the kill request is pending; leave
+        // that run and its results alone.
         const newerRun =
-          runtime.run.isExecuting && runtime.run.sessionId !== killedSessionId;
+          (runtime.run.isExecuting &&
+            runtime.run.sessionId !== killedSessionId) ||
+          runtime.sessionRecord !== killedSessionId;
         if (getTabRuntime(tabId) !== runtime || newerRun) return;
+        // The server did not stop it: keep the tab and what it shows.
+        if (!response?.ok) {
+          appendSystemMessage(
+            `Error: Could not stop the process (${response?.status ?? "no response"})`,
+            "error",
+            tabId,
+          );
+          return;
+        }
 
         appendSystemMessage(
           "Error: Process terminated by user",
@@ -7426,6 +7444,14 @@ function AudionutsUAGUI() {
         return;
       } catch (error) {
         console.error("Failed to kill process:", error);
+        // The process may still be running: keep the tab and what it shows.
+        if (getTabRuntime(tabId) === runtime)
+          appendSystemMessage(
+            `Error: Could not stop the process: ${error.message}`,
+            "error",
+            tabId,
+          );
+        return;
       }
     }
 
