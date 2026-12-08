@@ -11,6 +11,7 @@ from typing import ClassVar
 import aiofiles
 import httpx
 
+from bin.binary_cache import remove_stale_version_markers
 from bin.binary_dependencies import DEPENDENCY_VERSIONS, static_release_system
 from bin.download_integrity import verify_downloaded_asset
 
@@ -130,13 +131,13 @@ class MkbrrBinaryManager:
         download_url = f"https://github.com/autobrr/mkbrr/releases/download/{version}/mkbrr_{version[1:]}_{file_pattern}"
         logger.debug(f"[blue]Download URL: {download_url}[/blue]")
 
+        temp_archive = bin_dir / f"temp_{file_pattern}"
         try:
             async with (
                 httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client,
                 client.stream("GET", download_url, timeout=60.0) as response,
             ):
                 response.raise_for_status()
-                temp_archive = bin_dir / f"temp_{file_pattern}"
                 async with aiofiles.open(temp_archive, "wb") as f:
                     async for chunk in response.aiter_bytes(chunk_size=8192):
                         await f.write(chunk)
@@ -218,8 +219,6 @@ class MkbrrBinaryManager:
 
                     safe_extract_tar(tar_ref, str(bin_dir))
 
-            temp_archive.unlink()
-
             if system != "windows" and binary_path.exists():
                 binary_path.chmod(binary_path.stat().st_mode | stat.S_IEXEC)
 
@@ -228,12 +227,15 @@ class MkbrrBinaryManager:
 
             async with aiofiles.open(version_path, "w", encoding="utf-8") as version_file:
                 await version_file.write(f"mkbrr version {version} installed successfully.")
+            remove_stale_version_markers(bin_dir, version)
             return str(binary_path)
 
         except httpx.RequestError as e:
             raise Exception(f"Failed to download mkbrr binary: {e}") from e
         except (zipfile.BadZipFile, tarfile.TarError) as e:
             raise Exception(f"Failed to extract mkbrr binary: {e}") from e
+        finally:
+            temp_archive.unlink(missing_ok=True)
 
     @staticmethod
     def download_mkbrr_for_docker(base_dir: str | Path = ".", version: str = DEPENDENCY_VERSIONS["mkbrr"]) -> str:
