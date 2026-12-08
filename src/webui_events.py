@@ -36,6 +36,12 @@ if TYPE_CHECKING:
 GUI_EVENT_STDOUT_PREFIX = "UA_GUI_EVENT_JSON:"
 GUI_EVENTS_ENV = "UA_WEBUI_GUI_EVENTS"
 GUI_EVENT_NONCE_ENV = "UA_WEBUI_GUI_EVENT_NONCE"
+# "index/total" of the queue item a tracker retry re-runs, so its events land
+# on that item's results instead of on a new item 1.
+GUI_ITEM_POSITION_ENV = "UA_WEBUI_ITEM_POSITION"
+# Comma separated trackers a tracker retry may upload to; the final tracker list
+# is limited to them whatever release overrides add during prep.
+GUI_RETRY_TRACKERS_ENV = "UA_WEBUI_RETRY_TRACKERS"
 GUI_EVENT_KINDS = frozenset({"item", "stage", "notice", "notice_group", "prompt", "dupes", "dupe_review", "slot", "tracker", "request"})
 STAGE_KEYS = ("prep", "confirm", "dupes", "screens", "torrent", "upload", "requests")
 STAGE_STATUSES = frozenset({"start", "done", "skip", "fail"})
@@ -176,10 +182,32 @@ def _emit(kind: str, payload: Mapping[str, Any]) -> None:
         sys.stdout.flush()
 
 
+def retry_trackers() -> frozenset[str]:
+    """Return the trackers a Web UI tracker retry may upload to; empty outside a retry."""
+    raw = os.environ.get(GUI_RETRY_TRACKERS_ENV, "")
+    return frozenset(tracker.strip().upper() for tracker in raw.split(",") if tracker.strip())
+
+
+def _item_position(index: int, total: int) -> tuple[int, int]:
+    """Return the item position, replaced by the original one in a tracker retry."""
+    with contextlib.suppress(ValueError):
+        raw_index, raw_total = os.environ.get(GUI_ITEM_POSITION_ENV, "").split("/")
+        position = int(raw_index), int(raw_total)
+        if 1 <= position[0] <= position[1]:
+            return position
+    return int(index), int(total)
+
+
+def item_name(path: str) -> str:
+    """Return the name an item event shows for a release path."""
+    return plain_text(Path(str(path)).name or path, 300)
+
+
 def begin_item(path: str, index: int, total: int) -> None:
     """Start a queue item; later events are tagged with its index."""
     global _current_item, _active_stage
-    _current_item = {"index": int(index), "total": int(total), "name": plain_text(Path(str(path)).name or path, 300)}
+    index, total = _item_position(index, total)
+    _current_item = {"index": index, "total": total, "name": item_name(path)}
     _active_stage = None
     _started_stages.clear()
     _emit("item", _current_item)
@@ -223,7 +251,7 @@ def update_item(*, personal_release: bool | None = None, run_options: Mapping[st
     if personal_release is not None:
         _current_item["personal_release"] = bool(personal_release)
     if run_options is not None:
-        options: dict[str, Any] = {key: run_options.get(key) is True for key in ("debug", "no_seed", "skip_imghost_upload", "nohash", "ffdebug")}
+        options: dict[str, Any] = {key: run_options.get(key) is True for key in ("debug", "no_seed", "skip_imghost_upload", "nohash", "ffdebug", "anon")}
         options["client_disabled"] = run_options.get("client") == "none"
         options["category"] = plain_text(run_options.get("category", ""), 20, markup=False)
         base_dir, folder = run_options.get("base_dir"), run_options.get("uuid")
@@ -760,4 +788,8 @@ def publish_tracker_statuses(tracker_status: Mapping[str, Any], *, final: bool =
             tracker_result(str(tracker), resolved, message="No potential dupes found" if status.get("dupe") is False else None)
             continue
         message = status.get("status_message") or DEFAULT_STATUS_MESSAGES.get(resolved)
+        if resolved == "failed":
+            # A torrent ID or link means the site accepted the upload before a later step failed.
+            tracker_result(str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), message=message)
+            continue
         tracker_result(str(tracker), resolved, message=message)

@@ -75,7 +75,7 @@ def test_run_options_are_whitelisted_and_reset_for_the_next_release(gui, capsys)
     _, updated, corrected, second = item_events(capsys)
     assert updated["run_options"]["client_disabled"] is True
     assert "secret-value" not in json.dumps(updated)
-    assert set(updated["run_options"]) == {"debug", "no_seed", "skip_imghost_upload", "nohash", "ffdebug", "client_disabled", "category", "prep_directory"}
+    assert set(updated["run_options"]) == {"debug", "no_seed", "skip_imghost_upload", "nohash", "ffdebug", "anon", "client_disabled", "category", "prep_directory"}
     assert corrected["run_options"] == updated["run_options"]
     assert corrected["personal_release"] is False
     assert "run_options" not in second
