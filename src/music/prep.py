@@ -300,10 +300,21 @@ async def _find_discogs_release(meta: Meta, release: MusicRelease, token: str) -
         logger.info("[red]Invalid Discogs selection. Enter a listed number or 0.[/red]")
 
 
+def _track_sizes(paths: list[str]) -> list[int]:
+    """Return file sizes (0 when missing) using a single stat per file."""
+    sizes: list[int] = []
+    for path in paths:
+        try:
+            sizes.append(Path(path).stat().st_size)
+        except OSError:
+            sizes.append(0)
+    return sizes
+
+
 async def gather_music_prep(meta: Meta, config: dict[str, Any]) -> None:
     """Analyze a local release and publish a JSON-safe music snapshot into meta."""
     analyzer = MusicReleaseAnalyzer()
-    release = analyzer.analyze(str(meta.path or ""))
+    release = await asyncio.to_thread(analyzer.analyze, str(meta.path or ""))
     _apply_music_cli_overrides(meta, release)
     raw_default = config.get("DEFAULT", {})
     default_config = raw_default if _is_str_dict(raw_default) else {}
@@ -313,23 +324,28 @@ async def gather_music_prep(meta: Meta, config: dict[str, Any]) -> None:
     issues = MusicValidator().validate(release)
     release.warnings.extend(f"{issue.level}: {issue.message}" for issue in issues)
     _sync_release_to_meta(meta, release)
-    await prepare_music_cover(meta, release)
+    # Cover extraction (mutagen, threaded) and the MediaInfo export (subprocess)
+    # are independent, so run them concurrently.
+    cover_task = asyncio.ensure_future(prepare_music_cover(meta, release))
+    try:
+        if not meta.edit and release.tracks:
+            try:
+                sizes = await asyncio.to_thread(_track_sizes, [t.path for t in release.tracks])
+                largest_track = max(zip(release.tracks, sizes, strict=True), key=lambda pair: pair[1])[0]
+                from src.exportmi import export_info
 
-    if not meta.edit and release.tracks:
-        try:
-            largest_track = max(release.tracks, key=lambda t: Path(t.path).stat().st_size if Path(t.path).is_file() else 0)
-            from src.exportmi import export_info
-
-            meta.mediainfo = await export_info(
-                largest_track.path,
-                meta.isdir,
-                meta.uuid,
-                meta.base_dir,
-                is_dvd=False,
-            )
-        except Exception as e:
-            logger.error(f"[yellow]Warning: MediaInfo export failed for music: {e}[/yellow]")
-            meta.mediainfo = {}
+                meta.mediainfo = await export_info(
+                    largest_track.path,
+                    meta.isdir,
+                    meta.uuid,
+                    meta.base_dir,
+                    is_dvd=False,
+                )
+            except Exception as e:
+                logger.error(f"[yellow]Warning: MediaInfo export failed for music: {e}[/yellow]")
+                meta.mediainfo = {}
+    finally:
+        await cover_task
     await _write_music_release_snapshot(meta, release)
 
 
