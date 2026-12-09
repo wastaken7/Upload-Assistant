@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -1359,7 +1359,7 @@ wheels = [
 
 [[package]]
 name = "upload-assistant"
-version = "5.2"
+version = "5.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
