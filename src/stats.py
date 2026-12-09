@@ -219,37 +219,59 @@ def _hdr_bucket(value: object) -> str:
     return "SDR"
 
 
-async def record_media_profile_async(meta: Any, *, destination: str = "") -> None:
-    """Record one item's category-appropriate technical profile."""
+def _media_profile_events(meta: Any, *, destination: str = "") -> list[dict[str, Any]]:
+    """Build event payloads for one item's category-appropriate technical profile."""
     category = str(getattr(meta, "category", "") or "")
     size = max(0, int(getattr(meta, "source_size", 0) or 0))
-    for dimension, value in media_profile_dimensions(meta):
-        await record_event_async("media", service=dimension, operation=value, category=category, destination=destination, bytes_count=size)
+    events: list[dict[str, Any]] = [
+        {
+            "family": "media",
+            "service": dimension,
+            "operation": value,
+            "category": category,
+            "destination": destination,
+            "bytes_count": size,
+        }
+        for dimension, value in media_profile_dimensions(meta)
+    ]
     resolution = _dimension(getattr(meta, "resolution", ""))
     if resolution and category.upper() in {"MOVIE", "TV", "FANRES", "XXX", "SPORTS"}:
         codec = _dimension(_video_codec_bucket(getattr(meta, "video_codec", "") or getattr(meta, "video", "")), default="Unknown")
         profile = _dimension(_hdr_bucket(meta), default="SDR")
-        await record_event_async(
-            "media_matrix",
-            service=resolution,
-            operation=f"{codec}__{profile}",
-            category=category,
-            destination=destination,
-            bytes_count=size,
+        events.append(
+            {
+                "family": "media_matrix",
+                "service": resolution,
+                "operation": f"{codec}__{profile}",
+                "category": category,
+                "destination": destination,
+                "bytes_count": size,
+            }
         )
+    return events
+
+
+async def record_media_profile_async(meta: Any, *, destination: str = "") -> None:
+    """Record one item's category-appropriate technical profile."""
+    await record_events_batch_async(_media_profile_events(meta, destination=destination))
+
+
+def _release_profile_event(meta: Any, outcome: str, *, destination: str = "") -> dict[str, Any]:
+    """Build a privacy-safe personal/standard release result event."""
+    return {
+        "family": "release_profile",
+        "service": "personal" if bool(getattr(meta, "personalrelease", False)) else "standard",
+        "operation": "completed",
+        "outcome": outcome,
+        "category": str(getattr(meta, "category", "") or ""),
+        "destination": destination,
+        "bytes_count": max(0, int(getattr(meta, "source_size", 0) or 0)),
+    }
 
 
 async def record_release_profile_async(meta: Any, outcome: str, *, destination: str = "") -> None:
     """Record a privacy-safe personal/standard release result."""
-    await record_event_async(
-        "release_profile",
-        service="personal" if bool(getattr(meta, "personalrelease", False)) else "standard",
-        operation="completed",
-        outcome=outcome,
-        category=str(getattr(meta, "category", "") or ""),
-        destination=destination,
-        bytes_count=max(0, int(getattr(meta, "source_size", 0) or 0)),
-    )
+    await record_event_async(**_release_profile_event(meta, outcome, destination=destination))
 
 
 def _dimension(value: object, *, default: str = "") -> str:
@@ -263,6 +285,57 @@ def _database_path(state_dir: str | Path | None = None) -> Path:
 
 def _connect(path: Path) -> sqlite3.Connection:
     return connect_app_db(path)
+
+
+_UPSERT_SQL = """
+    INSERT INTO stats_daily
+        (day, family, service, operation, outcome, category, source, mode, destination, count, duration_ms, content_seconds, bytes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (day, family, service, operation, outcome, category, source, mode, destination)
+    DO UPDATE SET
+        count = count + excluded.count,
+        duration_ms = duration_ms + excluded.duration_ms,
+        content_seconds = content_seconds + excluded.content_seconds,
+        bytes = bytes + excluded.bytes
+"""
+
+
+def _build_event_row(
+    family: str,
+    *,
+    day: str,
+    default_category: str,
+    default_source: str,
+    default_mode: str,
+    service: str = "",
+    operation: str = "",
+    outcome: str = "success",
+    category: str | None = None,
+    source: str | None = None,
+    mode: str | None = None,
+    destination: str = "",
+    count: int = 1,
+    duration_ms: int | float = 0,
+    content_seconds: int | float = 0,
+    bytes_count: int = 0,
+) -> tuple[str, str, str, str, str, str, str, str, str, int, int, int, int] | None:
+    if count <= 0:
+        return None
+    return (
+        day,
+        _dimension(family, default="unknown"),
+        _dimension(service),
+        _dimension(operation),
+        _dimension(outcome, default="unknown"),
+        _dimension(category) if category is not None else default_category,
+        _dimension(source, default="cli") if source else default_source,
+        "debug" if (mode or default_mode).lower() == "debug" else "real",
+        _dimension(destination),
+        int(count),
+        max(0, round(duration_ms)),
+        max(0, round(content_seconds)),
+        max(0, int(bytes_count)),
+    )
 
 
 def record_event(
@@ -284,34 +357,84 @@ def record_event(
     """Record one aggregate event. Statistics must never break the main flow."""
     if not _enabled or count <= 0:
         return
-    dimensions = (
-        datetime.now(UTC).date().isoformat(),
-        _dimension(family, default="unknown"),
-        _dimension(service),
-        _dimension(operation),
-        _dimension(outcome, default="unknown"),
-        _dimension(category) if category is not None else _category.get(),
-        _dimension(source or os.environ.get("UA_STATS_SOURCE", "cli"), default="cli"),
-        "debug" if (mode or _mode.get()).lower() == "debug" else "real",
-        _dimension(destination),
+    row = _build_event_row(
+        family,
+        day=datetime.now(UTC).date().isoformat(),
+        default_category=_category.get(),
+        default_source=_dimension(os.environ.get("UA_STATS_SOURCE", "cli"), default="cli"),
+        default_mode=_mode.get(),
+        service=service,
+        operation=operation,
+        outcome=outcome,
+        category=category,
+        source=source,
+        mode=mode,
+        destination=destination,
+        count=count,
+        duration_ms=duration_ms,
+        content_seconds=content_seconds,
+        bytes_count=bytes_count,
     )
+    if row is None:
+        return
     for attempt in range(4):
         try:
             with _record_lock, closing(_connect(_database_path(state_dir))) as db, db:
-                db.execute(
-                    """
-                    INSERT INTO stats_daily
-                        (day, family, service, operation, outcome, category, source, mode, destination, count, duration_ms, content_seconds, bytes)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (day, family, service, operation, outcome, category, source, mode, destination)
-                    DO UPDATE SET
-                        count = count + excluded.count,
-                        duration_ms = duration_ms + excluded.duration_ms,
-                        content_seconds = content_seconds + excluded.content_seconds,
-                        bytes = bytes + excluded.bytes
-                    """,
-                    (*dimensions, int(count), max(0, round(duration_ms)), max(0, round(content_seconds)), max(0, int(bytes_count))),
-                )
+                db.execute(_UPSERT_SQL, row)
+            return
+        except sqlite3.OperationalError as exc:
+            if attempt == 3 or not any(reason in str(exc).lower() for reason in ("busy", "locked")):
+                return
+            time.sleep(0.05 * (attempt + 1))
+        except OSError, sqlite3.Error, ValueError, TypeError:
+            return
+
+
+def record_events_batch(
+    events: Iterable[Mapping[str, Any]],
+    *,
+    state_dir: str | Path | None = None,
+) -> None:
+    """Record multiple aggregate events in a single SQLite connection and transaction."""
+    if not _enabled:
+        return
+    day = datetime.now(UTC).date().isoformat()
+    default_category = _category.get()
+    default_source = _dimension(os.environ.get("UA_STATS_SOURCE", "cli"), default="cli")
+    default_mode = _mode.get()
+    rows: list[tuple[str, str, str, str, str, str, str, str, str, int, int, int, int]] = []
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        try:
+            row = _build_event_row(
+                str(event.get("family", "")),
+                day=day,
+                default_category=default_category,
+                default_source=default_source,
+                default_mode=default_mode,
+                service=str(event.get("service", "")),
+                operation=str(event.get("operation", "")),
+                outcome=str(event.get("outcome", "success")),
+                category=event.get("category"),
+                source=event.get("source"),
+                mode=event.get("mode"),
+                destination=str(event.get("destination", "")),
+                count=int(event.get("count", 1)),
+                duration_ms=event.get("duration_ms", 0),
+                content_seconds=event.get("content_seconds", 0),
+                bytes_count=int(event.get("bytes_count", 0)),
+            )
+        except ValueError, TypeError:
+            continue
+        if row is not None:
+            rows.append(row)
+    if not rows:
+        return
+    for attempt in range(4):
+        try:
+            with _record_lock, closing(_connect(_database_path(state_dir))) as db, db:
+                db.executemany(_UPSERT_SQL, rows)
             return
         except sqlite3.OperationalError as exc:
             if attempt == 3 or not any(reason in str(exc).lower() for reason in ("busy", "locked")):
@@ -326,6 +449,20 @@ async def record_event_async(family: str, **kwargs: Any) -> None:
     if not _enabled:
         return
     await asyncio.to_thread(record_event, family, **kwargs)
+
+
+async def record_events_batch_async(
+    events: Iterable[Mapping[str, Any]],
+    *,
+    state_dir: str | Path | None = None,
+) -> None:
+    """Record multiple aggregate events in one background SQLite transaction."""
+    if not _enabled:
+        return
+    event_list = list(events)
+    if not event_list:
+        return
+    await asyncio.to_thread(record_events_batch, event_list, state_dir=state_dir)
 
 
 # Per-item timing and post-upload counters, kept in memory and written once
@@ -380,24 +517,40 @@ def upload_stage_started() -> bool:
         return _item_started_at is None or "upload" in _stage_started_at or "upload" in _stage_totals
 
 
-async def record_item_timings_async() -> None:
-    """Write the finished item's stage durations and request matches, then reset them."""
+def _drain_item_timing_events() -> list[dict[str, Any]]:
+    """Drain accumulated stage durations and request matches into event dicts."""
     with _timing_lock:
         stages = dict(_stage_totals)
         requests = dict(_request_matches)
         _stage_started_at.clear()
         _stage_totals.clear()
         _request_matches.clear()
-    for key, (seconds, failed) in stages.items():
-        await record_event_async("stage", service=key, operation="completed", outcome="error" if failed else "success", duration_ms=seconds * 1000)
-    for (tracker, exact), count in requests.items():
-        await record_event_async(
-            "post_upload",
-            service="request_match",
-            operation="exact" if exact else "partial",
-            destination=tracker,
-            count=count,
-        )
+    events: list[dict[str, Any]] = [
+        {
+            "family": "stage",
+            "service": key,
+            "operation": "completed",
+            "outcome": "error" if failed else "success",
+            "duration_ms": seconds * 1000,
+        }
+        for key, (seconds, failed) in stages.items()
+    ]
+    events.extend(
+        {
+            "family": "post_upload",
+            "service": "request_match",
+            "operation": "exact" if exact else "partial",
+            "destination": tracker,
+            "count": count,
+        }
+        for (tracker, exact), count in requests.items()
+    )
+    return events
+
+
+async def record_item_timings_async() -> None:
+    """Write the finished item's stage durations and request matches, then reset them."""
+    await record_events_batch_async(_drain_item_timing_events())
 
 
 # Hosts of metadata providers whose requests count as external operations.
@@ -661,104 +814,129 @@ async def record_completed_item_stats_async(meta: Any, tracker_class_map: Mappin
     site_check = bool(getattr(meta, "site_check", False))
     normalized_outcomes = [tracker_route_outcome(status, upload_started=upload_started, site_check=site_check) for _destination, status, _kind in routes]
     item_outcome = "success" if "success" in normalized_outcomes else "error" if "error" in normalized_outcomes else "no_upload"
-    await record_event_async("item", operation="completed", outcome=item_outcome, bytes_count=item_size, duration_ms=item_elapsed_ms())
-    await record_release_profile_async(meta, item_outcome)
-    await record_media_profile_async(meta)
+    events: list[dict[str, Any]] = [
+        {
+            "family": "item",
+            "operation": "completed",
+            "outcome": item_outcome,
+            "bytes_count": item_size,
+            "duration_ms": item_elapsed_ms(),
+        },
+        _release_profile_event(meta, item_outcome),
+    ]
+    events.extend(_media_profile_events(meta))
     manifest = _torrent_manifest(meta)
     # A client torrent registered as a default base is what spares the base
     # hash, whichever stage found it, so count it once per completed item.
     for layout in ("base", "base_subs"):
         entry = _manifest_entry(manifest, "default", layout)
         if entry is not None and _is_client_origin(entry.origin):
-            await record_event_async(
-                "artifact",
-                service="torrent",
-                operation="reused",
-                outcome="success",
-                category=layout,
-                bytes_count=entry.content_size or item_size,
+            events.append(
+                {
+                    "family": "artifact",
+                    "service": "torrent",
+                    "operation": "reused",
+                    "outcome": "success",
+                    "category": layout,
+                    "bytes_count": entry.content_size or item_size,
+                }
             )
     if item_outcome == "success" and content_category and content_seconds > 0:
-        await record_event_async(
-            "content",
-            operation="uploaded",
-            outcome="success",
-            category=content_category,
-            content_seconds=content_seconds,
+        events.append(
+            {
+                "family": "content",
+                "operation": "uploaded",
+                "outcome": "success",
+                "category": content_category,
+                "content_seconds": content_seconds,
+            }
         )
 
     for destination, status, destination_type in routes:
         outcome = tracker_route_outcome(status, upload_started=upload_started, site_check=site_check)
         duration_ms = float(getattr(meta, "get", lambda *_args: 0)(f"{destination}_upload_duration") or 0) * 1000
-        await record_event_async(
-            "upload",
-            service=destination,
-            operation=destination_type,
-            outcome=outcome,
-            category=category,
-            destination=destination,
-            duration_ms=duration_ms,
-            bytes_count=item_size,
+        events.append(
+            {
+                "family": "upload",
+                "service": destination,
+                "operation": destination_type,
+                "outcome": outcome,
+                "category": category,
+                "destination": destination,
+                "duration_ms": duration_ms,
+                "bytes_count": item_size,
+            }
         )
         if outcome == "error":
-            await record_event_async(
-                "upload_error",
-                service=destination,
-                operation=upload_error_reason(status),
-                outcome="error",
-                category=category,
-                destination=destination,
+            events.append(
+                {
+                    "family": "upload_error",
+                    "service": destination,
+                    "operation": upload_error_reason(status),
+                    "outcome": "error",
+                    "category": category,
+                    "destination": destination,
+                }
             )
         scoped_outcome = "success" if outcome == "success" else "error" if outcome == "error" else "no_upload"
-        await record_release_profile_async(meta, scoped_outcome, destination=destination)
-        await record_media_profile_async(meta, destination=destination)
+        events.append(_release_profile_event(meta, scoped_outcome, destination=destination))
+        events.extend(_media_profile_events(meta, destination=destination))
         if outcome == "success" and content_category and content_seconds > 0:
-            await record_event_async(
-                "content",
-                operation="uploaded",
-                outcome="success",
-                category=content_category,
-                destination=destination,
-                content_seconds=content_seconds,
+            events.append(
+                {
+                    "family": "content",
+                    "operation": "uploaded",
+                    "outcome": "success",
+                    "category": content_category,
+                    "destination": destination,
+                    "content_seconds": content_seconds,
+                }
             )
         if destination_type == "torrent_tracker":
             # The tracker's [NAME].torrent is a copy of its selected base, so
             # only the selected base's origin says whether it was hashed or reused.
             entry = _manifest_entry(manifest, "selection", destination)
             if entry is not None and _is_client_origin(entry.origin):
-                await record_event_async(
-                    "artifact",
-                    service="torrent",
-                    operation="reused",
-                    outcome="success",
-                    category=entry.layout,
-                    destination=destination,
-                    bytes_count=entry.content_size or item_size,
+                events.append(
+                    {
+                        "family": "artifact",
+                        "service": "torrent",
+                        "operation": "reused",
+                        "outcome": "success",
+                        "category": entry.layout,
+                        "destination": destination,
+                        "bytes_count": entry.content_size or item_size,
+                    }
                 )
             elif entry is not None and entry.origin == "generated":
-                await record_event_async(
-                    "artifact",
-                    service="torrent",
-                    operation="created",
-                    outcome="success",
-                    category=entry.layout,
-                    destination=destination,
+                events.append(
+                    {
+                        "family": "artifact",
+                        "service": "torrent",
+                        "operation": "created",
+                        "outcome": "success",
+                        "category": entry.layout,
+                        "destination": destination,
+                    }
                 )
         else:
             nzb_paths = getattr(meta, "usenet_nzb_paths", [])
             nzb_paths_list: list[object] = nzb_paths if _is_obj_list(nzb_paths) else []
             nzb_count = sum(1 for path in nzb_paths_list if Path(str(path)).is_file())
             if nzb_count:
-                await record_event_async(
-                    "artifact",
-                    service="nzb",
-                    operation="created",
-                    outcome="success",
-                    category="assigned",
-                    destination=destination,
-                    count=nzb_count,
+                events.append(
+                    {
+                        "family": "artifact",
+                        "service": "nzb",
+                        "operation": "created",
+                        "outcome": "success",
+                        "category": "assigned",
+                        "destination": destination,
+                        "count": nzb_count,
+                    }
                 )
-    await record_item_timings_async()
+    events.extend(_drain_item_timing_events())
+    await record_events_batch_async(events)
 
 
 def _parse_date(value: str | None, label: str) -> date:

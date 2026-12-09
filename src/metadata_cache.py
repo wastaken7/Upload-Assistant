@@ -3,24 +3,100 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import importlib
 import json
 import os
+import threading
 import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, TypeIs
 
-from src.stats import record_event
+from src.stats import record_event_async
 
 _VERSION = 1
 _LOCKS: dict[Path, asyncio.Lock] = {}
+_INFLIGHT: dict[tuple[str, str, str, str], asyncio.Future[Any]] = {}
 _MISSING = object()
 _RUN_DISABLED = False
+_L1_MAX_ENTRIES = 512
+# (expires_at, mtime_ns, size, value)
+_L1Entry = tuple[float, int, int, Any]
+_L1_CACHE: OrderedDict[tuple[str, str, str, str], _L1Entry] = OrderedDict()
+_L1_LOCK = threading.Lock()
 
 
 def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
     return isinstance(value, dict)
+
+
+def _clone_value(value: Any) -> Any:
+    """Return a defensive copy of JSON-compatible cached values so callers cannot mutate L1."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {k: _clone_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_value(item) for item in value]
+    return copy.deepcopy(value)
+
+
+def _l1_put(l1_key: tuple[str, str, str, str], entry: _L1Entry) -> None:
+    with _L1_LOCK:
+        _L1_CACHE[l1_key] = entry
+        _L1_CACHE.move_to_end(l1_key)
+        while len(_L1_CACHE) > _L1_MAX_ENTRIES:
+            _L1_CACHE.popitem(last=False)
+
+
+def _l1_delete(l1_key: tuple[str, str, str, str]) -> None:
+    with _L1_LOCK:
+        _L1_CACHE.pop(l1_key, None)
+
+
+def clear_memory_cache() -> None:
+    """Clear all process-local L1 metadata cache entries."""
+    with _L1_LOCK:
+        _L1_CACHE.clear()
+
+
+def _read_disk_entry(path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = path.stat()
+        return path.read_text(encoding="utf-8"), st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def _write_disk_entry(path: Path, serialized: str) -> tuple[int, int]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f".tmp.{os.getpid()}")
+    temporary.write_text(serialized, encoding="utf-8")
+    temporary.replace(path)
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size
+
+
+def _unlink_disk_entry(path: Path) -> bool:
+    try:
+        path.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+
+
+def _clear_disk_root(root: Path) -> None:
+    if not root.exists():
+        return
+    for cache_file in root.rglob("*.json"):
+        with suppress(OSError):
+            cache_file.unlink()
 
 
 def _default_config() -> dict[str, Any]:
@@ -60,6 +136,7 @@ class MetadataCache:
         root = Path(base_dir) if base_dir else _project_root()
         cache_dir = Path(configured_dir or "data/cache/metadata")
         self.root = cache_dir if cache_dir.is_absolute() else root / cache_dir
+        self._resolved_root = str(self.root.resolve())
         try:
             self.default_ttl = max(0, int(default.get("metadata_cache_default_ttl_hours", 168))) * 3600
         except TypeError, ValueError:
@@ -89,28 +166,65 @@ class MetadataCache:
         except TypeError, ValueError:
             return self.default_ttl
 
+    @staticmethod
+    def _sanitize(name: str) -> str:
+        return "".join(char for char in name.lower() if char.isalnum() or char in "_-")
+
+    def _l1_key(self, provider: str, resource: str, key: str) -> tuple[str, str, str, str]:
+        return (self._resolved_root, self._sanitize(provider), self._sanitize(resource), key)
+
     def _path(self, provider: str, resource: str, key: str) -> Path:
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
-        safe_provider = "".join(char for char in provider.lower() if char.isalnum() or char in "_-")
-        safe_resource = "".join(char for char in resource.lower() if char.isalnum() or char in "_-")
+        safe_provider = self._sanitize(provider)
+        safe_resource = self._sanitize(resource)
         return self.root / safe_provider / safe_resource / f"{digest}.json"
 
     async def get(self, provider: str, resource: str, key: str) -> Any:
         if not self.is_enabled(provider):
-            await asyncio.to_thread(record_event, "cache", service=provider, operation=resource, outcome="bypass")
+            await record_event_async("cache", service=provider, operation=resource, outcome="bypass")
             return _MISSING
+        l1_key = self._l1_key(provider, resource, key)
         path = self._path(provider, resource, key)
+
+        with _L1_LOCK:
+            cached = _L1_CACHE.get(l1_key)
+        if cached is not None:
+            expires_at, cached_mtime_ns, cached_size, cached_value = cached
+            try:
+                st = path.stat()
+            except OSError:
+                _l1_delete(l1_key)
+                await record_event_async("cache", service=provider, operation=resource, outcome="miss")
+                return _MISSING
+            if st.st_mtime_ns == cached_mtime_ns and st.st_size == cached_size:
+                if expires_at >= time.time():
+                    with _L1_LOCK:
+                        if l1_key in _L1_CACHE:
+                            _L1_CACHE.move_to_end(l1_key)
+                    await record_event_async("cache", service=provider, operation=resource, outcome="hit")
+                    return _clone_value(cached_value)
+                _l1_delete(l1_key)
+                await record_event_async("cache", service=provider, operation=resource, outcome="miss")
+                return _MISSING
+            _l1_delete(l1_key)
+
         outcome = "miss"
         value = _MISSING
-        try:
-            raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
-            entry = json.loads(raw)
-            if _is_str_dict(entry) and entry.get("version") == _VERSION and float(entry.get("expires_at", 0)) >= time.time():
-                outcome = "hit"
-                value = entry.get("value", _MISSING)
-        except OSError, ValueError, TypeError:
-            pass
-        await asyncio.to_thread(record_event, "cache", service=provider, operation=resource, outcome=outcome)
+        disk_entry = await asyncio.to_thread(_read_disk_entry, path)
+        if disk_entry is not None:
+            raw, mtime_ns, size = disk_entry
+            try:
+                entry = json.loads(raw)
+                expires_at = float(entry.get("expires_at", 0)) if _is_str_dict(entry) else 0.0
+                if _is_str_dict(entry) and entry.get("version") == _VERSION and expires_at >= time.time():
+                    parsed_value = entry.get("value", _MISSING)
+                    if parsed_value is not _MISSING:
+                        outcome = "hit"
+                        _l1_put(l1_key, (expires_at, mtime_ns, size, parsed_value))
+                        value = _clone_value(parsed_value)
+            except ValueError, TypeError:
+                pass
+        await record_event_async("cache", service=provider, operation=resource, outcome=outcome)
         return value
 
     async def set(self, provider: str, resource: str, key: str, value: Any, *, negative: bool = False) -> None:
@@ -119,21 +233,21 @@ class MetadataCache:
         ttl = self.ttl(provider, resource, negative)
         if ttl <= 0:
             return
+        l1_key = self._l1_key(provider, resource, key)
         path = self._path(provider, resource, key)
-        entry: dict[str, Any] = {"version": _VERSION, "fetched_at": time.time(), "expires_at": time.time() + ttl, "value": value}
+        now = time.time()
+        expires_at = now + ttl
+        entry: dict[str, Any] = {"version": _VERSION, "fetched_at": now, "expires_at": expires_at, "value": value}
         try:
-            serialized = json.dumps(entry, ensure_ascii=False, indent=2)
+            serialized = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
         except TypeError, ValueError:
             return
         lock = _LOCKS.setdefault(path, asyncio.Lock())
         async with lock:
             try:
-                await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
-                temporary = path.with_suffix(f".tmp.{os.getpid()}")
-                await asyncio.to_thread(temporary.write_text, serialized, encoding="utf-8")
-                await asyncio.to_thread(temporary.replace, path)
-                await asyncio.to_thread(
-                    record_event,
+                mtime_ns, size = await asyncio.to_thread(_write_disk_entry, path, serialized)
+                _l1_put(l1_key, (expires_at, mtime_ns, size, _clone_value(value)))
+                await record_event_async(
                     "cache",
                     service=provider,
                     operation=resource,
@@ -142,6 +256,65 @@ class MetadataCache:
                 )
             except OSError:
                 return
+
+    async def delete(self, provider: str, resource: str, key: str) -> bool:
+        """Remove one cache entry from both the process-local L1 cache and disk."""
+        l1_key = self._l1_key(provider, resource, key)
+        path = self._path(provider, resource, key)
+        _l1_delete(l1_key)
+        lock = _LOCKS.setdefault(path, asyncio.Lock())
+        async with lock:
+            return await asyncio.to_thread(_unlink_disk_entry, path)
+
+    async def clear(self) -> None:
+        """Clear all L1 entries and cached JSON files belonging to this cache root."""
+        with _L1_LOCK:
+            keys_to_remove = [k for k in _L1_CACHE if k[0] == self._resolved_root]
+            for k in keys_to_remove:
+                _L1_CACHE.pop(k, None)
+        await asyncio.to_thread(_clear_disk_root, self.root)
+
+    async def get_or_fetch(
+        self,
+        provider: str,
+        resource: str,
+        key: str,
+        fetcher: Callable[[], Awaitable[Any]],
+        *,
+        cache_negative: bool = False,
+    ) -> Any:
+        """Return a cached value or deduplicate concurrent fetches for the same key."""
+        if not self.is_enabled(provider):
+            return await fetcher()
+        cached = await self.get(provider, resource, key)
+        if not is_cache_miss(cached):
+            return cached
+
+        l1_key = self._l1_key(provider, resource, key)
+        inflight = _INFLIGHT.get(l1_key)
+        if inflight is not None:
+            result = await asyncio.shield(inflight)
+            return _clone_value(result)
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Any] = loop.create_future()
+        _INFLIGHT[l1_key] = future
+        try:
+            result = await fetcher()
+            if result is not None or cache_negative:
+                await self.set(provider, resource, key, result, negative=result is None)
+            if not future.done():
+                future.set_result(result)
+            return _clone_value(result)
+        except BaseException as exc:
+            if not future.done():
+                future.set_exception(exc)
+                # Mark exception as retrieved so asyncio does not warn when there are no waiters.
+                future.exception()
+            raise
+        finally:
+            if _INFLIGHT.get(l1_key) is future:
+                _INFLIGHT.pop(l1_key, None)
 
 
 def cache_for(base_dir: str | Path, config: dict[str, Any] | None = None) -> MetadataCache:

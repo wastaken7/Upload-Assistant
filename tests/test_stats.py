@@ -1041,3 +1041,141 @@ def test_metadata_service_names_only_known_provider_hosts():
     assert stats.metadata_api_service(httpx.URL("https://www.googleapis.com/drive/v3/files")) == ""
     assert stats.metadata_api_service(httpx.URL("https://api.audible.co.uk/1.0/catalog")) == "audible"
     assert stats.metadata_api_service(httpx.URL("https://image.tmdb.org/t/p/w500/poster.jpg")) == ""
+
+
+def test_record_events_batch_uses_single_sqlite_connection(monkeypatch, tmp_path):
+    connect_calls = 0
+    real_connect = stats._connect
+
+    def counting_connect(path):
+        nonlocal connect_calls
+        connect_calls += 1
+        return real_connect(path)
+
+    monkeypatch.setattr(stats, "_connect", counting_connect)
+    events = [
+        {"family": "api", "service": "ALPHA", "operation": "upload", "outcome": "success", "duration_ms": 120},
+        {"family": "api", "service": "ALPHA", "operation": "upload", "outcome": "success", "duration_ms": 80},
+        {"family": "api", "service": "BETA", "operation": "upload", "outcome": "error", "duration_ms": 50},
+        {"family": "api", "service": "SKIPPED", "operation": "upload", "outcome": "success", "count": 0},
+    ]
+    stats.record_events_batch(events, state_dir=tmp_path)
+
+    assert connect_calls == 1
+    api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
+    assert api_rows[("ALPHA", "upload")]["requests"] == 2
+    assert api_rows[("ALPHA", "upload")]["successes"] == 2
+    assert api_rows[("ALPHA", "upload")]["average_duration_ms"] == 100
+    assert api_rows[("BETA", "upload")]["errors"] == 1
+    assert ("SKIPPED", "upload") not in api_rows
+
+
+@pytest.mark.asyncio
+async def test_record_events_batch_async_noop_when_disabled_or_empty(monkeypatch, tmp_path):
+    connect_calls = 0
+    real_connect = stats._connect
+
+    def counting_connect(path):
+        nonlocal connect_calls
+        connect_calls += 1
+        return real_connect(path)
+
+    monkeypatch.setattr(stats, "_connect", counting_connect)
+    await stats.record_events_batch_async([], state_dir=tmp_path)
+    assert connect_calls == 0
+
+    stats.configure_stats({"DEFAULT": {"stats_enabled": False}})
+    await stats.record_events_batch_async([{"family": "api", "service": "ALPHA", "operation": "upload"}], state_dir=tmp_path)
+    assert connect_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_completed_item_stats_and_timings_commit_in_single_transaction(monkeypatch, tmp_path):
+    monkeypatch.setattr(stats, "_database_path", lambda _state_dir=None: tmp_path / "data" / "upload_assistant.sqlite3")
+    connect_calls = 0
+    real_connect = stats._connect
+
+    def counting_connect(path):
+        nonlocal connect_calls
+        connect_calls += 1
+        return real_connect(path)
+
+    monkeypatch.setattr(stats, "_connect", counting_connect)
+
+    meta = Meta(
+        {
+            "base_dir": str(tmp_path),
+            "category": "MOVIE",
+            "resolution": "1080p",
+            "type": "WEBDL",
+            "source": "WEB",
+            "video_codec": "HEVC",
+            "audio": "DD+ 5.1",
+            "hdr": "HDR10",
+            "service": "NF",
+            "service_longname": "Netflix",
+            "source_size": 4_000_000_000,
+            "tracker_status": {
+                "ALPHA": {"upload_success": True},
+                "BETA": {"upload_success": False, "status_message": "502 bad gateway"},
+            },
+            "ALPHA_upload_duration": 1.5,
+            "BETA_upload_duration": 0.5,
+        }
+    )
+    stats.begin_item_timing()
+    for stage in ("prep", "dupes", "upload"):
+        stats.observe_run_event("stage", {"key": stage, "status": "start"})
+        stats.observe_run_event("stage", {"key": stage, "status": "ok"})
+    stats.observe_run_event("request", {"tracker": "ALPHA", "exact": True})
+
+    await stats.record_completed_item_stats_async(meta, {})
+    assert connect_calls == 1
+
+    # Verify stats were actually persisted accurately.
+    summary = stats.get_stats("all", "real", tmp_path)
+    assert summary["overview"]["items_completed"] == 1
+    assert summary["overview"]["uploads"] == 1
+    assert summary["post_upload"]["requests_exact"] == 1
+    assert len(summary["stages"]) == 3
+
+
+def test_record_events_batch_retries_transient_sqlite_lock(monkeypatch, tmp_path):
+    real_connect = stats._connect
+    attempts = 0
+
+    class _LockedOnceConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __enter__(self):
+            return self._conn.__enter__()
+
+        def __exit__(self, *args):
+            return self._conn.__exit__(*args)
+
+        def close(self):
+            self._conn.close()
+
+        def execute(self, *args, **kwargs):
+            return self._conn.execute(*args, **kwargs)
+
+        def executemany(self, sql, params):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return self._conn.executemany(sql, params)
+
+    monkeypatch.setattr(stats, "_connect", lambda path: _LockedOnceConnection(real_connect(path)))
+    monkeypatch.setattr(stats.time, "sleep", lambda _seconds: None)
+    stats.record_events_batch(
+        [
+            {"family": "api", "service": "RETRY", "operation": "upload", "outcome": "success"},
+            {"family": "api", "service": "RETRY", "operation": "upload", "outcome": "success"},
+        ],
+        state_dir=tmp_path,
+    )
+    assert attempts == 2
+    api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
+    assert api_rows[("RETRY", "upload")]["requests"] == 2

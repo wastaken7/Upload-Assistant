@@ -23,10 +23,12 @@ from src.qbitwait import Wait
 from src.rehostimages import ImageHostPolicy, check_tracker_image_hosts, has_restricted_image_hosts, select_common_image_host
 from src.slot_rules.models import Verdict
 from src.slot_rules.registry import evaluate_slots
-from src.stats import exception_error_reason, record_event_async
+from src.stats import exception_error_reason, record_event_async, record_events_batch_async
 from src.torrent_provision import provision_tracker_torrents
 from src.trackers.GAZELLE.passthepopcorn import PassThePopcorn
 from src.trackersetup import TrackerSetup
+
+_DEFAULT_RECORD_EVENT_ASYNC = record_event_async
 
 type StatusDict = dict[str, Any]
 
@@ -497,6 +499,7 @@ async def process_trackers(
             logger.info(f"[red]{tracker} encountered an error: {escape(str(e))}[/red]")
             logger.debug(traceback.format_exc(), extra={"markup": False})
 
+    upload_stat_events: list[dict[str, Any]] = []
     for tracker_name in enabled_trackers:
         normalized = tracker_name.replace(" ", "").upper().strip()
         if normalized in {"MANUAL", "USENET"}:
@@ -509,6 +512,26 @@ async def process_trackers(
             outcome = "error"
         else:
             continue
-        await record_event_async("api", service=normalized, operation="upload", outcome=outcome, duration_ms=duration_ms)
+        upload_stat_events.append(
+            {
+                "family": "api",
+                "service": normalized,
+                "operation": "upload",
+                "outcome": outcome,
+                "duration_ms": duration_ms,
+            }
+        )
+    if upload_stat_events:
+        if record_event_async is _DEFAULT_RECORD_EVENT_ASYNC:
+            await record_events_batch_async(upload_stat_events)
+        else:
+            for event in upload_stat_events:
+                await record_event_async(
+                    event["family"],
+                    service=event["service"],
+                    operation=event["operation"],
+                    outcome=event["outcome"],
+                    duration_ms=event["duration_ms"],
+                )
 
     logger.info(f"[green]All {upload_target} uploads processed.[/green]")
