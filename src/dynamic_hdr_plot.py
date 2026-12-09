@@ -24,6 +24,7 @@ from src.webui_progress import complete_progress, publish_progress
 
 CACHE_VERSION = 1
 VIDEO_EXTENSIONS = {".m2ts", ".mkv", ".mp4", ".ts", ".hevc", ".h265"}
+NEEDS_HEVC_EXTRACT = {".m2ts", ".mp4", ".ts"}
 
 
 def _positive_config_int(config: dict[str, Any], key: str, default: int) -> int:
@@ -71,30 +72,73 @@ def _run(command: list[str]) -> None:
         raise RuntimeError(detail or f"{' '.join(command[:2])} failed with exit code {result.returncode}")
 
 
-async def _generate_plot(binary: str, kind: str, source: Path, output_dir: Path, ffmpeg_binary: str = "ffmpeg") -> Path:
-    stem = source.stem
+def _artifact_name(source: Path) -> str:
     artifact_id = hashlib.sha256(str(source.resolve()).encode()).hexdigest()[:12]
-    artifact_name = f"{stem}_{artifact_id}"
+    return f"{source.stem}_{artifact_id}"
+
+
+def _unlink_quietly(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        logger.debug(f"Could not remove temporary HDR artifact {path}: {error!s}")
+
+
+async def _extract_hevc(source: Path, work_dir: Path, ffmpeg_binary: str) -> Path:
+    work_dir.mkdir(exist_ok=True)
+    hevc_path = work_dir / f"{_artifact_name(source)}.hevc"
+    await asyncio.to_thread(
+        _run,
+        [ffmpeg_binary, "-y", "-i", str(source), "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", str(hevc_path)],
+    )
+    return hevc_path
+
+
+async def _generate_plot(
+    binary: str,
+    kind: str,
+    source: Path,
+    output_dir: Path,
+    ffmpeg_binary: str = "ffmpeg",
+    *,
+    extracted_hevc: Path | None = None,
+) -> Path:
+    stem = source.stem
+    artifact_name = _artifact_name(source)
     output = output_dir / f"dynamic_hdr_{kind}_{artifact_name}.png"
     work_dir = output_dir / ".metadata"
     work_dir.mkdir(exist_ok=True)
     input_source = source
-    if source.suffix.lower() in {".m2ts", ".mp4", ".ts"}:
-        # The third-party tools accept MKV or elementary HEVC streams. Convert
-        # transport streams and MP4 containers with a stream copy, never a re-encode.
-        input_source = work_dir / f"{artifact_name}.hevc"
-        await asyncio.to_thread(
-            _run,
-            [ffmpeg_binary, "-y", "-i", str(source), "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", str(input_source)],
-        )
-    if kind == "dovi":
-        rpu = work_dir / f"{artifact_name}.rpu.bin"
-        await asyncio.to_thread(_run, [binary, "extract-rpu", str(input_source), "-o", str(rpu)])
-        await asyncio.to_thread(_run, [binary, "plot", str(rpu), "-t", f"Dolby Vision L1 Plot - {stem}", "-o", str(output)])
-    else:
-        metadata = work_dir / f"{artifact_name}.hdr10plus.json"
-        await asyncio.to_thread(_run, [binary, "extract", str(input_source), "-o", str(metadata)])
-        await asyncio.to_thread(_run, [binary, "plot", str(metadata), "-t", f"HDR10+ Plot - {stem}", "-o", str(output)])
+    owns_hevc = False
+    rpu: Path | None = None
+    metadata: Path | None = None
+    try:
+        if extracted_hevc is not None:
+            input_source = extracted_hevc
+        elif source.suffix.lower() in NEEDS_HEVC_EXTRACT:
+            # The third-party tools accept MKV or elementary HEVC streams. Convert
+            # transport streams and MP4 containers with a stream copy, never a re-encode.
+            input_source = work_dir / f"{artifact_name}.hevc"
+            owns_hevc = True
+            await asyncio.to_thread(
+                _run,
+                [ffmpeg_binary, "-y", "-i", str(source), "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", str(input_source)],
+            )
+        if kind == "dovi":
+            rpu = work_dir / f"{artifact_name}.rpu.bin"
+            await asyncio.to_thread(_run, [binary, "extract-rpu", str(input_source), "-o", str(rpu)])
+            await asyncio.to_thread(_run, [binary, "plot", str(rpu), "-t", f"Dolby Vision L1 Plot - {stem}", "-o", str(output)])
+        else:
+            metadata = work_dir / f"{artifact_name}.hdr10plus.json"
+            await asyncio.to_thread(_run, [binary, "extract", str(input_source), "-o", str(metadata)])
+            await asyncio.to_thread(_run, [binary, "plot", str(metadata), "-t", f"HDR10+ Plot - {stem}", "-o", str(output)])
+    finally:
+        _unlink_quietly(rpu)
+        _unlink_quietly(metadata)
+        if owns_hevc:
+            _unlink_quietly(input_source)
     if not output.is_file():
         raise RuntimeError(f"{TOOLS[kind]['command']} did not create {output.name}")
     return output
@@ -146,21 +190,66 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
     publish_progress(progress_id, "Generating dynamic HDR plots", current=0, total=len(jobs), detail="Preparing metadata tools", group="dynamic_hdr", unit="plots")
     tools: dict[str, str] = {}
     ffmpeg_binary = configured_binary("ffmpeg_path", config) or "ffmpeg"
+    work_dir = output_dir / ".metadata"
     generated: list[str] = []
     generated_by_kind = dict.fromkeys(formats, 0)
-    for position, (kind, source) in enumerate(jobs, start=1):
+    completed_jobs = 0
+
+    for source in sources:
+        extracted_hevc: Path | None = None
+        planned_hevc = work_dir / f"{_artifact_name(source)}.hevc" if source.suffix.lower() in NEEDS_HEVC_EXTRACT else None
         try:
-            if kind not in tools:
-                tools[kind] = configured_binary(f"{TOOLS[kind]['command']}_path", config) or await get_tool(meta.base_dir, kind)
-            binary = tools[kind]
-            plot = await _generate_plot(binary, kind, source, output_dir, ffmpeg_binary)
-            generated.append(str(plot))
-            generated_by_kind[kind] += 1
-            detail = f"Generated {kind} plot for {source.name}"
-        except Exception as error:
-            detail = f"{kind} plot failed for {source.name}: {error!s}"
-            logger.warning(f"[yellow]{detail}[/yellow]")
-        publish_progress(progress_id, "Generating dynamic HDR plots", current=position, total=len(jobs), detail=detail, group="dynamic_hdr", unit="plots")
+            if planned_hevc is not None:
+                try:
+                    extracted_hevc = await _extract_hevc(source, work_dir, ffmpeg_binary)
+                except Exception as error:
+                    for kind in formats:
+                        completed_jobs += 1
+                        detail = f"{kind} plot failed for {source.name}: {error!s}"
+                        logger.warning(f"[yellow]{detail}[/yellow]")
+                        publish_progress(
+                            progress_id,
+                            "Generating dynamic HDR plots",
+                            current=completed_jobs,
+                            total=len(jobs),
+                            detail=detail,
+                            group="dynamic_hdr",
+                            unit="plots",
+                        )
+                    continue
+
+            async def _run_kind_job(kind: str, current_source: Path = source, shared_hevc: Path | None = extracted_hevc) -> tuple[str, Path | None]:
+                nonlocal completed_jobs
+                try:
+                    if kind not in tools:
+                        tools[kind] = configured_binary(f"{TOOLS[kind]['command']}_path", config) or await get_tool(meta.base_dir, kind)
+                    binary = tools[kind]
+                    plot = await _generate_plot(binary, kind, current_source, output_dir, ffmpeg_binary, extracted_hevc=shared_hevc)
+                    detail = f"Generated {kind} plot for {current_source.name}"
+                    result_plot: Path | None = plot
+                except Exception as error:
+                    detail = f"{kind} plot failed for {current_source.name}: {error!s}"
+                    logger.warning(f"[yellow]{detail}[/yellow]")
+                    result_plot = None
+                completed_jobs += 1
+                publish_progress(
+                    progress_id,
+                    "Generating dynamic HDR plots",
+                    current=completed_jobs,
+                    total=len(jobs),
+                    detail=detail,
+                    group="dynamic_hdr",
+                    unit="plots",
+                )
+                return kind, result_plot
+
+            results = await asyncio.gather(*(_run_kind_job(kind) for kind in formats))
+            for kind, plot in results:
+                if plot is not None:
+                    generated.append(str(plot))
+                    generated_by_kind[kind] += 1
+        finally:
+            _unlink_quietly(planned_hevc)
 
     for kind, count in generated_by_kind.items():
         await record_event_async("artifact", service="screenshot", operation="created", category=f"{kind}_plot", count=count)
