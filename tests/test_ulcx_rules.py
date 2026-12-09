@@ -272,6 +272,24 @@ async def test_ulcx_allows_lossy_dts_on_1080p_and_lossless_on_2160p_encode():
 
 
 @pytest.mark.asyncio
+async def test_ulcx_concert_films_may_keep_lossless_multichannel_on_1080p_encode():
+    meta = make_ulcx_meta(type="ENCODE", keywords=["concert film"], mediainfo={"media": {"track": [DTS_HD_MA]}})
+    assert await make_ulcx().get_additional_checks(meta) is True
+
+
+DDP_512 = {"@type": "Audio", "Format": "E-AC-3", "Channels": "8", "ChannelLayout": "L R C LFE Ls Rs Tfl Tfr"}
+DDP_ATMOS = {"@type": "Audio", "Format": "E-AC-3", "Format_AdditionalFeatures": "JOC", "Channels": "6", "ChannelLayout": "L R C LFE Ls Rs"}
+
+
+@pytest.mark.asyncio
+async def test_ulcx_rejects_ddp_512_only_on_encodes():
+    tracker = make_ulcx()
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [DDP_512]}})) is False
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [DDP_ATMOS]}})) is True
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="WEBDL", mediainfo={"media": {"track": [DDP_512]}})) is True
+
+
+@pytest.mark.asyncio
 async def test_ulcx_truehd_from_mediainfo_needs_ac3_track():
     meta = make_ulcx_meta(type="ENCODE", resolution="2160p", video_height=2160, video_width=3840, mediainfo={"media": {"track": [TRUEHD_ATMOS]}})
     assert await make_ulcx().get_additional_checks(meta) is False
