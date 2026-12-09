@@ -11,6 +11,7 @@ import re
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, urlparse
@@ -24,6 +25,9 @@ PIN_PATHS = {dependency: pin.path for dependency, pin in PINS.items()}
 @dataclass(frozen=True)
 class DependencySpec:
     assets: Callable[[str], tuple[str, ...]]
+    # Set when the upstream repository publishes several products, so its
+    # "latest" release may belong to another one: only tags with this prefix count.
+    tag_prefix: str | None = None
 
 
 def _7zip_assets(version: str) -> tuple[str, ...]:
@@ -98,7 +102,7 @@ DEPENDENCY_SPECS = {
     "mkbrr": DependencySpec(_mkbrr_assets),
     "nyuu": DependencySpec(_nyuu_assets),
     "par2": DependencySpec(_par2_assets),
-    "pesto": DependencySpec(lambda _version: ("pesto-windows-x86_64.exe", "pesto-linux-x86_64", "pesto-linux-aarch64")),
+    "pesto": DependencySpec(lambda _version: ("pesto-windows-x86_64.exe", "pesto-linux-x86_64", "pesto-linux-aarch64"), tag_prefix="pesto-v"),
 }
 
 
@@ -109,6 +113,39 @@ def _request_json(url: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise RuntimeError("GitHub returned malformed release metadata")
     return cast(dict[str, Any], payload)
+
+
+RELEASE_LIST_PAGE_SIZE = 100
+
+
+def _request_release_list(url: str) -> list[dict[str, Any]]:
+    request = urllib.request.Request(url, headers=_request_headers())  # noqa: S310 - fixed GitHub API URL
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - fixed GitHub API URL
+        payload: object = json.load(response)
+    if not isinstance(payload, list):
+        raise RuntimeError("GitHub returned malformed release metadata")
+    return [cast(dict[str, Any], item) for item in cast(list[object], payload) if isinstance(item, dict)]
+
+
+def _latest_release(dependency: str) -> dict[str, Any]:
+    repository = DEPENDENCY_REPOSITORIES[dependency]
+    prefix = DEPENDENCY_SPECS[dependency].tag_prefix
+    if prefix is None:
+        return _request_json(f"https://api.github.com/repos/{repository}/releases/latest")
+    # GitHub lists releases newest first. A short page ends the history.
+    previous_page: list[dict[str, Any]] = []
+    for page in count(1):
+        releases = _request_release_list(f"https://api.github.com/repos/{repository}/releases?per_page={RELEASE_LIST_PAGE_SIZE}&page={page}")
+        for release in releases:
+            tag = release.get("tag_name")
+            if isinstance(tag, str) and tag.startswith(prefix) and release.get("draft") is False and release.get("prerelease") is False:
+                return release
+        if len(releases) < RELEASE_LIST_PAGE_SIZE:
+            break
+        if releases == previous_page:
+            raise RuntimeError(f"{repository} repeated a release page while looking for {prefix}*")
+        previous_page = releases
+    raise RuntimeError(f"{repository} has no stable release tagged {prefix}*")
 
 
 def _request_headers(*, authenticated: bool = True) -> dict[str, str]:
@@ -141,7 +178,7 @@ def _asset_sha256(asset: dict[str, Any]) -> str:
 
 def fetch_latest(dependency: str) -> tuple[str, dict[str, dict[str, Any]]]:
     repository = DEPENDENCY_REPOSITORIES[dependency]
-    release = _request_json(f"https://api.github.com/repos/{repository}/releases/latest")
+    release = _latest_release(dependency)
     version = release.get("tag_name")
     if not isinstance(version, str) or not version or "\n" in version or "\r" in version or release.get("draft") is not False or release.get("prerelease") is not False:
         raise RuntimeError(f"{repository} did not return a valid stable release")
