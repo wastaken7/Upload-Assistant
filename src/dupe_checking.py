@@ -7,7 +7,15 @@ from typing import Any, TypedDict, TypeIs, cast
 from src.cogs.redaction import Redaction
 from src.console import logger
 from src.meta import Meta
-from src.trackers.UNIT3D.hawkeuno import HawkeUno
+
+
+def __getattr__(name: str) -> Any:
+    if name == "HawkeUno":
+        from src.trackers.UNIT3D.hawkeuno import HawkeUno
+
+        globals()["HawkeUno"] = HawkeUno
+        return HawkeUno
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
@@ -641,7 +649,12 @@ class DupeChecker:
                     return False
 
             if tracker_name == "HAWKEUNO":
-                huno = HawkeUno(config=self.config)
+                huno_cls = globals().get("HawkeUno")
+                if huno_cls is None:
+                    from src.trackers.UNIT3D.hawkeuno import HawkeUno
+
+                    huno_cls = HawkeUno
+                huno = huno_cls(config=self.config)
                 huno_name_result: Any = await huno.get_name(meta)
                 huno_name_map = cast(dict[str, Any], huno_name_result)
                 huno_name = str(huno_name_map.get("name", huno_name_result)) if isinstance(huno_name_result, dict) else str(huno_name_result)

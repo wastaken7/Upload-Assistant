@@ -1,11 +1,104 @@
 # Upload Assistant © 2026 Audionut & wastaken7 — Licensed under UAPL v1.0
 import importlib.metadata
+import json
 import logging
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_CACHE_VERSION = 1
+
+
+def _cache_path() -> Path:
+    from src.app_paths import STATE_DIR
+
+    return STATE_DIR / ".deps_check_cache.json"
+
+
+def _site_packages_mtimes() -> dict[str, int]:
+    """Collect mtime_ns for existing site-packages / dist-packages dirs on sys.path."""
+    mtimes: dict[str, int] = {}
+    for entry in sys.path:
+        if not entry:
+            continue
+        entry_path = Path(entry)
+        if entry_path.name not in ("site-packages", "dist-packages"):
+            continue
+        try:
+            st = entry_path.stat()
+        except OSError:
+            continue
+        mtimes[str(entry_path.resolve())] = st.st_mtime_ns
+    return mtimes
+
+
+def _build_stamp(requirements_file: Path) -> dict[str, Any] | None:
+    try:
+        req_stat = requirements_file.stat()
+    except OSError:
+        return None
+    return {
+        "version": _CACHE_VERSION,
+        "requirements_path": str(requirements_file),
+        "requirements_mtime_ns": req_stat.st_mtime_ns,
+        "requirements_size": req_stat.st_size,
+        "sys_executable": sys.executable,
+        "sys_version": sys.version,
+        "sys_platform": sys.platform,
+        "site_packages_mtimes": _site_packages_mtimes(),
+    }
+
+
+def _read_cached_mismatches(stamp: dict[str, Any]) -> list[str] | None:
+    """Return cached mismatched_versions if the stamp matches, else None."""
+    cache_file = _cache_path()
+    try:
+        raw = cache_file.read_text(encoding="utf-8")
+        cached = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(cached, dict) or cached.get("stamp") != stamp:
+        return None
+    mismatches = cached.get("mismatched_versions")
+    if isinstance(mismatches, list) and all(isinstance(item, str) for item in mismatches):
+        return mismatches
+    return None
+
+
+def _write_cache_stamp(stamp: dict[str, Any], mismatched_versions: list[str]) -> None:
+    cache_file = _cache_path()
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(
+            json.dumps({"stamp": stamp, "mismatched_versions": mismatched_versions}),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        logger.debug(f"Failed to write dependency check cache: {exc}")
+
+
+def _print_dependency_warning(missing_packages: list[str], mismatched_versions: list[str]) -> None:
+    print("\n\033[1;33mPYTHON DEPENDENCY WARNING\033[0m")
+    print("Differences detected compared to your requirements.txt file:\n")
+
+    if missing_packages:
+        print("\033[1;31mMissing Packages:\033[0m")
+        for pkg in missing_packages:
+            print(pkg)
+        print()
+
+    if mismatched_versions:
+        print("\033[1;33mMismatched/Outdated Versions:\033[0m")
+        for pkg in mismatched_versions:
+            print(pkg)
+        print()
+
+    print("\033[1;32m To fix and update all modules, run this command in your terminal:\033[0m")
+    print("   \033[1;36mpip install -r requirements.txt\033[0m")
+    print()
 
 
 def _normalize_name(name: str) -> str:
@@ -52,6 +145,14 @@ def check_dependencies() -> None:
     requirements_file = Path(__file__).resolve().parent.parent / "requirements.txt"
     if not requirements_file.exists():
         return
+
+    stamp = _build_stamp(requirements_file)
+    if stamp is not None:
+        cached_mismatches = _read_cached_mismatches(stamp)
+        if cached_mismatches is not None:
+            if cached_mismatches:
+                _print_dependency_warning([], cached_mismatches)
+            return
 
     missing_packages: list[str] = []
     mismatched_versions: list[str] = []
@@ -113,26 +214,12 @@ def check_dependencies() -> None:
         return
 
     if missing_packages or mismatched_versions:
-        print("\n\033[1;33mPYTHON DEPENDENCY WARNING\033[0m")
-        print("Differences detected compared to your requirements.txt file:\n")
-
-        if missing_packages:
-            print("\033[1;31mMissing Packages:\033[0m")
-            for pkg in missing_packages:
-                print(pkg)
-            print()
-
-        if mismatched_versions:
-            print("\033[1;33mMismatched/Outdated Versions:\033[0m")
-            for pkg in mismatched_versions:
-                print(pkg)
-            print()
-
-        print("\033[1;32m To fix and update all modules, run this command in your terminal:\033[0m")
-        print("   \033[1;36mpip install -r requirements.txt\033[0m")
-        print()
+        _print_dependency_warning(missing_packages, mismatched_versions)
 
         # If there are missing packages, we MUST exit because execution will fail anyway
         if missing_packages:
             print("\n\033[1;31mError: Execution halted due to missing packages.\033[0m\n")
             sys.exit(1)
+
+    if stamp is not None:
+        _write_cache_stamp(stamp, mismatched_versions)
