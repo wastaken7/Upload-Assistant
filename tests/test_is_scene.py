@@ -1,5 +1,6 @@
 # ruff: noqa: S101
 
+import asyncio
 import json
 import urllib.parse
 from pathlib import Path
@@ -385,7 +386,8 @@ async def test_sample_search_verifies_archived_filename_and_reuses_cache(
         meta = Meta(base_dir=str(tmp_path), uuid="scene-test", nfo=True)
         assert await manager.is_scene(filename, meta) == (f"{_RELEASE}.mkv", True, 1234567)
     assert client.requested_urls[0] == exact_url
-    assert client.requested_urls[-2:] == [sample_url, _DETAILS_URL]
+    assert sample_url in client.requested_urls
+    assert _DETAILS_URL in client.requested_urls
     assert len(client.requested_urls) == len(set(client.requested_urls))
 
 
@@ -659,3 +661,70 @@ async def test_lowercase_srrdb_search_records_search_and_details(tmp_path: Path,
     assert scene is True
     assert len(client.requested_urls) == 2
     assert operations == ["search", "details"]
+
+
+@pytest.mark.asyncio
+async def test_archived_filename_sample_search_bounded_priority_and_short_circuit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sample variant lookups run concurrently (max 3), preserve priority, and cancel remaining tasks."""
+    filename = "fictional-title.2025.1080p.web-testgrp.mkv"
+    base = Path(filename).stem.lower()
+    exact_url = f"https://api.srrdb.com/v1/search/r:{base}"
+    primary_url = f"https://api.srrdb.com/v1/search/store-real-filename:{filename}"
+    sample1_url = f"https://api.srrdb.com/v1/search/store-real-filename:{base}.sample.mkv"
+    sample2_url = f"https://api.srrdb.com/v1/search/store-real-filename:{base}-sample.mkv"
+
+    release_high = "Fictional.Title.2025.1080p.WEB.H264-HIGHPRIO"
+    release_low = "Fictional.Title.2025.1080p.WEB.H264-LOWPRIO"
+    details_high = f"https://api.srrdb.com/v1/details/{release_high}"
+    details_low = f"https://api.srrdb.com/v1/details/{release_low}"
+
+    in_flight = 0
+    max_in_flight = 0
+    sample_requests_started: list[str] = []
+
+    class ConcurrentClient(_FakeAsyncClient):
+        async def get(self, url: str, **_kwargs: Any) -> _Response:
+            nonlocal in_flight, max_in_flight
+            self.requested_urls.append(url)
+            if url in (exact_url, primary_url):
+                return _Response(_EMPTY_SEARCH)
+            if "/search/store-real-filename:" in url:
+                sample_requests_started.append(url)
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    # Make lower-priority sample2 finish faster than higher-priority sample1.
+                    if url == sample1_url:
+                        await asyncio.sleep(0.06)
+                        return _Response({"resultsCount": 1, "results": [{"release": release_high, "hasNFO": "no", "imdbId": "1111111"}]})
+                    if url == sample2_url:
+                        await asyncio.sleep(0.01)
+                        return _Response({"resultsCount": 1, "results": [{"release": release_low, "hasNFO": "no", "imdbId": "2222222"}]})
+                    await asyncio.sleep(0.12)
+                    return _Response(_EMPTY_SEARCH)
+                finally:
+                    in_flight -= 1
+            if url == details_high:
+                return _Response({"archived-files": [{"name": filename}]})
+            if url == details_low:
+                return _Response({"archived-files": [{"name": filename}]})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+    client = ConcurrentClient()
+    monkeypatch.setattr("src.is_scene.httpx.AsyncClient", lambda: client)
+    meta = Meta(base_dir=str(tmp_path), uuid="scene-parallel", nfo=True)
+
+    video, scene, imdb = await SceneManager({"DEFAULT": {}}).is_scene(f"/downloads/{filename}", meta)
+
+    assert (video, scene, imdb) == (f"{release_high}.mkv", True, 1111111)
+    assert meta.scene_name == release_high
+    # Bounded by Semaphore(3) and actually ran concurrently (> 1 in flight).
+    assert 2 <= max_in_flight <= 3
+    # Lower-priority details should never have been requested because higher-priority won.
+    assert details_high in client.requested_urls
+    assert details_low not in client.requested_urls
+    # Short-circuited: not all 6 sample variants needed to complete.
+    assert len(sample_requests_started) < 6

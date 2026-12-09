@@ -288,8 +288,11 @@ class VideoManager:
                         mi = {}
                 dvd_mi_text = str(disc.get("vob_mi", "") or disc.get("ifo_mi", ""))
         else:
-            async with aiofiles.open(f"{base_dir}{'/' + 'tmp' + '/'}{folder_id}/MediaInfo.json", encoding="utf-8") as f:
-                mi = cast(dict[str, Any], json.loads(await f.read()))
+            if _is_str_dict(meta.mediainfo) and meta.mediainfo:
+                mi = meta.mediainfo
+            else:
+                async with aiofiles.open(f"{base_dir}{'/' + 'tmp' + '/'}{folder_id}/MediaInfo.json", encoding="utf-8") as f:
+                    mi = cast(dict[str, Any], json.loads(await f.read()))
 
         raw_tracks: object = mi.get("media", {}).get("track", []) if _is_str_dict(mi) else []
         tracks: list[Any] = raw_tracks if _is_any_list(raw_tracks) else []
