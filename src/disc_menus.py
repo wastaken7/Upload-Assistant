@@ -149,28 +149,42 @@ class DiscMenus:
             # Sort alphabetically to process deterministically
             menu_files.sort(key=lambda x: x[0].upper())
 
-            for file, file_path in menu_files:
-                try:
-                    mi = MediaInfo.parse(file_path)
-                    video_track: MediaInfoTrack | None = None
-                    if not isinstance(mi, str):
-                        for track in mi.tracks:
-                            if track.track_type == "Video":
-                                video_track = track
-                                break
-                    if not video_track:
-                        logger.debug(f"Skipping {file} because it does not have a video track.")
-                        continue
+            mi_semaphore = asyncio.Semaphore(4)
 
-                    # Extract details
-                    width = int(video_track.width) if video_track.width else 720
-                    height = int(video_track.height) if video_track.height else 480
-                    par = float(video_track.pixel_aspect_ratio) if video_track.pixel_aspect_ratio else 1.0
-                    dar = float(video_track.display_aspect_ratio) if video_track.display_aspect_ratio else 1.3333
-                    duration_ms = video_track.duration
-                except Exception as e:
-                    logger.error(f"[red]Error parsing MediaInfo for {file}: {e}[/red]")
-                    width, height, par, dar, duration_ms = 720, 480, 1.0, 1.3333, None
+            async def _probe_menu_vob(
+                file: str,
+                file_path: Path,
+                *,
+                _semaphore: asyncio.Semaphore = mi_semaphore,
+            ) -> tuple[bool, int, int, float, float, Any]:
+                async with _semaphore:
+                    try:
+                        mi = await asyncio.to_thread(MediaInfo.parse, file_path)
+                        video_track: MediaInfoTrack | None = None
+                        if not isinstance(mi, str):
+                            for track in mi.tracks:
+                                if track.track_type == "Video":
+                                    video_track = track
+                                    break
+                        if not video_track:
+                            return False, 720, 480, 1.0, 1.3333, None
+
+                        width = int(video_track.width) if video_track.width else 720
+                        height = int(video_track.height) if video_track.height else 480
+                        par = float(video_track.pixel_aspect_ratio) if video_track.pixel_aspect_ratio else 1.0
+                        dar = float(video_track.display_aspect_ratio) if video_track.display_aspect_ratio else 1.3333
+                        duration_ms = video_track.duration
+                        return True, width, height, par, dar, duration_ms
+                    except Exception as e:
+                        logger.error(f"[red]Error parsing MediaInfo for {file}: {e}[/red]")
+                        return True, 720, 480, 1.0, 1.3333, None
+
+            probed_menus = await asyncio.gather(*(_probe_menu_vob(file, file_path) for file, file_path in menu_files))
+
+            for (file, file_path), (has_video, width, height, par, dar, duration_ms) in zip(menu_files, probed_menus, strict=True):
+                if not has_video:
+                    logger.debug(f"Skipping {file} because it does not have a video track.")
+                    continue
 
                 w_sar, h_sar = screenshot_par_scale_factors(width, height, par, dar, scale_for_par)
 
