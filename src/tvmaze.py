@@ -169,12 +169,28 @@ class TvmazeManager:
         base_dir: str = "",
         config: dict[str, Any] | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
-        """Sync function to make the request inside ThreadPoolExecutor."""
+        """Fetch a TVmaze endpoint (cached); None on 404/HTTP errors, {} on network errors."""
+        data, _not_found = await self._fetch_tvmaze(url, params, base_dir, config)
+        return data
+
+    async def _fetch_tvmaze(
+        self,
+        url: str,
+        params: dict[str, Any],
+        base_dir: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | list[dict[str, Any]] | None, bool]:
+        """Fetch a TVmaze endpoint and report whether it was an explicit 404 Not Found.
+
+        Returns ``(data, not_found)``. ``not_found`` is True only when TVmaze answered 404
+        (live or via the negative cache), never for transient HTTP or network failures.
+        """
         cache_key = json.dumps({"url": url, "params": params}, sort_keys=True, default=str)
         cache = cache_for(base_dir, config)
         cached = await cache.get("tvmaze", "response", cache_key)
         if not is_cache_miss(cached) and (cached is None or isinstance(cached, (dict, list))):
-            return cast(dict[str, Any] | list[dict[str, Any]] | None, cached)
+            # Only 404 responses are cached as None, so a cached None means Not Found.
+            return cast(dict[str, Any] | list[dict[str, Any]] | None, cached), cached is None
         try:
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 resp = await client.get(url, params=params, timeout=10)
@@ -182,21 +198,22 @@ class TvmazeManager:
                     data: object = resp.json()
                     if _is_obj_dict(data):
                         await cache.set("tvmaze", "response", cache_key, data)
-                        return cast(dict[str, Any], data)
+                        return cast(dict[str, Any], data), False
                     if _is_obj_list(data):
                         result = [cast(dict[str, Any], item) for item in data if isinstance(item, dict)]
                         await cache.set("tvmaze", "response", cache_key, result, negative=not bool(result))
-                        return result
-                    return None
+                        return result, False
+                    return None, False
                 if resp.status_code == 404:
                     await cache.set("tvmaze", "response", cache_key, None, negative=True)
-                    return None
-                return None
+                    return None, True
+                logger.info(f"[ERROR] TVmaze API error: {resp.status_code}", extra={"markup": False})
+                return None, False
         except httpx.HTTPStatusError as e:
             logger.info(f"[ERROR] TVmaze API error: {e.response.status_code}", extra={"markup": False})
         except httpx.RequestError as e:
             logger.info(f"[ERROR] Network error while accessing TVmaze: {e}", extra={"markup": False})
-        return cast(dict[str, Any], {})
+        return cast(dict[str, Any], {}), False
 
     async def _resolve_show_data(
         self,
@@ -268,13 +285,16 @@ class TvmazeManager:
         base_dir = meta.base_dir if meta is not None else ""
 
         try:
-            data = await self._make_tvmaze_request(url, params, base_dir=base_dir)
+            data, not_found = await self._fetch_tvmaze(url, params, base_dir=base_dir)
 
             if isinstance(data, dict) and data:
                 show_data = await self._resolve_show_data(data, base_dir=base_dir)
                 return self._format_episode_data(data, show_data, default_season=season, default_episode=episode)
 
-            if data is None and meta is not None:
+            # Only fall back to the date lookup on an explicit 404. Transient failures
+            # (5xx, 429, network errors) could otherwise pick the wrong episode when
+            # several episodes share an airdate.
+            if not_found and meta is not None:
                 logger.info("[yellow]Episode not found using season/episode, trying date-based lookup...[/yellow]")
 
                 # Try to get airdate from meta data

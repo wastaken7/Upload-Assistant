@@ -137,3 +137,47 @@ async def test_tvmaze_404_falls_back_to_date_lookup_and_caches(monkeypatch, tmp_
     assert first["episode_name"] == "Daily Dispatch"
     assert first["series_name"] == "Starlight News"
     assert second == first
+
+
+@pytest.mark.parametrize(
+    ("status", "expect_fallback"),
+    [(500, False), (429, False), (404, True)],
+)
+async def test_tvmaze_date_fallback_only_on_404(monkeypatch, tmp_path, status, expect_fallback):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        calls.append(url)
+        if "episodebynumber" in url:
+            return httpx.Response(status)
+        if "episodesbydate" in url:
+            # Two episodes share the airdate; picking the first would be wrong for S01E02.
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "Pilot", "season": 1, "number": 1, "airdate": "2025-06-01"},
+                    {"name": "Second", "season": 1, "number": 2, "airdate": "2025-06-01"},
+                ],
+            )
+        return httpx.Response(404)
+
+    orig_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(tvmaze_module.httpx, "AsyncClient", lambda **kwargs: orig_client(transport=transport, **kwargs))
+
+    meta = Meta(base_dir=str(tmp_path), manual_date="2025-06-01")
+    manager = TvmazeManager()
+    result = await manager.get_tvmaze_episode_data(558, 1, 2, meta=meta)
+
+    date_calls = [c for c in calls if "episodesbydate" in c]
+    if expect_fallback:
+        assert len(date_calls) == 1
+        assert result is not None
+        assert result["episode_name"] == "Pilot"
+    else:
+        assert date_calls == []
+        assert result is None
+        # Transient failures must not be negatively cached: a retry hits the network again.
+        await manager.get_tvmaze_episode_data(558, 1, 2, meta=meta)
+        assert sum("episodebynumber" in c for c in calls) == 2
