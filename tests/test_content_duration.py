@@ -93,3 +93,56 @@ async def test_video_pack_does_not_store_a_partial_duration(monkeypatch, tmp_pat
 
     assert await content_duration.populate_content_duration(meta, {"DEFAULT": {}}) == 0.0
     assert meta.content_duration_seconds is None
+
+
+@pytest.mark.asyncio
+async def test_video_pack_reuses_mediainfo_duration_for_first_file(monkeypatch, tmp_path):
+    files = []
+    for index in range(3):
+        path = tmp_path / f"Fictional.Show.S01E{index + 1:02}.mkv"
+        path.write_bytes(b"fictional video")
+        files.append(str(path))
+    probed = []
+
+    def fake_probe(path, _executable):
+        probed.append(path)
+        return 1_250.0
+
+    monkeypatch.setattr(content_duration, "_probe_video_duration", fake_probe)
+    meta = Meta(
+        category="TV",
+        filelist=files,
+        mediainfo={"media": {"@ref": files[0], "track": [{"@type": "General", "Duration": "1200.5"}]}},
+    )
+
+    result = await content_duration.populate_content_duration(meta, {"DEFAULT": {}})
+
+    assert result == 3_700.5
+    assert meta.content_duration_seconds == 3_700.5
+    assert sorted(probed) == sorted(files[1:])
+
+
+@pytest.mark.asyncio
+async def test_video_pack_probes_all_files_when_mediainfo_ref_mismatches(monkeypatch, tmp_path):
+    files = []
+    for index in range(2):
+        path = tmp_path / f"Fictional.Show.S01E{index + 1:02}.mkv"
+        path.write_bytes(b"fictional video")
+        files.append(str(path))
+    probed = []
+
+    def fake_probe(path, _executable):
+        probed.append(path)
+        return 900.0
+
+    monkeypatch.setattr(content_duration, "_probe_video_duration", fake_probe)
+    meta = Meta(
+        category="TV",
+        filelist=files,
+        mediainfo={"media": {"@ref": str(tmp_path / "Unrelated.mkv"), "track": [{"@type": "General", "Duration": "1200.5"}]}},
+    )
+
+    result = await content_duration.populate_content_duration(meta, {"DEFAULT": {}})
+
+    assert result == 1_800.0
+    assert sorted(probed) == sorted(files)

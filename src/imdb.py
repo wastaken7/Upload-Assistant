@@ -28,6 +28,7 @@ IMDB_GRAPHQL_HEADERS = {
     "x-imdb-client-name": "imdb-web-next",
     "Referer": "https://www.imdb.com/",
 }
+_IMDB_RETRY_DELAY_S = 0.1
 
 
 def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
@@ -536,33 +537,46 @@ class ImdbManager:
         duration: str | int | None = None,
         unattended: bool = False,
         on_manual_selection: Callable[[int], None] | None = None,
+        base_dir: str = "",
+        config: dict[str, Any] | None = None,
     ) -> int:
         search_results: list[dict[str, Any]] = []
         imdb_id_result = imdb_id = 0
         if attempted is None:
             attempted = 0
         logger.debug(f"[yellow]Searching IMDb for {filename} and year {search_year}...[/yellow]")
-        if attempted:
-            await asyncio.sleep(1)  # Whoa baby, slow down
+
+        cache = cache_for(base_dir, config) if (base_dir or config is not None) else None
+        shared_client: httpx.AsyncClient | None = None
+        seen_constraints: set[str] = set()
+        live_requests_made = 0
+        needs_initial_delay = bool(attempted)
+
+        async def _get_client() -> httpx.AsyncClient:
+            nonlocal shared_client
+            if shared_client is None:
+                client = httpx.AsyncClient()
+                await client.__aenter__()
+                shared_client = client
+            return shared_client
 
         async def run_imdb_search(
             filename: str,
             search_year: str | int | None,
             category: str | None = None,
-            attempted: int | None = 0,
             duration: str | int | None = None,
             wide_search: bool = False,
         ) -> list[dict[str, Any]]:
+            nonlocal live_requests_made, needs_initial_delay
             search_results: list[dict[str, Any]] = []
             if secondary_title is not None:
                 filename = secondary_title
-            if attempted is None:
-                attempted = 0
-            if attempted:
-                await asyncio.sleep(1)  # Whoa baby, slow down
             url = "https://api.graphql.imdb.com/"
             if category == "MOVIE":
                 filename = filename.replace("and", "&").replace("And", "&").replace("AND", "&").strip()
+
+            if not filename.strip():
+                return []
 
             constraints_parts = [f"titleTextConstraint: {{searchTerm: {json.dumps(filename)}}}"]
 
@@ -580,6 +594,18 @@ class ImdbManager:
                 constraints_parts.append(f"runtimeConstraint: {{runtimeRangeMinutes: {{min: {start_duration}, max: {end_duration}}}}}")
 
             constraints_string = ", ".join(constraints_parts)
+            if constraints_string in seen_constraints:
+                return []
+            seen_constraints.add(constraints_string)
+
+            if cache is not None:
+                cached_results = await cache.get("imdb", "search", constraints_string)
+                if not is_cache_miss(cached_results) and isinstance(cached_results, list):
+                    return cast(list[dict[str, Any]], cached_results)
+
+            if needs_initial_delay or live_requests_made > 0:
+                needs_initial_delay = False
+                await asyncio.sleep(_IMDB_RETRY_DELAY_S)
 
             query = {
                 "query": f"""
@@ -619,119 +645,127 @@ class ImdbManager:
             }
 
             try:
-                async with httpx.AsyncClient() as client:
-                    response = await client.post(url, json=query, headers=IMDB_GRAPHQL_HEADERS, timeout=10)
-                    response.raise_for_status()
-                    data = response.json()
+                client = await _get_client()
+                live_requests_made += 1
+                response = await client.post(url, json=query, headers=IMDB_GRAPHQL_HEADERS, timeout=10)
+                response.raise_for_status()
+                data = response.json()
             except Exception as e:
                 logger.info(f"[red]IMDb GraphQL API error: {e}[/red]")
                 return []
 
             results = cast(list[dict[str, Any]], self.safe_get(data, ["data", "advancedTitleSearch", "edges"], []))
+            if cache is not None and isinstance(data, dict) and not data.get("errors"):
+                await cache.set("imdb", "search", constraints_string, results, negative=not results)
             search_results = results
 
             logger.debug(f"[yellow]Found {len(results)} results...[/yellow]")
             logger.debug(f"quickie: {quickie}, category: {category}, search_year: {search_year}")
             return search_results
 
-        if not search_results:
-            result = await run_imdb_search(filename, search_year, category, attempted, duration, wide_search=False)
-            if result and len(result) > 0:
-                search_results = result
-
-        if not search_results and secondary_title:
-            logger.debug(f"[yellow]Trying IMDb with secondary title: {secondary_title}[/yellow]")
-            result = await run_imdb_search(secondary_title, search_year, category, attempted, duration, wide_search=True)
-            if result and len(result) > 0:
-                search_results = result
-
-        # remove 'the' from the beginning of the title if it exists
-        if not search_results:
-            try:
-                words = filename.split()
-                bad_words = ["the"]
-                words_lower = [word.lower() for word in words]
-
-                if words_lower and words_lower[0] in bad_words:
-                    words.pop(0)
-                    words_lower.pop(0)
-                    title = " ".join(words)
-                    logger.debug(f"[bold yellow]Trying IMDb with the prefix removed: {title}[/bold yellow]")
-                    result = await run_imdb_search(title, search_year, category, attempted + 1, wide_search=False)
-                    if result and len(result) > 0:
-                        search_results = result
-            except Exception as e:
-                logger.info(f"[bold red]Reduced name search error:[/bold red] {e}")
-                search_results = []
-
-        # relax the constraints
-        if not search_results:
-            logger.debug("[yellow]No results found, trying with a wider search...[/yellow]")
-            try:
-                result = await run_imdb_search(filename, search_year, category, attempted + 1, wide_search=True)
+        try:
+            if not search_results:
+                result = await run_imdb_search(filename, search_year, category, duration, wide_search=False)
                 if result and len(result) > 0:
                     search_results = result
-            except Exception as e:
-                logger.error(f"[red]Error during wide search: {e}[/red]")
 
-        # Try parsed title (anitopy + guessit)
-        if not search_results:
-            try:
-                parsed = guessit_fn(untouched_filename or "", {"excludes": ["country", "language"]})
-                parsed_title_data = cast(dict[str, Any], anitopy_parse_fn(parsed.get("title", "")) or {})
-                parsed_title = str(parsed_title_data.get("anime_title", ""))
-                logger.debug(f"[bold yellow]Trying IMDB with parsed title: {parsed_title}[/bold yellow]")
-                result = await run_imdb_search(parsed_title, search_year, category, attempted + 1, wide_search=True)
+            if not search_results and secondary_title:
+                logger.debug(f"[yellow]Trying IMDb with secondary title: {secondary_title}[/yellow]")
+                result = await run_imdb_search(secondary_title, search_year, category, duration, wide_search=True)
                 if result and len(result) > 0:
                     search_results = result
-            except Exception:
-                logger.info("[bold red]Guessit failed parsing title, trying another method[/bold red]")
 
-        # Try with less words in the title
-        if not search_results:
-            try:
-                words = filename.split()
-                extensions = ["mp4", "mkv", "avi", "webm", "mov", "wmv"]
-                words_lower = [word.lower() for word in words]
+            # remove 'the' from the beginning of the title if it exists
+            if not search_results:
+                try:
+                    words = filename.split()
+                    bad_words = ["the"]
+                    words_lower = [word.lower() for word in words]
 
-                for ext in extensions:
-                    if ext in words_lower:
-                        ext_index = words_lower.index(ext)
-                        words.pop(ext_index)
-                        words_lower.pop(ext_index)
-                        break
+                    if words_lower and words_lower[0] in bad_words:
+                        words.pop(0)
+                        words_lower.pop(0)
+                        title = " ".join(words)
+                        logger.debug(f"[bold yellow]Trying IMDb with the prefix removed: {title}[/bold yellow]")
+                        result = await run_imdb_search(title, search_year, category, wide_search=False)
+                        if result and len(result) > 0:
+                            search_results = result
+                except Exception as e:
+                    logger.info(f"[bold red]Reduced name search error:[/bold red] {e}")
+                    search_results = []
 
-                if len(words) > 1:
-                    reduced_title = " ".join(words[:-1])
-                    logger.debug(f"[bold yellow]Trying IMDB with reduced name: {reduced_title}[/bold yellow]")
-                    result = await run_imdb_search(reduced_title, search_year, category, attempted + 1, wide_search=True)
+            # relax the constraints
+            if not search_results:
+                logger.debug("[yellow]No results found, trying with a wider search...[/yellow]")
+                try:
+                    result = await run_imdb_search(filename, search_year, category, wide_search=True)
                     if result and len(result) > 0:
                         search_results = result
-            except Exception as e:
-                logger.info(f"[bold red]Reduced name search error:[/bold red] {e}")
+                except Exception as e:
+                    logger.error(f"[red]Error during wide search: {e}[/red]")
 
-        # Try with even fewer words
-        if not search_results:
-            try:
-                words = filename.split()
-                extensions = ["mp4", "mkv", "avi", "webm", "mov", "wmv"]
-                words_lower = [word.lower() for word in words]
+            # Try parsed title (anitopy + guessit)
+            if not search_results:
+                try:
+                    parsed = guessit_fn(untouched_filename or "", {"excludes": ["country", "language"]})
+                    parsed_title_data = cast(dict[str, Any], anitopy_parse_fn(parsed.get("title", "")) or {})
+                    parsed_title = str(parsed_title_data.get("anime_title", ""))
+                    if parsed_title.strip():
+                        logger.debug(f"[bold yellow]Trying IMDB with parsed title: {parsed_title}[/bold yellow]")
+                        result = await run_imdb_search(parsed_title, search_year, category, wide_search=True)
+                        if result and len(result) > 0:
+                            search_results = result
+                except Exception:
+                    logger.info("[bold red]Guessit failed parsing title, trying another method[/bold red]")
 
-                for ext in extensions:
-                    if ext in words_lower:
-                        ext_index = words_lower.index(ext)
-                        words.pop(ext_index)
-                        words_lower.pop(ext_index)
-                        break
+            # Try with less words in the title
+            if not search_results:
+                try:
+                    words = filename.split()
+                    extensions = ["mp4", "mkv", "avi", "webm", "mov", "wmv"]
+                    words_lower = [word.lower() for word in words]
 
-                if len(words) > 2:
-                    further_reduced_title = " ".join(words[:-2])
-                    logger.debug(f"[bold yellow]Trying IMDB with further reduced name: {further_reduced_title}[/bold yellow]")
-                    result = await run_imdb_search(further_reduced_title, search_year, category, attempted + 1, wide_search=True)
-                    if result and len(result) > 0:
-                        search_results = result
-            except Exception as e:
-                logger.info(f"[bold red]Further reduced name search error:[/bold red] {e}")
+                    for ext in extensions:
+                        if ext in words_lower:
+                            ext_index = words_lower.index(ext)
+                            words.pop(ext_index)
+                            words_lower.pop(ext_index)
+                            break
+
+                    if len(words) > 1:
+                        reduced_title = " ".join(words[:-1])
+                        logger.debug(f"[bold yellow]Trying IMDB with reduced name: {reduced_title}[/bold yellow]")
+                        result = await run_imdb_search(reduced_title, search_year, category, wide_search=True)
+                        if result and len(result) > 0:
+                            search_results = result
+                except Exception as e:
+                    logger.info(f"[bold red]Reduced name search error:[/bold red] {e}")
+
+            # Try with even fewer words
+            if not search_results:
+                try:
+                    words = filename.split()
+                    extensions = ["mp4", "mkv", "avi", "webm", "mov", "wmv"]
+                    words_lower = [word.lower() for word in words]
+
+                    for ext in extensions:
+                        if ext in words_lower:
+                            ext_index = words_lower.index(ext)
+                            words.pop(ext_index)
+                            words_lower.pop(ext_index)
+                            break
+
+                    if len(words) > 2:
+                        further_reduced_title = " ".join(words[:-2])
+                        logger.debug(f"[bold yellow]Trying IMDB with further reduced name: {further_reduced_title}[/bold yellow]")
+                        result = await run_imdb_search(further_reduced_title, search_year, category, wide_search=True)
+                        if result and len(result) > 0:
+                            search_results = result
+                except Exception as e:
+                    logger.info(f"[bold red]Further reduced name search error:[/bold red] {e}")
+        finally:
+            if shared_client is not None:
+                await shared_client.__aexit__(None, None, None)
 
         if quickie:
             for result in search_results:
