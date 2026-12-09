@@ -728,7 +728,7 @@ async def run_ffmpeg(command: Any) -> tuple[int | None, bytes, bytes]:
                 # Drain captured output while waiting: wait() alone can block
                 # when a verbose process fills one of its pipe buffers.
                 await asyncio.wait_for(process.communicate(), timeout=3)
-            except TimeoutError:
+            except TimeoutError, asyncio.CancelledError:
                 with contextlib.suppress(ProcessLookupError):
                     process.kill()
                 await process.communicate()
@@ -1173,8 +1173,9 @@ async def matching_dvd_title(disc_path: Path, expected_duration: float) -> int |
             [probe_binary, "-v", "error", "-demuxers"],
             capture_output=True,
             check=True,
+            timeout=5,
         )
-    except OSError, subprocess.CalledProcessError:
+    except OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired:
         return None
     if not re.search(rb"^\s*D\s+dvdvideo\b", demuxers.stdout, re.MULTILINE):
         return None
@@ -1404,20 +1405,29 @@ def dvd_capture_filters(meta: Meta, seek_time: float, width: float, height: floa
 
 async def capture_dvd_batch(tasks: list[DvdCaptureTask]) -> list[tuple[int, str | None]]:
     """Decode a VOB title once, trimming each output before scaling and overlays."""
-    if not tasks:
-        return []
-    meta = tasks[0][4]
-    source = cast(Any, ffmpeg).input(tasks[0][1], **({"threads": 1} if ffmpeg_limit else {}))
-    branches = "".join(f"[dvd_source{i}]" for i in range(len(tasks)))
-    graph = [f"[0:v:0]split={len(tasks)}{branches}"]
+    ready_tasks: list[DvdCaptureTask] = []
+    for task in tasks:
+        image = Path(task[2])
+        try:
+            image.unlink(missing_ok=True)
+        except OSError as error:
+            logger.warning(f"[yellow]Skipping DVD screenshot {image} because its output path could not be cleared ({error}).[/yellow]")
+        else:
+            ready_tasks.append(task)
+    if not ready_tasks:
+        return [(task[0], None) for task in tasks]
+
+    meta = ready_tasks[0][4]
+    source = cast(Any, ffmpeg).input(ready_tasks[0][1], **({"threads": 1} if ffmpeg_limit else {}))
+    branches = "".join(f"[dvd_source{i}]" for i in range(len(ready_tasks)))
+    graph = [f"[0:v:0]split={len(ready_tasks)}{branches}"]
     outputs = []
-    for branch, task in enumerate(tasks):
-        _index, _input_file, image, seek_time_str, meta, width, height, w_sar, h_sar, *_title = task
+    for branch, task in enumerate(ready_tasks):
+        _index, _input_file, image, seek_time_str, task_meta, width, height, w_sar, h_sar, *_title = task
         seek_time = float(seek_time_str)
-        vf_chain = dvd_capture_filters(meta, seek_time, width, height, w_sar, h_sar)
+        vf_chain = dvd_capture_filters(task_meta, seek_time, width, height, w_sar, h_sar)
         graph.append(f"[dvd_source{branch}]trim=start={seek_time}:duration=1,setpts=PTS-STARTPTS,{vf_chain}[dvd_image{branch}]")
         outputs.append(source.output(image, map=f"[dvd_image{branch}]", vframes=1, compression_level=ffmpeg_compression, pred="mixed", update=1, threads=1))
-        Path(image).unlink(missing_ok=True)
     command = (
         cast(Any, ffmpeg)
         .merge_outputs(*outputs)
@@ -1432,12 +1442,12 @@ async def capture_dvd_batch(tasks: list[DvdCaptureTask]) -> list[tuple[int, str 
             "-hide_banner",
         )
     )
-    logger.info(f"[cyan]Capturing {len(tasks)} DVD screenshot(s) in one sequential VOB decoding pass.[/cyan]")
+    logger.info(f"[cyan]Capturing {len(ready_tasks)} DVD screenshot(s) in one sequential VOB decoding pass.[/cyan]")
     if meta.debug or meta.ffdebug:
         logger.info(f"FFmpeg command: {' '.join(compile_ffmpeg_command(command))}", extra={"markup": False})
-    latest = max(tasks, key=lambda task: float(task[3]))
+    latest = max(ready_tasks, key=lambda task: float(task[3]))
     returncode = None
-    results: list[tuple[int, str | None]] = []
+    completed: dict[int, str] = {}
     try:
         returncode, _stdout, stderr = await run_dvd_capture(command, latest[2], float(latest[3]))
         if returncode != 0:
@@ -1445,14 +1455,17 @@ async def capture_dvd_batch(tasks: list[DvdCaptureTask]) -> list[tuple[int, str 
     except Exception as error:
         logger.error(f"[red]DVD screenshot batch failed: {error}[/red]")
     finally:
-        for task in tasks:
+        for task in ready_tasks:
             index, image = task[0], task[2]
-            if Path(image).is_file() and (returncode == 0 or dvd_screenshot_has_content(image)):
-                results.append((index, image))
+            output = Path(image)
+            if output.is_file() and (returncode == 0 or dvd_screenshot_has_content(output)):
+                completed[index] = image
             else:
-                Path(image).unlink(missing_ok=True)
-                results.append((index, None))
-    return results
+                try:
+                    output.unlink(missing_ok=True)
+                except OSError as error:
+                    logger.warning(f"[yellow]Could not clean up DVD screenshot {image} ({error}).[/yellow]")
+    return [(task[0], completed.get(task[0])) for task in tasks]
 
 
 async def capture_dvd_screenshot(task: DvdCaptureTask, *, vob_fallback: bool = True) -> tuple[int, str | None]:
@@ -1518,10 +1531,17 @@ async def run_dvd_capture(command: Any, image: str, seek_time: float) -> tuple[i
     finally:
         if not capture_task.done():
             capture_task.cancel()
-        # run_ffmpeg owns and terminates its process when cancelled. Await it
-        # before a fallback starts or the next worker uses this output path.
+        # Wait without forwarding another cancellation into FFmpeg's cleanup.
+        cancellation: asyncio.CancelledError | None = None
+        while not capture_task.done():
+            try:
+                await asyncio.wait({capture_task})
+            except asyncio.CancelledError as error:
+                cancellation = error
+        if cancellation is not None:
+            raise cancellation
         with contextlib.suppress(asyncio.CancelledError):
-            await capture_task
+            capture_task.result()
 
 
 async def extract_embedded_cover_from_audiobook(meta: Meta, dest_path: str, confirmed_only: bool = False) -> bool:

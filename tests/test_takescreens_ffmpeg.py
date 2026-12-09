@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 from random import Random
@@ -594,14 +595,16 @@ async def test_dvd_capture_falls_back_when_title_produces_no_image(monkeypatch, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("supports_dvdvideo", [False, True])
+@pytest.mark.parametrize("supports_dvdvideo", [False, True, None], ids=["unsupported", "supported", "timeout"])
 async def test_matching_dvd_title_checks_support_before_probing_titles(monkeypatch, tmp_path, supports_dvdvideo):
     (tmp_path / "VIDEO_TS.IFO").write_bytes(b"ifo")
     commands = []
     titles = []
 
-    def list_demuxers(command, **_kwargs):
-        commands.append(command)
+    def list_demuxers(command, timeout=None, **_kwargs):
+        commands.append((command, timeout))
+        if supports_dvdvideo is None:
+            raise subprocess.TimeoutExpired(command, timeout)
         return SimpleNamespace(stdout=b" D  dvdvideo     DVD-Video\n" if supports_dvdvideo else b" D  mpeg        MPEG-PS\n")
 
     def probe_stub(_path, **kwargs):
@@ -613,7 +616,7 @@ async def test_matching_dvd_title_checks_support_before_probing_titles(monkeypat
     monkeypatch.setattr(takescreens.ffmpeg, "probe", probe_stub)
 
     assert await takescreens.matching_dvd_title(tmp_path, 1200) == (2 if supports_dvdvideo else None)
-    assert commands == [["ffprobe", "-v", "error", "-demuxers"]]
+    assert commands == [(["ffprobe", "-v", "error", "-demuxers"], 5)]
     assert titles == ([1, 2] if supports_dvdvideo else [])
 
 

@@ -138,6 +138,60 @@ async def test_cancelling_dvd_capture_awaits_worker_cleanup(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_worker", [False, True])
+async def test_shutdown_cancel_during_timed_out_dvd_capture_reaps_process(monkeypatch, cancel_worker):
+    draining = asyncio.Event()
+    finish_drain = asyncio.Event()
+    worker = None
+
+    class Process:
+        returncode = None
+        terminating = False
+        killed = False
+
+        def terminate(self):
+            self.terminating = True
+
+        def kill(self):
+            self.killed = True
+
+        async def communicate(self):
+            if self.killed:
+                self.returncode = -9
+                return b"", b""
+            if self.terminating:
+                draining.set()
+                await finish_drain.wait()
+                self.returncode = 0
+                return b"", b""
+            await asyncio.Event().wait()
+
+    process = Process()
+
+    async def create_process(*_args, **_kwargs):
+        nonlocal worker
+        worker = asyncio.current_task()
+        return process
+
+    monkeypatch.setattr(takescreens.asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(takescreens, "compile_ffmpeg_command", lambda _command: ["ffmpeg", "-"])
+    monkeypatch.setattr(takescreens, "default_config", {})
+    monkeypatch.setattr(takescreens, "_positive_config_int", lambda *_args: 0.05)
+    task = asyncio.create_task(takescreens.run_dvd_capture(object(), "frame.png", 100))
+    await asyncio.wait_for(draining.wait(), timeout=3)
+    task.cancel("shutdown")
+    if cancel_worker:
+        assert worker is not None
+        worker.cancel("shutdown")
+    await asyncio.sleep(0)
+    finish_drain.set()
+
+    with pytest.raises(asyncio.CancelledError, match="shutdown"):
+        await asyncio.wait_for(task, timeout=3)
+    assert process.returncode == (-9 if cancel_worker else 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("dvd_title", [None, 1])
 async def test_cancelling_dvd_screenshot_removes_partial_image(tmp_path, monkeypatch, dvd_title):
     output = tmp_path / "partial.png"
@@ -209,6 +263,34 @@ async def test_real_vob_batch_matches_sequential_seek_frames(tmp_path, monkeypat
         with Image.open(task[2]) as captured, Image.open(reference) as expected:
             assert captured.size == expected.size == (192, 120)
             assert captured.tobytes() == expected.tobytes(), f"batch selected a different frame at {task[3]}s"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_indices", [(1,), (0, 1, 2)])
+async def test_dvd_batch_skips_blocked_output_paths(tmp_path, monkeypatch, blocked_indices):
+    paths = [tmp_path / f"dvd-{index}.png" for index in range(3)]
+    for index in blocked_indices:
+        paths[index].mkdir()
+        (paths[index] / "keep.txt").write_text("leave this directory alone", encoding="utf-8")
+    commands = []
+
+    async def capture(command):
+        args = takescreens.compile_ffmpeg_command(command)
+        commands.append(args)
+        for index, path in enumerate(paths):
+            if index in blocked_indices:
+                assert str(path) not in args
+            else:
+                assert str(path) in args
+                Image.effect_noise((720, 576), 20).save(path)
+        return 0, b"", b""
+
+    monkeypatch.setattr(takescreens, "run_ffmpeg", capture)
+    tasks = [(index, "source.vob", str(path), str(100 + index), Meta(), 720, 576, 1, 1) for index, path in enumerate(paths)]
+
+    assert await takescreens.capture_dvd_batch(tasks) == [(index, None if index in blocked_indices else str(path)) for index, path in enumerate(paths)]
+    assert len(commands) == (0 if len(blocked_indices) == len(paths) else 1)
+    assert all((paths[index] / "keep.txt").read_text(encoding="utf-8") == "leave this directory alone" for index in blocked_indices)
 
 
 @pytest.mark.asyncio
