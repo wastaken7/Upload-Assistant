@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import upload
+from src import webui_events
 from src.meta import Meta
 from src.temp_paths import screenshots_dir
 
@@ -132,6 +133,9 @@ async def test_do_the_thing_skips_mkbrr_when_disabled_and_skips_redundant_reload
     mkbrr_mock = AsyncMock(return_value="/fake/mkbrr")
 
     monkeypatch.setattr(sys, "argv", ["upload.py", str(media_file)])
+    # do_the_thing registers module-global Web UI listeners; isolate them so later tests start clean.
+    monkeypatch.setattr(webui_events, "_listeners", [])
+    monkeypatch.setattr(webui_events, "_detail_listeners", [])
     monkeypatch.setattr(importlib, "reload", reload_mock)
     monkeypatch.setattr(upload, "config", fake_config)
     monkeypatch.setattr(upload, "_initial_config", fake_config)
