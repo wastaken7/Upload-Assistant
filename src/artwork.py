@@ -125,27 +125,29 @@ def _find_local_artwork_sources(media_path: str) -> dict[str, Path]:
 
     candidates: dict[str, list[tuple[tuple[int, int, str], Path]]] = {"poster": [], "banner": []}
     for candidate in directory.iterdir():
-        # Filter by suffix before opening anything: this runs over every file
-        # sitting next to the media, so without it a release stored beside other
-        # media reads those files in full just to find out they are not covers.
-        # The check belongs here rather than in is_valid_cover_image(), which
-        # also validates paths the user supplied explicitly and must not reject
-        # an image for having an unusual or missing extension.
+        # Explicit artwork paths can have other extensions, but discovery only
+        # considers supported suffixes and filenames with artwork keywords.
         if candidate.suffix.casefold() not in _COVER_SUFFIXES:
             continue
-        if not candidate.is_file() or not is_valid_cover_image(candidate):
-            continue
-        words = set(re.findall(r"[a-z0-9]+", candidate.stem.casefold()))
+        stem = candidate.stem.casefold()
+        words = set(re.findall(r"[a-z0-9]+", stem))
         is_banner = any(keyword in words for keyword in _BANNER_KEYWORDS)
         if is_banner:
             priority = min(_BANNER_KEYWORDS.index(keyword) for keyword in words if keyword in _BANNER_KEYWORDS)
-            candidates["banner"].append(((priority, int(candidate.stem.casefold() not in _BANNER_KEYWORDS), candidate.name.casefold()), candidate))
+            candidates["banner"].append(((priority, int(stem not in _BANNER_KEYWORDS), candidate.name.casefold()), candidate))
             continue
         if any(keyword in words for keyword in _POSTER_KEYWORDS):
             priority = min(_POSTER_KEYWORDS.index(keyword) for keyword in words if keyword in _POSTER_KEYWORDS)
-            candidates["poster"].append(((priority, int(candidate.stem.casefold() not in _POSTER_KEYWORDS), candidate.name.casefold()), candidate))
+            candidates["poster"].append(((priority, int(stem not in _POSTER_KEYWORDS), candidate.name.casefold()), candidate))
 
-    return {kind: min(matches, key=lambda item: item[0])[1] for kind, matches in candidates.items() if matches}
+    sources: dict[str, Path] = {}
+    for kind, matches in candidates.items():
+        # Stop after the first usable image in each group.
+        for _, candidate in sorted(matches, key=lambda item: item[0]):
+            if is_valid_cover_image(candidate):
+                sources[kind] = candidate
+                break
+    return sources
 
 
 async def download_public_image(url: str) -> bytes | None:
