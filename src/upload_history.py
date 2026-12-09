@@ -856,14 +856,15 @@ def _id_search_key(value: str) -> str:
 
 
 def _id_exists(providers: tuple[str, ...], values: list[str]) -> tuple[str, list[object]]:
-    """Return a clause matching entries with one of ``values`` for one of ``providers``."""
+    """Return a clause matching entries with one of ``values`` for one of ``providers``.
+
+    The subquery is uncorrelated and answered from the ``history_ids_lookup`` index once per query.
+    """
     if not values:
         return "0", []
     provider_marks = ", ".join("?" for _ in providers)
     value_marks = ", ".join("?" for _ in values)
-    clause = (
-        f"EXISTS (SELECT 1 FROM history_ids i WHERE i.item_id = history_items.id AND i.provider IN ({provider_marks}) AND UPPER(REPLACE(i.value, '-', '')) IN ({value_marks}))"  # noqa: S608
-    )
+    clause = f"history_items.id IN (SELECT i.item_id FROM history_ids i WHERE i.provider IN ({provider_marks}) AND UPPER(REPLACE(i.value, '-', '')) IN ({value_marks}))"  # noqa: S608
     return clause, [*providers, *values]
 
 
@@ -1039,13 +1040,17 @@ def list_items(
     page_clauses = [*clauses, "outcome = ?"] if outcome else clauses
     page_parameters: list[object] = [*parameters, outcome] if outcome else parameters
     page_where = f"WHERE {' AND '.join(page_clauses)}" if page_clauses else ""
+    # Newest-first order is normally read straight from the finished_at index. With a text or
+    # tracker filter that means one random row lookup per history entry just to reject it, so
+    # the unary plus makes SQLite filter in one table pass and sort the few survivors instead.
+    newest_first = "finished_at" if search.strip() == "" and not (tracker or tracker_status or has_requests) else "+finished_at"
     with closing(connect_app_db(path)) as db:
         for row_outcome, count in db.execute(f"SELECT outcome, COUNT(*) FROM history_items {base_where} GROUP BY outcome", parameters):  # noqa: S608
             if row_outcome in page["counts"]:
                 page["counts"][row_outcome] = int(count)
         page["total"] = int(db.execute(f"SELECT COUNT(*) FROM history_items {page_where}", page_parameters).fetchone()[0])  # noqa: S608
         rows = db.execute(
-            f"SELECT {', '.join(_SUMMARY_COLUMNS)} FROM history_items {page_where} ORDER BY finished_at DESC, id DESC LIMIT ? OFFSET ?",  # noqa: S608
+            f"SELECT {', '.join(_SUMMARY_COLUMNS)} FROM history_items {page_where} ORDER BY {newest_first} DESC, id DESC LIMIT ? OFFSET ?",  # noqa: S608
             [*page_parameters, limit, offset],
         ).fetchall()
         items = [_row_dict(_SUMMARY_COLUMNS, row) for row in rows]
