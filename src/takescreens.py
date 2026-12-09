@@ -208,13 +208,14 @@ async def _render_xxx_contact_sheet_grid(
     loglevel: str,
     phase: float = 0.5,
 ) -> bool:
-    """Render a sheet one tile at a time, then stack the small tiles.
+    """Render tiles with bounded concurrency, then stack the small tiles.
 
     Each tile seeks straight to its time, so only a few seconds of video are
     decoded per tile. Decoding every tile in one ffmpeg process would keep one
-    full decoder per tile in memory at once (gigabytes for 4K HEVC); rendering
-    tiles in sequence holds a single decoder, and the final stack only reads
-    320px tiles. ``animation_seconds`` makes an animated WebP, otherwise a PNG.
+    full decoder per tile in memory at once (gigabytes for 4K HEVC); capping
+    concurrent tile decoders keeps memory bounded while speeding up multi-tile
+    sheets, and the final stack only reads 320px tiles. ``animation_seconds``
+    makes an animated WebP, otherwise a PNG.
     Returns whether the sheet fits ``XXX_CONTACT_SHEET_MAX_BYTES``; raises
     RuntimeError when ffmpeg fails.
     """
@@ -224,21 +225,35 @@ async def _render_xxx_contact_sheet_grid(
     start_times = _xxx_contact_sheet_start_times(frame_count, duration, clip_seconds if animated else min(_XXX_STATIC_TILE_MARGIN, duration / 2), phase)
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="xxx-tiles-", dir=work_root, ignore_cleanup_errors=True) as work_dir:
-        tiles: list[Path] = []
-        for index, start_time in enumerate(start_times):
-            tile_path = Path(work_dir) / f"tile-{index:03d}.{'mkv' if animated else 'png'}"
-            tile = _xxx_contact_sheet_tile(video_path, start_time, clip_seconds, fontfile)
-            # Animated tiles use a lossless intermediate; the clips are re-encoded once, into WebP.
-            command = _ffmpeg.output(tile, str(tile_path), vcodec="ffv1", an=None) if animated else _ffmpeg.output(tile, str(tile_path), vframes=1)
-            return_code, stderr = await _run_xxx_contact_sheet_ffmpeg(command, loglevel)
-            if return_code != 0 or not tile_path.is_file():
-                # run_ffmpeg writes its report beside the output; keep the
-                # failed tile's report once the tile directory is removed.
-                for report in Path(work_dir).glob("ffmpeg-*.log"):
-                    with contextlib.suppress(OSError):
-                        report.replace(work_root / report.name)
-                raise RuntimeError(stderr.decode(errors="replace").strip() or f"FFmpeg could not render tile {index + 1}")
-            tiles.append(tile_path)
+        tile_concurrency = max(1, min(4, os.cpu_count() or 2))
+        tile_semaphore = asyncio.Semaphore(tile_concurrency)
+        tiles: list[Path] = [Path(work_dir) / f"tile-{index:03d}.{'mkv' if animated else 'png'}" for index in range(len(start_times))]
+
+        async def _render_tile(index: int, start_time: float, tile_path: Path) -> None:
+            async with tile_semaphore:
+                tile = _xxx_contact_sheet_tile(video_path, start_time, clip_seconds, fontfile)
+                # Animated tiles use a lossless intermediate; the clips are re-encoded once, into WebP.
+                # Static tiles use uncompressed lossless PNG (compression_level=0) since they are
+                # immediately stacked and deleted, keeping the final sheet bit-for-bit identical.
+                command = _ffmpeg.output(tile, str(tile_path), vcodec="ffv1", an=None) if animated else _ffmpeg.output(tile, str(tile_path), vframes=1, compression_level=0)
+                return_code, stderr = await _run_xxx_contact_sheet_ffmpeg(command, loglevel)
+                if return_code != 0 or not tile_path.is_file():
+                    raise RuntimeError(stderr.decode(errors="replace").strip() or f"FFmpeg could not render tile {index + 1}")
+
+        tile_tasks = [asyncio.create_task(_render_tile(index, start_time, tiles[index])) for index, start_time in enumerate(start_times)]
+        try:
+            await asyncio.gather(*tile_tasks)
+        except Exception:
+            for task in tile_tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tile_tasks, return_exceptions=True)
+            # run_ffmpeg writes its report beside the output; keep the
+            # failed tile's report once the tile directory is removed.
+            for report in Path(work_dir).glob("ffmpeg-*.log"):
+                with contextlib.suppress(OSError):
+                    report.replace(work_root / report.name)
+            raise
 
         sheet = _xxx_contact_sheet_grid(tiles, columns, rows, title, include_title, fontfile)
         for quality in _XXX_WEBP_QUALITIES if animated else (None,):
@@ -2458,10 +2473,20 @@ async def screenshots(
     captured_times: dict[str, float] = {}
     slot_times: dict[str, float] = {}
 
+    num_tasks = num_capture
+    num_workers = min(num_tasks, task_limit)
+    # Create semaphore to limit concurrent tasks (both frame info probing and captures)
+    semaphore = asyncio.Semaphore(max(1, num_workers))
+
     if meta.frame_overlay and any(overlay_options(default_config)[key] for key in ("overlay_frame_number", "overlay_frame_type")):
         logger.debug("[yellow]Getting frame information for overlays...")
+
+        async def get_frame_info_with_semaphore(frame_time: str) -> dict[str, Any]:
+            async with semaphore:
+                return await get_frame_info(path, frame_time, meta)
+
         # Build list of (original_index, task) to preserve index correspondence
-        frame_info_tasks_with_idx = [(i, get_frame_info(path, ss_times[i], meta)) for i in capture_indices]
+        frame_info_tasks_with_idx = [(i, get_frame_info_with_semaphore(ss_times[i])) for i in capture_indices]
         frame_info_results = await asyncio.gather(*[task for _, task in frame_info_tasks_with_idx])
         meta.frame_info_map = {}
 
@@ -2470,9 +2495,6 @@ async def screenshots(
             meta.frame_info_map[ss_times[orig_idx]] = info
 
         logger.debug(f"[cyan]Collected frame information for {len(frame_info_results)} frames")
-
-    num_tasks = num_capture
-    num_workers = min(num_tasks, task_limit)
 
     test_time = str(ss_times[0] if ss_times else 0)
     hdr_tonemap = False
@@ -2484,9 +2506,6 @@ async def screenshots(
         hdr_tonemap = True
 
     logger.debug(f"Using {num_workers} worker(s) for {num_capture} image(s)")
-
-    # Create semaphore to limit concurrent tasks
-    semaphore = asyncio.Semaphore(num_workers)
 
     async def capture_with_semaphore(args: tuple[int, str, float, str, float, float, float, float, str, bool, Meta]) -> tuple[int, str | None] | None:
         nonlocal completed_captures
@@ -2616,9 +2635,13 @@ async def screenshots(
             original_time = ss_times[original_index] if original_index < len(ss_times) else None
 
             for attempt in range(1, retry_attempts + 1):
-                if original_time is not None:
+                if attempt == 1 and original_time is not None:
+                    seen_times: set[float] = set()
                     for offset in retry_offsets:
-                        adjusted_time = max(0, float(original_time) + offset)
+                        adjusted_time = max(0.0, float(original_time) + offset)
+                        if adjusted_time in seen_times:
+                            continue
+                        seen_times.add(adjusted_time)
                         logger.info(
                             f"[yellow]Retaking screenshot for: {image_path} (Attempt {attempt}/{retry_attempts}) at {adjusted_time:.2f}s (offset {offset:+.2f}s)[/yellow]"
                         )
@@ -3136,10 +3159,25 @@ async def get_frame_info(path: str, ss_time: str | float, meta: Meta, dvd_title:
         return {"frame_type": "Unknown", "frame_number": int(float(ss_time) * (meta.frame_rate if meta.frame_rate is not None else 24.0))}
 
 
+_libplacebo_compatibility_cache: dict[tuple[str, str, float], tuple[bool, bool]] = {}
+
+
+def clear_libplacebo_compatibility_cache() -> None:
+    """Clear cached libplacebo and zscale compatibility probe results."""
+    _libplacebo_compatibility_cache.clear()
+
+
 async def check_libplacebo_compatibility(
     w_sar: float, h_sar: float, width: float, height: float, path: str, ss_time: str, image_path: str, loglevel: str, meta: Meta
 ) -> tuple[bool, bool]:
-    test_image_path = image_path.replace(".png", "_test.png")
+    if meta.is_disc:
+        return False, False
+
+    ffmpeg_path = configured_binary("ffmpeg_path", {"DEFAULT": default_config}) or "ffmpeg"
+    cache_key = (ffmpeg_path, algorithm, desat)
+    cached = _libplacebo_compatibility_cache.get(cache_key)
+    if cached is not None:
+        return cached
 
     async def run_check(
         w_sar: float,
@@ -3152,7 +3190,6 @@ async def check_libplacebo_compatibility(
         loglevel: str,
         meta: Meta,
         try_libplacebo: bool = False,
-        test_image_path: str = "",
     ) -> bool:
         filter_parts: list[str] = []
         input_label = "[0:v]"
@@ -3169,21 +3206,20 @@ async def check_libplacebo_compatibility(
         if try_libplacebo:
             filter_parts.append(f"{input_label}libplacebo=tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv[out]")
             output_map = "[out]"
-        else:
-            # Use -vf for zscale/tonemap chain, no output label or -map needed
-            vf_chain = f"zscale=transfer=linear,tonemap=tonemap={algorithm}:desat={desat},zscale=transfer=bt709,format=rgb24"
 
-        # Build ffmpeg-python command and run
+        # Build ffmpeg-python command using the null muxer so no PNG encode or temp file I/O is needed
         if try_libplacebo:
             info_cmd: Any = (
                 cast(Any, ffmpeg)
                 .input(path, ss=ss_time)
-                .output(test_image_path, vframes=1, pix_fmt="rgb24")
+                .output("-", format="null", vframes=1, pix_fmt="rgb24")
                 .global_args("-y", "-loglevel", "quiet", "-init_hw_device", "vulkan", "-filter_complex", ",".join(filter_parts), "-map", output_map)
             )
         else:
             vf_chain = f"zscale=transfer=linear,tonemap=tonemap={algorithm}:desat={desat},zscale=transfer=bt709,format=rgb24"
-            info_cmd: Any = cast(Any, ffmpeg).input(path, ss=ss_time).output(test_image_path, vframes=1, vf=vf_chain, pix_fmt="rgb24").global_args("-y", "-loglevel", "quiet")
+            info_cmd: Any = (
+                cast(Any, ffmpeg).input(path, ss=ss_time).output("-", format="null", vframes=1, vf=vf_chain, pix_fmt="rgb24").global_args("-y", "-loglevel", "quiet")
+            )
 
         if loglevel == "verbose" or (meta and meta.debug):
             logger.info(f"[cyan]libplacebo compatibility test command: {' '.join(compile_ffmpeg_command(info_cmd))}[/cyan]")
@@ -3194,23 +3230,21 @@ async def check_libplacebo_compatibility(
         except Exception:
             return False
 
-    if not meta.is_disc:
-        is_libplacebo_compatible = await run_check(w_sar, h_sar, width, height, path, ss_time, image_path, loglevel, meta, try_libplacebo=True, test_image_path=test_image_path)
-        if is_libplacebo_compatible:
-            logger.debug("[green]libplacebo compatibility test succeeded[/green]")
-            with contextlib.suppress(Exception):
-                if Path(test_image_path).exists():
-                    Path(test_image_path).unlink()
-            return True, True
-        can_hdr = await run_check(w_sar, h_sar, width, height, path, ss_time, image_path, loglevel, meta, try_libplacebo=False, test_image_path=test_image_path)
-        if can_hdr:
-            logger.debug("[yellow]libplacebo compatibility test failed, but zscale HDR tonemapping is compatible[/yellow]")
-            # Clean up the test image regardless of success/failure
-            with contextlib.suppress(Exception):
-                if Path(test_image_path).exists():
-                    Path(test_image_path).unlink()
-            return False, True
-    return False, False
+    is_libplacebo_compatible = await run_check(w_sar, h_sar, width, height, path, ss_time, image_path, loglevel, meta, try_libplacebo=True)
+    if is_libplacebo_compatible:
+        logger.debug("[green]libplacebo compatibility test succeeded[/green]")
+        result = (True, True)
+        _libplacebo_compatibility_cache[cache_key] = result
+        return result
+    can_hdr = await run_check(w_sar, h_sar, width, height, path, ss_time, image_path, loglevel, meta, try_libplacebo=False)
+    if can_hdr:
+        logger.debug("[yellow]libplacebo compatibility test failed, but zscale HDR tonemapping is compatible[/yellow]")
+        result = (False, True)
+        _libplacebo_compatibility_cache[cache_key] = result
+        return result
+    result = (False, False)
+    _libplacebo_compatibility_cache[cache_key] = result
+    return result
 
 
 async def determine_tonemapping(w_sar: float, h_sar: float, width: float, height: float, path: str, ss_time: str, image_path: str, loglevel: str, meta: Meta) -> bool:
