@@ -1502,7 +1502,10 @@ async def capture_dvd_screenshot(task: DvdCaptureTask, *, vob_fallback: bool = T
         logger.error(f"[red]Error capturing screenshot for {input_file} at {seek_time}s: {e}[/red]")
     finally:
         if returncode != 0:
-            Path(image).unlink(missing_ok=True)
+            try:
+                Path(image).unlink(missing_ok=True)
+            except OSError as error:
+                logger.warning(f"[yellow]Could not clean up DVD screenshot {image} ({error}).[/yellow]")
     if vob_fallback:
         return (await capture_dvd_batch([task]))[0]
     return (index, None)

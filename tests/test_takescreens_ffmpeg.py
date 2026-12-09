@@ -566,6 +566,32 @@ async def test_dvd_capture_seeks_with_dvdvideo_title(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("vob_fallback", [False, True])
+async def test_dvd_title_capture_preserves_other_results_when_output_is_blocked(monkeypatch, tmp_path, vob_fallback):
+    blocked = tmp_path / "blocked.png"
+    blocked.mkdir()
+    marker = blocked / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    output = tmp_path / "frame.png"
+    source = tmp_path / "VIDEO_TS" / "VTS_01_1.VOB"
+    commands = []
+
+    async def run_stub(command):
+        commands.append(takescreens.compile_ffmpeg_command(command))
+        output.write_bytes(b"png")
+        return 0, b"", b""
+
+    monkeypatch.setattr(takescreens, "run_ffmpeg", run_stub)
+    tasks = [(index, str(source), str(path), "100", Meta(), 720, 480, 1, 1, 2) for index, path in enumerate([blocked, output])]
+
+    results = await asyncio.gather(*(takescreens.capture_dvd_screenshot(task, vob_fallback=vob_fallback) for task in tasks))
+
+    assert results == [(0, None), (1, str(output))]
+    assert len(commands) == 1 and str(output) in commands[0] and str(blocked) not in commands[0]
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("title_exit_code", [0, 1])
 async def test_dvd_capture_falls_back_when_title_produces_no_image(monkeypatch, tmp_path, title_exit_code):
     output = tmp_path / "frame.png"
