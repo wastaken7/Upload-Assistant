@@ -285,6 +285,8 @@ DDP_ATMOS = {"@type": "Audio", "Format": "E-AC-3", "Format_AdditionalFeatures": 
 async def test_ulcx_rejects_ddp_512_only_on_encodes():
     tracker = make_ulcx()
     assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [DDP_512]}})) is False
+    original_only: dict[str, object] = {**DDP_512, "ChannelLayout": {}, "ChannelLayout_Original": DDP_512["ChannelLayout"]}
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [original_only]}})) is False
     assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [DDP_ATMOS]}})) is True
     assert await tracker.get_additional_checks(make_ulcx_meta(type="WEBDL", mediainfo={"media": {"track": [DDP_512]}})) is True
 

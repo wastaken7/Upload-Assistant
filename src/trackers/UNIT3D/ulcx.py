@@ -326,7 +326,8 @@ class ULCX(UNIT3D):
                 # Section 4.3.1.8: Encodes must not use the DD+ 5.1.2 channel layout
                 if meta.type == "ENCODE":
                     for a in audio_tracks:
-                        if get_audio_codec(a) == "E-AC-3" and parse_atmos_layout(_mi_text(a, "ChannelLayout")) == (5, 1, 2):
+                        layout = _mi_text(a, "ChannelLayout") or _mi_text(a, "ChannelLayout_Original")
+                        if get_audio_codec(a) == "E-AC-3" and parse_atmos_layout(layout) == (5, 1, 2):
                             logger.info(f"{self.tracker}: [bold red]Encodes must not use the DD+ 5.1.2 channel layout.[/bold red]")
                             return False
 
