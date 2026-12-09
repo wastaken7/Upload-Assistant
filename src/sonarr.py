@@ -13,6 +13,8 @@ class SonarrManager:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
         self.default_config = cast(dict[str, Any], config.get("DEFAULT", {}))
+        # Per-manager memo of lookups so repeated calls for the same item skip the network.
+        self._lookup_cache: dict[tuple[int | None, str | None, str | None], ShowInfo] = {}
 
     async def get_sonarr_data(
         self,
@@ -24,6 +26,25 @@ class SonarrManager:
             logger.info("[red]No Sonarr API keys are configured.[/red]")
             return None
 
+        cache_key = (tvdb_id, filename, title)
+        if cache_key in self._lookup_cache:
+            return dict(self._lookup_cache[cache_key])
+
+        # One client (and connection pool) is reused across all configured instances
+        async with httpx.AsyncClient() as client:
+            result = await self._query_instances(client, tvdb_id, filename, title)
+        if result:
+            # Only successes are memoized so a transient failure is retried next time.
+            self._lookup_cache[cache_key] = result
+        return dict(result) if result else result
+
+    async def _query_instances(
+        self,
+        client: httpx.AsyncClient,
+        tvdb_id: int | None,
+        filename: str | None,
+        title: str | None,
+    ) -> ShowInfo | None:
         # Try each Sonarr instance until we get valid data
         instance_index = 0
         max_instances = 4  # Limit to prevent infinite loops
@@ -67,25 +88,24 @@ class SonarrManager:
             logger.debug(f"[blue]Sonarr URL:[/blue] {url}")
 
             try:
-                async with httpx.AsyncClient() as client:
-                    response = await client.get(url, headers=headers, timeout=10.0)
+                response = await client.get(url, headers=headers, timeout=10.0)
 
-                    if response.status_code == 200:
-                        data = response.json()
+                if response.status_code == 200:
+                    data = response.json()
 
-                        logger.debug(f"[blue]Sonarr Response Status:[/blue] {response.status_code}")
-                        logger.debug(f"[blue]Sonarr Response Data:[/blue] {data}")
+                    logger.debug(f"[blue]Sonarr Response Status:[/blue] {response.status_code}")
+                    logger.debug(f"[blue]Sonarr Response Data:[/blue] {data}")
 
-                        # Check if we got valid data by trying to extract show info
-                        show_data: ShowInfo = await self.extract_show_data(data)
+                    # Check if we got valid data by trying to extract show info
+                    show_data: ShowInfo = await self.extract_show_data(data)
 
-                        if show_data and (show_data.get("tvdb_id") or show_data.get("imdb_id") or show_data.get("tmdb_id")):
-                            logger.info(f"[green]Found valid show data from Sonarr instance {instance_index if instance_index > 0 else 'default'}[/green]")
-                            return show_data
-                    else:
-                        logger.info(
-                            f"[yellow]Failed to fetch from Sonarr instance {instance_index if instance_index > 0 else 'default'}: {response.status_code} - {response.text}[/yellow]"
-                        )
+                    if show_data and (show_data.get("tvdb_id") or show_data.get("imdb_id") or show_data.get("tmdb_id")):
+                        logger.info(f"[green]Found valid show data from Sonarr instance {instance_index if instance_index > 0 else 'default'}[/green]")
+                        return show_data
+                else:
+                    logger.info(
+                        f"[yellow]Failed to fetch from Sonarr instance {instance_index if instance_index > 0 else 'default'}: {response.status_code} - {response.text}[/yellow]"
+                    )
 
             except httpx.TimeoutException:
                 logger.info(f"[red]Timeout when fetching from Sonarr instance {instance_index if instance_index > 0 else 'default'}[/red]")
