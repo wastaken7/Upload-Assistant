@@ -131,10 +131,14 @@ def test_tracker_setup_requires_torznab_key_when_the_tracker_has_one() -> None:
     assert complete == {"FILEIPLAY"}
 
 
+class _OptionalLoginTracker:
+    optional_setup_keys = frozenset({"username", "password"})
+
+
 def test_tracker_optional_setup_keys_do_not_block_valid_api_credentials() -> None:
     configured = webui_tracker_info._configured_tracker_names(
         {
-            "RETROFLIX": {
+            "FAKETRACKER": {
                 "api_key": "configured-key",
                 "announce_url": "https://tracker.example/announce",
                 "username": "",
@@ -142,17 +146,27 @@ def test_tracker_optional_setup_keys_do_not_block_valid_api_credentials() -> Non
             }
         },
         {
-            "RETROFLIX": {
+            "FAKETRACKER": {
                 "api_key": "",
                 "announce_url": "",
                 "username": "",
                 "password": "",
             }
         },
+        {"FAKETRACKER": _OptionalLoginTracker},
+    )
+
+    assert configured == {"FAKETRACKER"}
+
+
+def test_retroflix_setup_requires_an_api_key() -> None:
+    configured = webui_tracker_info._configured_tracker_names(
+        {"RETROFLIX": {"api_key": "", "announce_url": "https://tracker.example/announce", "username": "user", "password": "pw"}},
+        {"RETROFLIX": {"api_key": "", "announce_url": ""}},
         {"RETROFLIX": RetroFlix},
     )
 
-    assert configured == {"RETROFLIX"}
+    assert configured == set()
 
 
 def test_tracker_setup_still_requires_non_optional_account_credentials() -> None:

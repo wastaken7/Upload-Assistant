@@ -2963,10 +2963,7 @@ config: dict[str, Any] = {
             "cli_alias": "RTF",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
-            # Used to log in for a new API token when the saved one is missing or expired
-            "username": "",
-            "password": "",
-            # Optional: a token from the /api/login command at https://retroflix.club/api/doc
+            # Create a key at https://retroflix.club/profile/api-keys. Leave "Expires at" blank for a key that never expires.
             "api_key": "",
             "announce_url": "",
             "anon": True,
