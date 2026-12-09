@@ -135,6 +135,8 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
             existing.append(profile_from_entry(entry, provider=await _provider(name), exact=exact))
 
         rules = rules_cls(meta)
+        if season_packs and rules.PACK_CLOSES_EPISODES:
+            return rules.decision(Verdict.BLOCK, "A season pack that contains this episode is already on the site.", season_packs)
         decision = rules.evaluate(upload, existing)
         # Episodes on the site decide first; a season pack only adds a review when nothing blocks.
         if season_packs and (decision is None or decision.verdict is not Verdict.BLOCK):

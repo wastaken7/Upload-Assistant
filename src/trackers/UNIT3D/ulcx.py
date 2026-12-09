@@ -5,6 +5,7 @@ from typing import Any, TypeIs
 
 import aiofiles
 
+from src.audio import parse_atmos_layout
 from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.get_name import build_name_components
@@ -322,8 +323,17 @@ class ULCX(UNIT3D):
                             logger.info(f"{self.tracker}: [bold red]Remux multi-channel lossless track cannot be {fmt} (must be DTS-HD MA or TrueHD).[/bold red]")
                             return False
 
-                # Section 4.3.1.5: No multi-channel lossless audio on <= 1080p encodes
+                # Section 4.3.1.8: Encodes must not use the DD+ 5.1.2 channel layout
                 if meta.type == "ENCODE":
+                    for a in audio_tracks:
+                        layout = _mi_text(a, "ChannelLayout") or _mi_text(a, "ChannelLayout_Original")
+                        if get_audio_codec(a) == "E-AC-3" and parse_atmos_layout(layout) == (5, 1, 2):
+                            logger.info(f"{self.tracker}: [bold red]Encodes must not use the DD+ 5.1.2 channel layout.[/bold red]")
+                            return False
+
+                # Section 4.3.1.5: No multi-channel lossless audio on <= 1080p encodes; concert films are exempt
+                is_concert = any("concert" in k for k in keywords)
+                if meta.type == "ENCODE" and not is_concert:
                     res = (meta.resolution or "").lower()
                     height = meta.video_height or 0
                     if res in ("720p", "1080p", "1080i") or (height > 0 and height <= 1080):

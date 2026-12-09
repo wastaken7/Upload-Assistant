@@ -33,6 +33,15 @@ class AitherSlotRules(SlotRules):
             return "HYBRID"
         return "HDR"
 
+    def uhd_encode_range(self, profile: ReleaseProfile) -> str:
+        """2160p encodes: the retail and hybrid slots take the same HDR formats, so only the source splits them."""
+        hdr = self.require(profile.hdr, "dynamic range")
+        if not hdr:
+            return "SDR"
+        if hdr == {DV}:
+            return UNLISTED
+        return "HYBRID" if profile.hybrid else "HDR"
+
     def key(self, profile: ReleaseProfile) -> SlotKey:
         res = self.require(profile.resolution, "resolution")
         kind = self.require(profile.kind, "release type")
@@ -67,7 +76,7 @@ class AitherSlotRules(SlotRules):
                     hdr = self.require(profile.hdr, "dynamic range")
                     return (res, "x265 encode", self.disc_range(profile, sdr_slot=True) if hdr else "SDR", edition)
             if res == "2160p" and codec == H265:
-                return (res, "x265 encode", self.disc_range(profile, sdr_slot=True), edition)
+                return (res, "x265 encode", self.uhd_encode_range(profile), edition)
         return (res, UNLISTED, kind)
 
     def decide(self, upload: ReleaseProfile, existing: Sequence[ReleaseProfile]) -> SlotDecision | None:
