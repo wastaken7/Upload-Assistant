@@ -136,6 +136,20 @@ class BtnIdManager:
         if not torrent_id:
             torrent_id = first_result.get("id", 0)
 
+        imdb_id = first_result.get("imdb_id", "").replace("tt", "") if first_result.get("imdb_id") else 0
+        imdb = int(imdb_id or 0)
+
+        tmdb = 0
+        raw_tmdb_id = first_result.get("tmdb_id", "")
+        if raw_tmdb_id and raw_tmdb_id != "0":
+            parsed_cat, parsed_tmdb_id = await BtnIdManager.parse_tmdb_id(raw_tmdb_id, meta.category)
+            if parsed_cat is not None:
+                meta.category = parsed_cat
+            tmdb = parsed_tmdb_id
+
+        if skip_tracker_descriptions and not meta.keep_images:
+            return imdb, tmdb
+
         # Check if description is just "1" indicating we need to fetch it separately
         description_value = first_result.get("description")
         if description_value == 1 or description_value == "1":
@@ -163,20 +177,6 @@ class BtnIdManager:
         else:
             # Use the description from the initial response
             description = str(description_value) if description_value is not None else ""
-
-        imdb_id = first_result.get("imdb_id", "").replace("tt", "") if first_result.get("imdb_id") else 0
-        imdb = int(imdb_id or 0)
-
-        tmdb = 0
-        raw_tmdb_id = first_result.get("tmdb_id", "")
-        if raw_tmdb_id and raw_tmdb_id != "0":
-            parsed_cat, parsed_tmdb_id = await BtnIdManager.parse_tmdb_id(raw_tmdb_id, meta.category)
-            if parsed_cat is not None:
-                meta.category = parsed_cat
-            tmdb = parsed_tmdb_id
-
-        if skip_tracker_descriptions and not meta.keep_images:
-            return imdb, tmdb
 
         bbcode = BBCODE()
         imagelist = []

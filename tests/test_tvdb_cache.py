@@ -139,3 +139,93 @@ def test_failed_episode_lookup_is_not_negative_cached(monkeypatch):
         assert cache.writes == []
 
     asyncio.run(run())
+
+
+def test_tvdb_concurrent_cold_login_sends_single_post():
+    async def run():
+        login_calls = 0
+
+        class _FakeLoginClient:
+            def __init__(self):
+                self.headers: dict[str, str] = {}
+
+            async def post(self, endpoint: str, **_kwargs):
+                nonlocal login_calls
+                assert endpoint == "/login"
+                login_calls += 1
+                await asyncio.sleep(0.02)
+
+                class _Resp:
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"data": {"token": "tok-initial"}}
+
+                return _Resp()
+
+        client = TVDB.__new__(TVDB)
+        client.apikey = "test-key"
+        client.token = None
+        client._client = _FakeLoginClient()
+        client._login_lock = asyncio.Lock()
+
+        results = await asyncio.gather(*(client.login() for _ in range(5)))
+
+        assert results == [True] * 5
+        assert login_calls == 1
+        assert client.token == "tok-initial"
+
+    asyncio.run(run())
+
+
+def test_tvdb_concurrent_401_refresh_sends_single_login():
+    async def run():
+        login_calls = 0
+
+        class _FakeRefreshClient:
+            def __init__(self):
+                self.headers: dict[str, str] = {"Authorization": "Bearer tok-old"}
+
+            async def post(self, endpoint: str, **_kwargs):
+                nonlocal login_calls
+                assert endpoint == "/login"
+                login_calls += 1
+                await asyncio.sleep(0.02)
+
+                class _Resp:
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"data": {"token": "tok-fresh"}}
+
+                return _Resp()
+
+            async def request(self, _method: str, _endpoint: str, **_kwargs):
+                auth = self.headers.get("Authorization")
+
+                class _Resp:
+                    status_code = 401 if auth == "Bearer tok-old" else 200
+
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"data": {"ok": True}}
+
+                return _Resp()
+
+        client = TVDB.__new__(TVDB)
+        client.apikey = "test-key"
+        client.token = "tok-old"
+        client._client = _FakeRefreshClient()
+        client._login_lock = asyncio.Lock()
+
+        results = await asyncio.gather(*(client._request("GET", "/series/1/extended") for _ in range(4)))
+
+        assert results == [{"ok": True}] * 4
+        assert login_calls == 1
+        assert client.token == "tok-fresh"
+
+    asyncio.run(run())

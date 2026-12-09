@@ -21,7 +21,7 @@ from src.cleanup import cleanup_manager
 from src.console import logger, prompt_in_thread
 from src.imdb import imdb_manager
 from src.meta import Meta
-from src.metadata_cache import cache_for, is_cache_miss
+from src.metadata_cache import MetadataCache, cache_for, is_cache_miss
 
 default_config: dict[str, Any] = {}
 tmdb_api_key: str | None = None
@@ -44,6 +44,11 @@ def _get_parser() -> Args:
     if parser is None:
         raise RuntimeError("TMDb parser is not initialized. Create TmdbManager with config first.")
     return parser
+
+
+def _tmdb_cache(base_dir: str = "", config: dict[str, Any] | None = None) -> MetadataCache:
+    resolved_config = config if config is not None else ({"DEFAULT": default_config} if default_config else None)
+    return cache_for(base_dir, resolved_config)
 
 
 anitopy_parse_fn: Any = typing_cast(Any, anitopy).parse
@@ -306,6 +311,12 @@ async def get_tmdb_from_imdb(
 
     async def _tmdb_find_by_external_source(external_id: str | int, source: str) -> dict[str, Any]:
         """Helper function to find a movie or TV show on TMDb by external ID."""
+        cache = _tmdb_cache()
+        cache_key = json.dumps({"external_id": str(external_id), "source": source}, sort_keys=True)
+        cached = await cache.get("tmdb", "find", cache_key)
+        if not is_cache_miss(cached) and isinstance(cached, dict):
+            return typing_cast(dict[str, Any], cached)
+
         url = f"{TMDB_BASE_URL}/find/{external_id}"
         params: dict[str, Any] = {"api_key": tmdb_api_key, "external_source": source}
 
@@ -314,7 +325,10 @@ async def get_tmdb_from_imdb(
             try:
                 response = await client.get(url, params=params, timeout=10)
                 response.raise_for_status()
-                return typing_cast(dict[str, Any], response.json())
+                data = typing_cast(dict[str, Any], response.json())
+                has_results = bool(data.get("movie_results") or data.get("tv_results"))
+                await cache.set("tmdb", "find", cache_key, data, negative=not has_results)
+                return data
             except Exception:
                 status_code = response.status_code if response is not None else "unknown"
                 logger.info(f"[bold red]Failed to fetch TMDb data: {status_code}[/bold red]")
@@ -1066,17 +1080,33 @@ async def tmdb_other_meta(
     tmdb_imdb_id = 0
 
     cache = cache_for(base_dir, config)
-    async with httpx.AsyncClient() as client:
-        # Get main media details first (movie or TV show)
-        main_url = f"{TMDB_BASE_URL}/{('movie' if category == 'MOVIE' else 'tv')}/{tmdb_id}"
+    add_logo = bool(default_config.get("add_logo", False))
+    append_parts = ["external_ids", "videos", "keywords", "credits"]
+    if add_logo:
+        append_parts.append("images")
+    main_url = f"{TMDB_BASE_URL}/{('movie' if category == 'MOVIE' else 'tv')}/{tmdb_id}"
+    cache_key = json.dumps({"category": category, "id": tmdb_id}, sort_keys=True)
 
-        cache_key = json.dumps({"category": category, "id": tmdb_id}, sort_keys=True)
+    async with contextlib.AsyncExitStack() as stack:
+        http_client: httpx.AsyncClient | None = None
+
+        async def _get_client() -> httpx.AsyncClient:
+            nonlocal http_client
+            if http_client is None:
+                http_client = await stack.enter_async_context(httpx.AsyncClient())
+            return http_client
+
+        # Get main media details first (movie or TV show) with append_to_response
         cached_media = await cache.get("tmdb", "main", cache_key)
         media_data: dict[str, Any]
         if not is_cache_miss(cached_media) and isinstance(cached_media, dict):
             media_data = typing_cast(dict[str, Any], cached_media)
         else:
-            response = await client.get(main_url, params={"api_key": tmdb_api_key})
+            client = await _get_client()
+            response = await client.get(
+                main_url,
+                params={"api_key": tmdb_api_key, "append_to_response": ",".join(append_parts)},
+            )
             try:
                 response.raise_for_status()
                 media_data = typing_cast(dict[str, Any], response.json())
@@ -1143,41 +1173,53 @@ async def tmdb_other_meta(
         if backdrop:
             backdrop = f"https://image.tmdb.org/t/p/original{backdrop}"
 
-        # Prepare all API endpoints for concurrent requests
-        endpoints = [
-            # External IDs
-            client.get(f"{main_url}/external_ids", params={"api_key": tmdb_api_key}),
-            # Videos
-            client.get(f"{main_url}/videos", params={"api_key": tmdb_api_key}),
-            # Keywords
-            client.get(f"{main_url}/keywords", params={"api_key": tmdb_api_key}),
-            # Credits
-            client.get(f"{main_url}/credits", params={"api_key": tmdb_api_key}),
-        ]
+        # Use embedded append_to_response payloads when present; fall back to
+        # individual endpoint fetches for legacy cache entries or minimal mocks.
+        external_embedded = typing_cast(dict[str, Any], media_data["external_ids"]) if isinstance(media_data.get("external_ids"), dict) else None
+        videos_embedded = typing_cast(dict[str, Any], media_data["videos"]) if isinstance(media_data.get("videos"), dict) else None
+        keywords_embedded = typing_cast(dict[str, Any], media_data["keywords"]) if isinstance(media_data.get("keywords"), dict) else None
+        credits_embedded = typing_cast(dict[str, Any], media_data["credits"]) if isinstance(media_data.get("credits"), dict) else None
+        logo_embedded = typing_cast(dict[str, Any], media_data["images"]) if add_logo and isinstance(media_data.get("images"), dict) else None
 
-        # Add logo request if needed
-        if default_config.get("add_logo", False):
-            endpoints.append(client.get(f"{TMDB_BASE_URL}/{('movie' if category == 'MOVIE' else 'tv')}/{tmdb_id}/images", params={"api_key": tmdb_api_key}))
+        missing_keys: list[str] = []
+        missing_urls: list[str] = []
+        if external_embedded is None:
+            missing_keys.append("external_ids")
+            missing_urls.append(f"{main_url}/external_ids")
+        if videos_embedded is None:
+            missing_keys.append("videos")
+            missing_urls.append(f"{main_url}/videos")
+        if keywords_embedded is None:
+            missing_keys.append("keywords")
+            missing_urls.append(f"{main_url}/keywords")
+        if credits_embedded is None:
+            missing_keys.append("credits")
+            missing_urls.append(f"{main_url}/credits")
+        if add_logo and logo_embedded is None:
+            missing_keys.append("images")
+            missing_urls.append(f"{main_url}/images")
 
-        # Make all requests concurrently
-        results = await asyncio.gather(*endpoints, return_exceptions=True)
+        fetched_responses: dict[str, Any] = {}
+        if missing_urls:
+            client = await _get_client()
+            results = await asyncio.gather(
+                *(client.get(url, params={"api_key": tmdb_api_key}) for url in missing_urls),
+                return_exceptions=True,
+            )
+            fetched_responses = dict(zip(missing_keys, results, strict=True))
 
-        # Process results with the correct indexing
-        external_data, videos_data, keywords_data, credits_data, *rest = results
-        idx = 0
-        logo_data = None
-
-        # Get logo data if it was requested
-        if default_config.get("add_logo", False):
-            logo_data = rest[idx]
-            idx += 1
+        external_data: Any = external_embedded if external_embedded is not None else fetched_responses.get("external_ids")
+        videos_data: Any = videos_embedded if videos_embedded is not None else fetched_responses.get("videos")
+        keywords_data: Any = keywords_embedded if keywords_embedded is not None else fetched_responses.get("keywords")
+        credits_data: Any = credits_embedded if credits_embedded is not None else fetched_responses.get("credits")
+        logo_data: Any = logo_embedded if logo_embedded is not None else fetched_responses.get("images")
 
         # Process external IDs
         if isinstance(external_data, Exception):
             logger.info("[bold red]Failed to fetch external IDs[/bold red]")
         else:
             try:
-                external = typing_cast(dict[str, Any], external_data.json())  # type: ignore
+                external = external_data if isinstance(external_data, dict) else typing_cast(dict[str, Any], external_data.json())  # type: ignore
                 linked_imdb_id = str(external.get("imdb_id") or "").removeprefix("tt")
                 if linked_imdb_id.isdigit():
                     tmdb_imdb_id = int(linked_imdb_id)
@@ -1223,7 +1265,7 @@ async def tmdb_other_meta(
             logger.info("[yellow]Unable to grab videos from TMDb.[/yellow]")
         else:
             try:
-                videos = typing_cast(dict[str, Any], videos_data.json())  # type: ignore
+                videos = videos_data if isinstance(videos_data, dict) else typing_cast(dict[str, Any], videos_data.json())  # type: ignore
                 for each in videos.get("results", []):
                     if each.get("site", "") == "YouTube" and each.get("type", "") == "Trailer":
                         youtube = f"https://www.youtube.com/watch?v={each.get('key')}"
@@ -1237,7 +1279,7 @@ async def tmdb_other_meta(
             keywords = []
         else:
             try:
-                kw_json = typing_cast(dict[str, Any], keywords_data.json())  # type: ignore
+                kw_json = keywords_data if isinstance(keywords_data, dict) else typing_cast(dict[str, Any], keywords_data.json())  # type: ignore
                 if category == "MOVIE":
                     keywords = [keyword["name"].replace(",", " ") for keyword in kw_json.get("keywords", [])]
                 else:  # TV
@@ -1268,7 +1310,7 @@ async def tmdb_other_meta(
             cast = []
         else:
             try:
-                credits = typing_cast(dict[str, Any], credits_data.json())  # type: ignore
+                credits = credits_data if isinstance(credits_data, dict) else typing_cast(dict[str, Any], credits_data.json())  # type: ignore
                 directors = []
                 cast = []
                 for each in credits.get("cast", []) + credits.get("crew", []):
@@ -1290,9 +1332,9 @@ async def tmdb_other_meta(
         genre_ids = genres_data["genre_ids"]
 
         # Process logo if needed
-        if default_config.get("add_logo", False) and logo_data and not isinstance(logo_data, Exception):
+        if add_logo and logo_data and not isinstance(logo_data, Exception):
             try:
-                logo_json = typing_cast(dict[str, Any], logo_data.json())  # type: ignore
+                logo_json = logo_data if isinstance(logo_data, dict) else typing_cast(dict[str, Any], logo_data.json())  # type: ignore
                 logo_path = await get_logo(tmdb_id, category or "MOVIE", tmdb_api_key=tmdb_api_key, tmdb_base_url=TMDB_BASE_URL, logo_json=logo_json)
                 tmdb_logo = logo_path.split("/")[-1]
             except Exception:
@@ -1834,6 +1876,12 @@ async def get_episode_details(
     episode_number: int,
 ) -> dict[str, Any]:
     logger.debug(f"[cyan]Fetching episode details for TMDb ID: {tmdb_id}, Season: {season_number}, Episode: {episode_number}[/cyan]")
+    cache = _tmdb_cache()
+    cache_key = json.dumps({"episode": episode_number, "id": tmdb_id, "season": season_number}, sort_keys=True)
+    cached = await cache.get("tmdb", "episode", cache_key)
+    if not is_cache_miss(cached) and isinstance(cached, dict):
+        return typing_cast(dict[str, Any], cached)
+
     async with httpx.AsyncClient() as client:
         try:
             # Get episode details
@@ -1891,6 +1939,7 @@ async def get_episode_details(
             if episode_info["still_path"]:
                 episode_info["still_url"] = f"https://image.tmdb.org/t/p/original{episode_info['still_path']}"
 
+            await cache.set("tmdb", "episode", cache_key, episode_info)
             return episode_info
 
         except Exception:
@@ -1904,6 +1953,12 @@ async def get_season_details(
     season_number: int,
 ) -> dict[str, Any]:
     logger.debug(f"[cyan]Fetching season details for TMDb ID: {tmdb_id}, Season: {season_number}[/cyan]")
+    cache = _tmdb_cache()
+    cache_key = json.dumps({"id": tmdb_id, "season": season_number}, sort_keys=True)
+    cached = await cache.get("tmdb", "season", cache_key)
+    if not is_cache_miss(cached) and isinstance(cached, dict):
+        return typing_cast(dict[str, Any], cached)
+
     async with httpx.AsyncClient() as client:
         try:
             # Get season details
@@ -1956,6 +2011,7 @@ async def get_season_details(
                     season_info["credits"] = {"cast": season_data["credits"]["cast"]}
 
                 logger.debug(f"[cyan]Extracted season data: {json.dumps(season_info, indent=2)[:600]}...[/cyan]")
+                await cache.set("tmdb", "season", cache_key, season_info)
                 return season_info
 
             except Exception:
@@ -2049,6 +2105,12 @@ async def get_tmdb_translations(
     target_language: str = "en",
 ) -> str:
     """Get translations from TMDb API"""
+    cache = _tmdb_cache()
+    cache_key = json.dumps({"category": category, "id": tmdb_id, "lang": target_language}, sort_keys=True)
+    cached = await cache.get("tmdb", "translations", cache_key)
+    if not is_cache_miss(cached) and isinstance(cached, str):
+        return cached
+
     endpoint = "movie" if category == "MOVIE" else "tv"
     url = f"{TMDB_BASE_URL}/{endpoint}/{tmdb_id}/translations"
 
@@ -2062,14 +2124,16 @@ async def get_tmdb_translations(
             for translation in data.get("translations", []):
                 if translation.get("iso_639_1") == target_language:
                     translated_data = translation.get("data", {})
-                    translated_title = translated_data.get("title") or translated_data.get("name")
+                    translated_title = str(translated_data.get("title") or translated_data.get("name") or "")
 
                     if translated_title:
                         logger.debug(f"[cyan]Found TMDb translation: '{translated_title}'[/cyan]")
 
-                    return translated_title or ""
+                    await cache.set("tmdb", "translations", cache_key, translated_title, negative=not bool(translated_title))
+                    return translated_title
 
             logger.debug(f"[yellow]No {target_language} translation found in TMDb[/yellow]")
+            await cache.set("tmdb", "translations", cache_key, "", negative=True)
             return ""
 
         except Exception as e:
