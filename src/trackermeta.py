@@ -216,7 +216,7 @@ async def _fetch_verified_image(url: str, timeout: httpx.Timeout | None = None) 
         timeout = httpx.Timeout(20.0, connect=10.0)
 
     try:
-        async with stateless_async_client(timeout=timeout, verify=False) as session:
+        async with stateless_async_client(timeout=timeout) as session:
             try:
                 if is_mocked_async_client():
                     response = await session.get(url)

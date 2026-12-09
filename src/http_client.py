@@ -9,6 +9,7 @@ cannot leak across requests or trackers.
 from __future__ import annotations
 
 import asyncio
+import http.cookiejar
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -23,6 +24,27 @@ DEFAULT_LIMITS = httpx.Limits(
     max_connections=100,
     keepalive_expiry=30.0,
 )
+
+
+class _NoStorageCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """Cookie policy that never stores or returns cookies, keeping shared clients stateless."""
+
+    def set_ok(self, cookie: http.cookiejar.Cookie, request: Any) -> bool:  # noqa: ARG002
+        return False
+
+    def return_ok(self, cookie: http.cookiejar.Cookie, request: Any) -> bool:  # noqa: ARG002
+        return False
+
+
+def _no_storage_cookie_jar() -> http.cookiejar.CookieJar:
+    """Return a cookie jar that rejects every cookie.
+
+    Passed to ``httpx.AsyncClient(cookies=...)`` as a raw ``CookieJar`` so httpx
+    adopts it as-is; wrapping it in ``httpx.Cookies`` would copy it into a fresh
+    jar with the default (storing) policy.
+    """
+    return http.cookiejar.CookieJar(policy=_NoStorageCookiePolicy())
+
 
 type _ClientKey = tuple[type[httpx.AsyncClient], bool, bool, bool]
 
@@ -65,6 +87,7 @@ def get_shared_async_client(
     if client is None or client.is_closed:
         client = client_cls(
             limits=DEFAULT_LIMITS,
+            cookies=_no_storage_cookie_jar(),
             follow_redirects=follow_redirects,
             trust_env=trust_env,
             verify=verify,

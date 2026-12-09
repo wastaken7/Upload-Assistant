@@ -198,3 +198,67 @@ def test_trackermeta_check_images_downloads_each_image_once(monkeypatch: pytest.
     assert (tmp_path / "tmp" / "single-dl" / "screen2.png").read_bytes() == png_bytes
     assert meta.image_sizes["https://iili.io/screen1.png"] == len(png_bytes)
     assert meta.image_sizes["https://iili.io/screen2.png"] == len(png_bytes)
+
+
+def test_shared_client_never_stores_or_sends_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
+    orig_client = httpx.AsyncClient
+    cookie_headers: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cookie_headers.append(request.headers.get("Cookie"))
+        return httpx.Response(
+            200,
+            headers={"Set-Cookie": "session=secret; Path=/"},
+            content=b"ok",
+            request=request,
+        )
+
+    class MockedAsyncClient(orig_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockedAsyncClient)
+
+    async def exercise() -> None:
+        try:
+            client = http_client.get_shared_async_client()
+            await client.get("https://example.com/first")
+            assert len(client.cookies) == 0
+            borrower = http_client.get_shared_async_client()
+            assert borrower is client
+            await borrower.get("https://example.com/second")
+            assert len(borrower.cookies) == 0
+        finally:
+            await http_client.close_shared_async_clients()
+
+    asyncio.run(exercise())
+    assert cookie_headers == [None, None]
+
+
+def test_fetch_verified_image_uses_tls_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    orig_client = httpx.AsyncClient
+    png_bytes = _make_png(64, 64)
+    verify_values: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=png_bytes, request=request)
+
+    class RecordingAsyncClient(orig_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            verify_values.append(kwargs.get("verify", True))
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", RecordingAsyncClient)
+
+    async def exercise() -> tuple[bytes, int, int] | None:
+        try:
+            return await trackermeta._fetch_verified_image("https://iili.io/screen.png")  # noqa: SLF001
+        finally:
+            await http_client.close_shared_async_clients()
+
+    result = asyncio.run(exercise())
+    assert result is not None
+    assert result[1:] == (64, 64)
+    assert verify_values == [True]
