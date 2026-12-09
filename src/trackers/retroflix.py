@@ -31,7 +31,6 @@ class RetroFlix:
     base_url = "https://retroflix.club"
 
     auth_type = "other_api"
-    optional_setup_keys = frozenset({"username", "password"})
     tracker = "RETROFLIX"
     display_name = "RetroFlix"
     allows_bloated_audio = True
@@ -40,6 +39,7 @@ class RetroFlix:
     upload_url = f"{base_url}/api/upload"
     search_url = f"{base_url}/api/torrent"
     torrent_url = f"{base_url}/browse/t/"
+    api_keys_url = f"{base_url}/profile/api-keys"
     forum_link = f"{base_url}/forums.php?action=viewtopic&topicid=3619"
     tracker_urls = ("peer.retroflix",)
     supported_categories = ("TV", "MOVIE")
@@ -358,63 +358,34 @@ class RetroFlix:
 
         return dupes
 
-    async def api_test(self, meta: Meta) -> bool:  # noqa: ARG002 - called with meta by upload.py
-        """Check the API token, logging in again when there is none or the site rejects it.
+    async def api_test(self, meta: Meta) -> bool:
+        """Check the configured API key; the tracker is skipped when it is missing or rejected.
 
-        RetroFlix tokens expire, so a rejected token is replaced by logging in with the
-        configured username and password. The new token is kept in memory for this run only.
+        Keys are created at the profile's API keys page and may never expire. Upload
+        Assistant does not log in for a key: every login made the site create a new
+        14-day key.
         """
-        if str(self.config["TRACKERS"][self.tracker].get("api_key", "")).strip():
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    response = await client.get(f"{self.base_url}/api/test", headers=self._headers())
-            except httpx.RequestError as e:
-                logger.info(f"{self.tracker}: [bold red]Could not reach the API: {e!s}")
-                return False
-            if response.status_code == 200:
-                return True
-            if response.status_code not in (401, 403):
-                logger.info(f"{self.tracker}: [bold red]Unexpected response while testing the API token: HTTP {response.status_code}")
-                return False
-            logger.info(f"{self.tracker}: [yellow]The API token was rejected, logging in for a new one")
-        return await self.generate_new_api()
-
-    async def generate_new_api(self) -> bool:
-        """Log in with the configured username and password and keep the new token in memory."""
-        tracker_config = self.config["TRACKERS"][self.tracker]
-        username = str(tracker_config.get("username", "")).strip()
-        password = str(tracker_config.get("password", ""))
-        if not username or not password:
-            logger.info(f"{self.tracker}: [bold red]No valid API token and no username/password to get one; add them to the config.")
-            return False
-
+        if not str(self.config["TRACKERS"][self.tracker].get("api_key", "")).strip():
+            return self._api_key_problem(meta, "No API key configured")
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                response = await client.post(f"{self.base_url}/api/login", headers={"accept": "application/json"}, json={"username": username, "password": password})
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(f"{self.base_url}/api/test", headers=self._headers())
         except httpx.RequestError as e:
-            logger.info(f"{self.tracker}: [bold red]An error occurred while logging in: {e!s}")
+            logger.info(f"{self.tracker}: [bold red]Could not reach the API: {e!s}")
             return False
+        if response.status_code == 200:
+            return True
+        if response.status_code in (401, 403):
+            return self._api_key_problem(meta, "The API key was rejected or has expired")
+        # The site answers a malformed key with HTTP 500 rather than 401.
+        return self._api_key_problem(meta, f"Unexpected response while testing the API key (HTTP {response.status_code}); check that it was copied in full")
 
-        if response.status_code != 201:
-            try:
-                message = str(response.json().get("message", ""))
-            except ValueError:
-                message = ""
-            logger.info(f"{self.tracker}: [bold red]Login failed (HTTP {response.status_code}){': ' + message if message else ''}")
-            return False
-
-        try:
-            token = str(response.json().get("token") or "")
-        except ValueError:
-            token = ""
-        if not token:
-            logger.info(f"{self.tracker}: [bold red]The login response did not contain a token.")
-            return False
-
-        # Shared with the rest of this run (cross-seeding reads it too); the config file is left untouched.
-        tracker_config["api_key"] = token
-        logger.info(f"{self.tracker}: [green]Logged in and got a new API token for this run.")
-        return True
+    def _api_key_problem(self, meta: Meta, problem: str) -> bool:
+        """Explain how to get a working key, for the log and the results panel; always False."""
+        message = f"{problem}. Create one at {self.api_keys_url} (leave Expires at blank for a key that never expires) and set it as api_key."
+        logger.info(f"{self.tracker}: [bold red]{message}")
+        meta.tracker_status.setdefault(self.tracker, {})["status_message"] = message
+        return False
 
     async def get_name(self, meta: Meta) -> str:
         return meta.name

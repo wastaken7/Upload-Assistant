@@ -66,50 +66,45 @@ def test_search_includes_dead_torrents_and_sends_a_bearer_token(tmp_path: Path, 
     assert dupes[0]["download"] == "https://retroflix.club/api/torrent/7/download"
 
 
-def test_valid_token_does_not_log_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    requests = _mock_http(monkeypatch, lambda _request: httpx.Response(200, json={}))
+def test_valid_key_passes_and_never_logs_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = _mock_http(monkeypatch, lambda _request: httpx.Response(200, json={"message": "ok", "scopes": []}))
 
     assert asyncio.run(RetroFlix(_config(api_key="tok", username="user", password="pw")).api_test(_meta(tmp_path))) is True
     assert [request.url.path for request in requests] == ["/api/test"]
+    assert requests[0].headers["Authorization"] == "Bearer tok"
 
 
-def test_rejected_token_is_renewed_in_memory_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/test":
-            return httpx.Response(401, json={"error": True, "message": "Unauthorized"})
-        return httpx.Response(201, json={"token": "fresh"})
-
-    requests = _mock_http(monkeypatch, handler)
+@pytest.mark.parametrize("status", [401, 403])
+def test_rejected_key_skips_the_tracker_without_logging_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    requests = _mock_http(monkeypatch, lambda _request: httpx.Response(status, json={"message": "Unauthorized"}))
     config = _config(api_key="old", username="user", password="pw")
+    meta = _meta(tmp_path)
 
-    assert asyncio.run(RetroFlix(config).api_test(_meta(tmp_path))) is True
-    assert [request.url.path for request in requests] == ["/api/test", "/api/login"]
-    assert json.loads(requests[1].content) == {"username": "user", "password": "pw"}
-    assert config["TRACKERS"]["RETROFLIX"]["api_key"] == "fresh"
-    assert list(tmp_path.iterdir()) == []
+    assert asyncio.run(RetroFlix(config).api_test(meta)) is False
+    assert [request.url.path for request in requests] == ["/api/test"]
+    assert config["TRACKERS"]["RETROFLIX"]["api_key"] == "old"
+    message = meta.tracker_status["RETROFLIX"]["status_message"]
+    assert "rejected" in message
+    assert "https://retroflix.club/profile/api-keys" in message
 
 
-def test_missing_token_logs_in_directly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_key_sends_nothing_even_with_a_username_and_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests = _mock_http(monkeypatch, lambda _request: httpx.Response(201, json={"token": "fresh"}))
+    meta = _meta(tmp_path)
 
-    assert asyncio.run(RetroFlix(_config(username="user", password="pw")).api_test(_meta(tmp_path))) is True
-    assert [request.url.path for request in requests] == ["/api/login"]
-
-
-@pytest.mark.parametrize("status", [400, 401, 429])
-def test_failed_login_skips_the_tracker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
-    _mock_http(monkeypatch, lambda _request: httpx.Response(status, json={"message": "nope"}))
-    config = _config(username="user", password="pw")
-
-    assert asyncio.run(RetroFlix(config).api_test(_meta(tmp_path))) is False
-    assert config["TRACKERS"]["RETROFLIX"]["api_key"] == ""
+    assert asyncio.run(RetroFlix(_config(api_key="  ", username="user", password="pw")).api_test(meta)) is False
+    assert requests == []
+    assert "No API key configured" in meta.tracker_status["RETROFLIX"]["status_message"]
 
 
-def test_no_token_and_no_credentials_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unexpected_status_fails_without_logging_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests = _mock_http(monkeypatch, lambda _request: httpx.Response(500))
 
-    assert asyncio.run(RetroFlix(_config()).api_test(_meta(tmp_path))) is False
-    assert requests == []
+    meta = _meta(tmp_path)
+
+    assert asyncio.run(RetroFlix(_config(api_key="tok")).api_test(meta)) is False
+    assert [request.url.path for request in requests] == ["/api/test"]
+    assert "HTTP 500" in meta.tracker_status["RETROFLIX"]["status_message"]
 
 
 def test_network_error_does_not_log_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,6 +115,11 @@ def test_network_error_does_not_log_in(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert asyncio.run(RetroFlix(_config(api_key="tok", username="user", password="pw")).api_test(_meta(tmp_path))) is False
     assert [request.url.path for request in requests] == ["/api/test"]
+
+
+def test_the_tracker_class_has_no_login(tmp_path: Path) -> None:
+    assert not hasattr(RetroFlix, "generate_new_api")
+    assert not getattr(RetroFlix, "optional_setup_keys", frozenset())
 
 
 def test_upload_form_sends_the_description_without_screenshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
