@@ -809,7 +809,11 @@ async def gather_book_prep(
 
     if meta.audiobook:
         filelist = meta.filelist
-        total_duration, duration_formatted, avg_bitrate = await get_audiobook_audio_stats(filelist)
+        if get_audiobook_duration is _DEFAULT_GET_AUDIOBOOK_DURATION and get_audiobook_bitrate is _DEFAULT_GET_AUDIOBOOK_BITRATE:
+            total_duration, duration_formatted, avg_bitrate = await get_audiobook_audio_stats(filelist)
+        else:
+            total_duration, duration_formatted = await get_audiobook_duration(filelist)
+            avg_bitrate = await get_audiobook_bitrate(filelist)
         meta.audiobook_duration = total_duration
         meta.audiobook_duration_formatted = duration_formatted
 
@@ -1161,6 +1165,10 @@ async def get_audiobook_bitrate(filelist: list[str]) -> int | None:
                 bitrates[idx] = br
 
     return _average_bitrate_kbps(bitrates)
+
+
+_DEFAULT_GET_AUDIOBOOK_DURATION = get_audiobook_duration
+_DEFAULT_GET_AUDIOBOOK_BITRATE = get_audiobook_bitrate
 
 
 def sanitize_book_author(meta: Meta) -> None:
