@@ -225,7 +225,8 @@ async def _render_xxx_contact_sheet_grid(
     start_times = _xxx_contact_sheet_start_times(frame_count, duration, clip_seconds if animated else min(_XXX_STATIC_TILE_MARGIN, duration / 2), phase)
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="xxx-tiles-", dir=work_root, ignore_cleanup_errors=True) as work_dir:
-        tile_concurrency = max(1, min(4, os.cpu_count() or 2))
+        # Respect the configured process_limit as well as the CPU count.
+        tile_concurrency = max(1, min(4, os.cpu_count() or 2, task_limit))
         tile_semaphore = asyncio.Semaphore(tile_concurrency)
         tiles: list[Path] = [Path(work_dir) / f"tile-{index:03d}.{'mkv' if animated else 'png'}" for index in range(len(start_times))]
 
@@ -3159,12 +3160,20 @@ async def get_frame_info(path: str, ss_time: str | float, meta: Meta, dvd_title:
         return {"frame_type": "Unknown", "frame_number": int(float(ss_time) * (meta.frame_rate if meta.frame_rate is not None else 24.0))}
 
 
+# FFmpeg capability results, shared across inputs. Only results where at least
+# one tonemapping path decoded the input are stored here: a successful zscale
+# probe proves the input is readable, so a libplacebo failure next to it is an
+# FFmpeg/Vulkan capability limit rather than a problem with that video.
 _libplacebo_compatibility_cache: dict[tuple[str, str, float], tuple[bool, bool]] = {}
+# Results where every probe failed may be caused by the input itself (corrupt
+# file, bad seek point), so they are only reused for that same input.
+_libplacebo_input_failure_cache: dict[tuple[str, str, float, str], tuple[bool, bool]] = {}
 
 
 def clear_libplacebo_compatibility_cache() -> None:
     """Clear cached libplacebo and zscale compatibility probe results."""
     _libplacebo_compatibility_cache.clear()
+    _libplacebo_input_failure_cache.clear()
 
 
 async def check_libplacebo_compatibility(
@@ -3175,7 +3184,8 @@ async def check_libplacebo_compatibility(
 
     ffmpeg_path = configured_binary("ffmpeg_path", {"DEFAULT": default_config}) or "ffmpeg"
     cache_key = (ffmpeg_path, algorithm, desat)
-    cached = _libplacebo_compatibility_cache.get(cache_key)
+    input_cache_key = (*cache_key, os.path.normcase(str(Path(path).absolute())))
+    cached = _libplacebo_compatibility_cache.get(cache_key) or _libplacebo_input_failure_cache.get(input_cache_key)
     if cached is not None:
         return cached
 
@@ -3243,7 +3253,8 @@ async def check_libplacebo_compatibility(
         _libplacebo_compatibility_cache[cache_key] = result
         return result
     result = (False, False)
-    _libplacebo_compatibility_cache[cache_key] = result
+    # Not cached globally: a bad input must not disable tonemapping for later videos.
+    _libplacebo_input_failure_cache[input_cache_key] = result
     return result
 
 

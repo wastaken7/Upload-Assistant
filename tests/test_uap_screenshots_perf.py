@@ -190,6 +190,42 @@ async def test_check_libplacebo_compatibility_zscale_fallback_and_disc_skip(tmp_
 
 
 @pytest.mark.asyncio
+async def test_check_libplacebo_compatibility_bad_input_does_not_poison_later_videos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A video whose probes all fail must not disable tonemapping for a later, decodable video."""
+    takescreens.clear_libplacebo_compatibility_cache()
+    takescreens._apply_config({"DEFAULT": {"algorithm": "mobius", "desat": 10.0}})
+
+    commands: list[list[str]] = []
+
+    async def fake_run_ffmpeg(command: Any) -> tuple[int, bytes, bytes]:
+        cmd = takescreens.compile_ffmpeg_command(command)
+        commands.append(cmd)
+        if any("bad.mkv" in arg for arg in cmd):
+            return 1, b"", b"Invalid data found when processing input"
+        return 0, b"", b""
+
+    monkeypatch.setattr(takescreens, "run_ffmpeg", fake_run_ffmpeg)
+    meta = Meta(base_dir=str(tmp_path), uuid="lp-poison", is_disc=False)
+    bad = str(tmp_path / "bad.mkv")
+    good = str(tmp_path / "good.mkv")
+
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, bad, "5.0", str(tmp_path / "b.png"), "quiet", meta) == (False, False)
+    assert len(commands) == 2
+
+    # The bad input's failure is reused only for that same input
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, bad, "9.0", str(tmp_path / "b.png"), "quiet", meta) == (False, False)
+    assert len(commands) == 2
+
+    # A good video is probed afresh and keeps libplacebo tonemapping
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, good, "5.0", str(tmp_path / "g.png"), "quiet", meta) == (True, True)
+    assert len(commands) == 3
+
+    # The confirmed capability is then shared across inputs, including the earlier bad one
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, bad, "5.0", str(tmp_path / "b.png"), "quiet", meta) == (True, True)
+    assert len(commands) == 3
+
+
+@pytest.mark.asyncio
 async def test_get_frame_info_concurrency_is_bounded_by_task_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """frame_overlay frame info probes must share the task_limit concurrency cap."""
     video = tmp_path / "Overlay.1080p.mkv"
@@ -247,7 +283,7 @@ async def test_xxx_contact_sheet_renders_tiles_concurrently_in_order_with_fast_t
     """XXX contact sheet tiles render with bounded concurrency, compression_level=0 for static tiles, and preserved order."""
     video = tmp_path / "Scene.mp4"
     video.write_bytes(b"video")
-    takescreens._apply_config({"DEFAULT": {"ffmpeg_compression": "6"}})
+    takescreens._apply_config({"DEFAULT": {"ffmpeg_compression": "6", "process_limit": 4}})
 
     active_tiles = 0
     peak_tiles = 0
@@ -308,3 +344,50 @@ async def test_xxx_contact_sheet_renders_tiles_concurrently_in_order_with_fast_t
     input_names = [Path(stack_cmd[i + 1]).name for i, arg in enumerate(stack_cmd) if arg == "-i"]
     assert input_names == [f"tile-{i:03d}.png" for i in range(8)]
     assert stack_cmd[stack_cmd.index("-compression_level") + 1] == "6"
+
+
+@pytest.mark.asyncio
+async def test_xxx_contact_sheet_tiles_respect_process_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With process_limit=1, contact sheet tiles must run one FFmpeg decoder at a time."""
+    video = tmp_path / "Scene.mp4"
+    video.write_bytes(b"video")
+    takescreens._apply_config({"DEFAULT": {"process_limit": 1}})
+    monkeypatch.setattr(takescreens.os, "cpu_count", lambda: 16)
+
+    active = 0
+    peak = 0
+    tile_count = 0
+
+    async def fake_run_ffmpeg(command: Any) -> tuple[int, bytes, bytes]:
+        nonlocal active, peak, tile_count
+        cmd = takescreens.compile_ffmpeg_command(command)
+        output = Path(takescreens.get_ffmpeg_output_path(command, cmd))
+        active += 1
+        peak = max(peak, active)
+        if output.name.startswith("tile-"):
+            tile_count += 1
+        await asyncio.sleep(0.005)
+        active -= 1
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"pngdata")
+        return 0, b"", b""
+
+    monkeypatch.setattr(takescreens, "run_ffmpeg", fake_run_ffmpeg)
+
+    ok = await takescreens._render_xxx_contact_sheet_grid(
+        video,
+        tmp_path / "sheet.png",
+        tmp_path,
+        duration=120.0,
+        rows=2,
+        columns=4,
+        animation_seconds=None,
+        fontfile=None,
+        title="Scene",
+        include_title=False,
+        loglevel="quiet",
+    )
+
+    assert ok is True
+    assert tile_count == 8
+    assert peak == 1
