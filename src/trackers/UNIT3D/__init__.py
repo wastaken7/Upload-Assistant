@@ -333,8 +333,11 @@ class UNIT3D:
             return capped_backoff
         return cls.DETAIL_REQUEST_SPACING
 
-    async def _retry_rate_limited_detail(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], error: Exception) -> tuple[Any, Any] | None:
-        """Retry a 429'd detail request once when the tracker asks for a short wait."""
+    async def _retry_rate_limited_detail(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], error: Exception) -> tuple[Any, Any] | Exception | None:
+        """Retry a 429'd detail request once when the tracker asks for a short wait.
+
+        Returns (response, data) on success, the retry's own error when the retry fails, or None when no retry was made.
+        """
         if not isinstance(error, httpx.HTTPStatusError) or error.response.status_code != 429:
             return None
         wait = self._requested_wait(error.response)
@@ -349,7 +352,7 @@ class UNIT3D:
             return response, response.json()
         except (httpx.HTTPError, ValueError) as e:
             logger.debug(f"{self.tracker}: retry of {url} failed: {e}")
-            return None
+            return e
 
     async def _fill_torrent_details(self, client: httpx.AsyncClient, headers: dict[str, str], entries: list[dict[str, Any]]) -> None:
         """Fetch MediaInfo/BDInfo per torrent when the search results leave them out."""
@@ -369,9 +372,11 @@ class UNIT3D:
                 data = response.json()
             except (httpx.HTTPError, ValueError) as e:
                 retried = await self._retry_rate_limited_detail(client, f"{detail_base}/{entry['id']}", headers, e)
-                if retried is None:
-                    logger.debug(f"{self.tracker}: could not fetch details for torrent {entry['id']}: {e}")
-                    failed = e.response if isinstance(e, httpx.HTTPStatusError) else None
+                if not isinstance(retried, tuple):
+                    # A failed retry carries the freshest rate-limit headers; base the stop/backoff decision on it.
+                    error = e if retried is None else retried
+                    logger.debug(f"{self.tracker}: could not fetch details for torrent {entry['id']}: {error}")
+                    failed = error.response if isinstance(error, httpx.HTTPStatusError) else None
                     if failed is not None and failed.status_code == 429 and (self._requested_wait(failed) or 0.0) > self.DETAIL_MAX_BACKOFF:
                         logger.debug(f"{self.tracker}: rate limited for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
                         break

@@ -163,6 +163,45 @@ def test_429_with_long_retry_after_stops_detail_requests(monkeypatch: pytest.Mon
     assert all(item["media_info"] is None for item in items)  # noqa: S101
 
 
+def test_429_retry_with_long_retry_after_stops_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        attempts.append(torrent_id)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        if len(attempts) == 2:
+            return httpx.Response(429, headers={"Retry-After": "120"})
+        return httpx.Response(200, json=detail_payload(torrent_id))
+
+    items = entries(3)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    # The retry's 120s Retry-After, not the first response's 1s, decides: stop without requesting torrent 2.
+    assert calls == ["1", "1"]  # noqa: S101
+    assert sleeps == [1.0]  # noqa: S101
+    assert all(item["media_info"] is None for item in items)  # noqa: S101
+
+
+def test_429_retry_uses_retry_response_wait_before_next_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        attempts.append(torrent_id)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "5"})
+        if len(attempts) == 2:
+            return httpx.Response(429, headers={"Retry-After": "2"})
+        return httpx.Response(200, json=detail_payload(torrent_id))
+
+    items = entries(2)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "1", "2"]  # noqa: S101
+    assert sleeps == [5.0, 2.0]  # noqa: S101
+    assert items[1]["media_info"] == "Video\nFormat : AVC (2)"  # noqa: S101
+
+
 def test_server_error_keeps_default_spacing(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         torrent_id = request.url.path.rsplit("/", 1)[1]
