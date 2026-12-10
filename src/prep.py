@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 from collections.abc import Awaitable, Callable
@@ -13,12 +14,24 @@ from src.content_duration import populate_content_duration
 from src.meta import Meta
 from src.meta_file import write_meta_file
 from src.metadata_cache import set_run_disabled
+from src.release_inventory import InventoryCache
 from src.screenshot_manifest import files as manifest_files
 from src.stats import stats_collection_enabled
 
 console: Any = None
 
 _FRAME_OVERLAY_FORBIDDEN_TRACKERS = frozenset({"AVISTAZ", "CINEMAZ", "PRIVATEHD"})
+
+# Meta fields prepare_artwork() reads besides the ones it writes itself
+# (artwork_url, artwork_path, artwork_banner_path). finalize_metadata() never
+# assigns any of them; only a user-args.json override (--poster, --banner,
+# --category) can, which is why override runs keep the sequential order.
+_ARTWORK_INPUT_FIELDS = ("explicit_poster", "explicit_banner", "artwork_download_url", "artwork_banner_url", "category", "path", "uuid", "base_dir")
+
+
+def _artwork_inputs(meta: Meta) -> tuple[Any, ...]:
+    return tuple(getattr(meta, name, None) for name in _ARTWORK_INPUT_FIELDS)
+
 
 try:
     import re
@@ -268,6 +281,41 @@ class Prep:
         if self.publish_preview is not None:
             self.publish_preview(str(meta.path or ""), meta.uuid)
 
+    def _artwork_can_overlap_finalize(self, meta: Meta) -> bool:
+        """Whether prepare_artwork() may run while finalize_metadata() is still working.
+
+        Artwork only needs fields settled by search_metadata(). The exception is
+        a user-args.json override, which finalize_metadata() applies and which
+        may pass --poster/--banner/--category, so those runs stay sequential.
+        """
+        user_overrides = self.config["DEFAULT"].get("user_overrides", False)
+        return not (user_overrides and not meta.no_override)
+
+    async def _finalize_metadata_and_artwork(
+        self, meta: Meta, videopath: str, bdinfo: dict[str, Any], mi: dict[str, Any] | None, filename: str, untouched_filename: str, video: str
+    ) -> None:
+        """Finalize metadata and prepare artwork, downloading artwork during the metadata lookups."""
+        if not self._artwork_can_overlap_finalize(meta):
+            await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
+            await prepare_artwork(meta)
+            return
+
+        inputs = _artwork_inputs(meta)
+        artwork_task = asyncio.create_task(prepare_artwork(meta))
+        try:
+            await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
+        except BaseException:
+            artwork_task.cancel()
+            with contextlib.suppress(BaseException):
+                await artwork_task
+            raise
+        await artwork_task
+        if _artwork_inputs(meta) != inputs:
+            # Not expected (see _ARTWORK_INPUT_FIELDS), but never keep artwork
+            # prepared from inputs that changed underneath it.
+            logger.debug("[yellow]Artwork inputs changed during metadata finalization; preparing artwork again.[/yellow]")
+            await prepare_artwork(meta)
+
     async def gather_prep(self, meta: Meta, mode: str) -> Meta:
         """Collect everything known about the release before the upload: category, media info, IDs and artwork."""
         reset_release_subheader_cache()
@@ -279,8 +327,12 @@ class Prep:
         await upload_history.load_release_memory(meta)
         await self._publish_initial_webui_snapshot(meta)
 
-        # 2. Disc and Category Detection
-        videoloc, bdinfo = await prep_helpers.detect_disc_and_category(self, meta)
+        # 2. Disc and Category Detection. Disc, category, video and subtitle
+        # discovery share one scandir pass over the release instead of each
+        # walking it again (costly on network mounts).
+        release_inventory = InventoryCache()
+        with release_inventory.activate():
+            videoloc, bdinfo = await prep_helpers.detect_disc_and_category(self, meta)
         upload_history.apply_saved_ids(meta)
 
         # Music has its own release-oriented metadata pipeline.  It must not flow
@@ -304,7 +356,8 @@ class Prep:
             return meta
 
         # 3. File information and basic media processing
-        filename, untouched_filename, videopath, search_term, search_file_folder, mi, video = await prep_helpers.process_media_files(self, meta, videoloc, bdinfo)
+        with release_inventory.activate():
+            filename, untouched_filename, videopath, search_term, search_file_folder, mi, video = await prep_helpers.process_media_files(self, meta, videoloc, bdinfo)
 
         if meta.category == "XXX" and meta.screens > 0:
             _rows, _columns, max_videos = (
@@ -347,10 +400,8 @@ class Prep:
             self, meta, filename, untouched_filename, videopath, search_term, search_file_folder, use_sonarr, use_radarr, skip_tracker_descriptions, client, bdinfo, mi
         )
 
-        # 8. Set Final Metadata and tags
-        await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
-
-        await prepare_artwork(meta)
+        # 8. Set Final Metadata and tags; artwork downloads during the lookups
+        await self._finalize_metadata_and_artwork(meta, videopath, bdinfo, mi, filename, untouched_filename, video)
 
         if meta.category == "XXX":
             await self.takescreens_manager.xxx_fallback_cover(meta.filelist or [], meta.uuid, meta.base_dir, meta)
