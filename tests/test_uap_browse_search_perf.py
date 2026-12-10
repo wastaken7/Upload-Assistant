@@ -426,6 +426,63 @@ def test_queued_folder_that_became_hidden_is_not_entered(browser, media, monkeyp
     assert names(search(browser, "movie")) == []
 
 
+def _hide(path, monkeypatch):
+    original = webui_paths._is_hidden_browse_entry
+    monkeypatch.setattr(webui_paths, "_is_hidden_browse_entry", lambda entry: Path(entry) == path or original(entry))
+
+
+def _symlink(path, target):
+    path.symlink_to(target, target_is_directory=True)
+
+
+def _junction(path, target):
+    if sys.platform != "win32":
+        pytest.skip("Real Windows junction creation")
+    subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)  # noqa: S603,S607
+
+
+@pytest.mark.parametrize("replace", ["hidden", "symlink", "junction"])
+def test_prefetch_never_lists_unsafe_queued_sibling(media, outside, monkeypatch, replace):
+    """A queued sibling turned unsafe is never scanned, even by a prefetch."""
+    root = media.resolve()
+    safe, unsafe = root / "A", root / "B"
+    safe.mkdir()
+    unsafe.mkdir()
+    if replace == "hidden":
+        _hide(unsafe, monkeypatch)
+    else:
+        unsafe.rmdir()
+        try:
+            (_symlink if replace == "symlink" else _junction)(unsafe, outside)
+        except OSError, subprocess.CalledProcessError:
+            pytest.skip("Cannot create a link here")
+
+    scanned_dirs = []
+    real_scan = browse_routes._scan_search_dir
+    monkeypatch.setattr(browse_routes, "_scan_search_dir", lambda path: scanned_dirs.append(path) or real_scan(path))
+    listed = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda path: listed.append(str(path)) or real_scandir(path))
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 4)
+    try:
+        # Processing safe A prefetches its queued sibling B.
+        stack, pending = [str(unsafe), str(safe)], {}
+        browse_routes._prefetch(stack, pending, str(root))
+        assert set(pending) == {str(unsafe), str(safe)}
+        results = {path: future.result() for path, future in pending.items()}
+        assert results[str(unsafe)] is None
+        assert results[str(safe)] is not None
+        assert str(unsafe) not in scanned_dirs
+        assert all(Path(path) != unsafe and not Path(path).is_relative_to(outside) for path in listed), listed
+        # The foreground loop still refuses B.
+        assert browse_routes._take_next_record(str(root), [str(unsafe)], pending, lambda: False) is None
+    finally:
+        if unsafe.is_symlink():
+            unsafe.unlink()
+        elif unsafe.is_junction():
+            unsafe.rmdir()
+
+
 def test_overflow_listings_stay_request_local(browser, media, monkeypatch):
     for number in range(100):
         (media / f"movie {number:03d}.mkv").touch()

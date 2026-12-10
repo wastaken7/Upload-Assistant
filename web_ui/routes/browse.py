@@ -180,7 +180,7 @@ class _SearchIndex:
                 self.complete = True
             return None
         if may_prefetch():
-            _prefetch(stack, self.pending)
+            _prefetch(stack, self.pending, self.root)
         record = _resolve_pending(self.pending.pop(path, None), path)
         if record is None:
             # Errors are not cached: the next search starts from a fresh index.
@@ -250,14 +250,25 @@ def _push_children(stack: list[str], record: _DirRecord) -> None:
             stack.append(os.path.join(record.path, name))  # noqa: PTH118 - same joins as os.walk, no Path per folder
 
 
-def _prefetch(stack: list[str], pending: _Pending) -> None:
+def _scan_frontier_dir(path: str, root: str) -> _DirRecord | None:
+    """Prefetch worker: re-check a queued folder before listing it.
+
+    Prefetches run ahead of the foreground safety check, so a sibling that
+    was replaced by a link or hidden must be refused here too, never listed.
+    """
+    if not _frontier_dir_is_safe(path, root):
+        return None
+    return _scan_search_dir(path)
+
+
+def _prefetch(stack: list[str], pending: _Pending, root: str) -> None:
     """List the next few frontier folders concurrently (bounded)."""
     if _SEARCH_PREFETCH_DEPTH <= 0 or len(pending) >= _SEARCH_PREFETCH_DEPTH * 2:
         return
     executor = _get_search_executor()
     for path in reversed(stack[-_SEARCH_PREFETCH_DEPTH:]):
         if path not in pending:
-            pending[path] = executor.submit(_scan_search_dir, path)
+            pending[path] = executor.submit(_scan_frontier_dir, path, root)
 
 
 def _resolve_pending(value: Future[_DirRecord | None] | _DirRecord | None, path: str) -> _DirRecord | None:
@@ -277,7 +288,7 @@ def _take_next_record(root: str, stack: list[str], pending: _Pending, may_prefet
         _discard_pending({path: pending.pop(path, None)})
         return None
     if may_prefetch():
-        _prefetch(stack, pending)
+        _prefetch(stack, pending, root)
     record = _resolve_pending(pending.pop(path, None), path)
     if record is not None:
         _push_children(stack, record)
