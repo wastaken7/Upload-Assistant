@@ -7,7 +7,7 @@ import threading
 import time
 import traceback
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -123,37 +123,62 @@ class _SearchIndex:
         self.dropped = False
         self.lock = threading.Lock()
 
-    def iter_records(self, may_prefetch: Callable[[], bool]) -> Iterator[_DirRecord]:
+    def iter_records(self, may_prefetch: Callable[[], bool]) -> Generator[_DirRecord]:
         """Yield every directory record of the root, scanning only on demand."""
         position = 0
-        while True:
-            with self.lock:
-                if position < len(self.records):
-                    record = self.records[position]
-                    position += 1
-                elif self.complete:
-                    return
-                elif self.frozen:
-                    break
-                else:
-                    record = self._advance(may_prefetch)
-                    if record is None:
-                        continue
-                    position += 1
-            yield record
-        # Past the memory cap: continue privately from the stored frontier.
-        with self.lock:
-            stack = list(self.stack)
-            pending = dict(self.pending)
-        while stack:
-            record = _take_next_record(stack, pending, may_prefetch)
-            if record is not None:
+        # Listings refused by the memory cap stay with this request only.
+        overflow: _Pending = {}
+        finished = False
+        try:
+            while True:
+                with self.lock:
+                    if position < len(self.records):
+                        record = self.records[position]
+                        position += 1
+                    elif self.complete:
+                        finished = True
+                        return
+                    elif self.frozen:
+                        # Take the shared prefetches along: a frozen or dropped
+                        # index never stores unaccounted listings again.
+                        overflow = {**self.pending, **overflow}
+                        self.pending = {}
+                        stack = list(self.stack)
+                        break
+                    else:
+                        record = self._advance(may_prefetch, overflow)
+                        if record is None:
+                            continue
+                        position += 1
                 yield record
+            # Past the memory cap: continue privately from the stored frontier.
+            while stack:
+                record = _take_next_record(self.root, stack, overflow, may_prefetch)
+                if record is not None:
+                    yield record
+            finished = True
+        finally:
+            _discard_pending(overflow)
+            if not finished:
+                # Stopped early: prefetched listings are not kept for later
+                # searches, since they are not counted against the memory cap.
+                with self.lock:
+                    shared, self.pending = self.pending, {}
+                _discard_pending(shared)
 
-    def _advance(self, may_prefetch: Callable[[], bool]) -> _DirRecord | None:
+    def _advance(self, may_prefetch: Callable[[], bool], overflow: _Pending) -> _DirRecord | None:
         """Scan the next frontier directory into the index (lock held)."""
         path = self.stack[-1]
         stack = self.stack[:-1]
+        if not _frontier_dir_is_safe(path, self.root):
+            # Replaced by a link, hidden, or moved since it was queued: never
+            # enter it, and rebuild the now-stale index on the next search.
+            _discard_pending({path: self.pending.pop(path, None)})
+            self.stack.pop()
+            _drop_search_index(self)
+            if not self.stack:
+                self.complete = True
+            return None
         if may_prefetch():
             _prefetch(stack, self.pending)
         record = _resolve_pending(self.pending.pop(path, None), path)
@@ -167,9 +192,9 @@ class _SearchIndex:
         size = len(record.dirs) + len(record.files)
         if not _reserve_index_entries(self, size):
             # Leave the frontier untouched for later replays, but hand this
-            # listing to the private continuation instead of rescanning it.
+            # listing to this request's private continuation, not the cache.
             self.frozen = True
-            self.pending[path] = record
+            overflow[path] = record
             return None
         self.stack.pop()
         _push_children(self.stack, record)
@@ -177,6 +202,45 @@ class _SearchIndex:
         if not self.stack:
             self.complete = True
         return record
+
+
+def _frontier_dir_is_safe(path: str, root: str) -> bool:
+    """Re-check a queued folder right before it is listed.
+
+    Frontier paths can outlive the listing that queued them, so a folder that
+    was since replaced by a symlink/junction, hidden, or moved must not be
+    entered. Only the parent's mtime changes in that case, not the root's.
+    """
+    if path == root:
+        return True
+    norm_root = os.path.normcase(root)
+    try:
+        if os.path.commonpath([os.path.normcase(path), norm_root]) != norm_root:
+            return False
+        folder = Path(path)
+        info = folder.lstat()
+        attributes = getattr(info, "st_file_attributes", 0)
+        if stat.S_ISLNK(info.st_mode) or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        is_junction = getattr(folder, "is_junction", None)
+        if is_junction is not None and is_junction():
+            return False
+        if paths_mod._is_hidden_browse_entry(folder):
+            return False
+        # An ancestor may have become a link since this path was queued.
+        real = os.path.normcase(os.path.realpath(path))
+        return os.path.commonpath([real, norm_root]) == norm_root
+    except OSError, ValueError:
+        return False
+
+
+def _discard_pending(pending: _Pending) -> None:
+    for value in list(pending.values()):
+        if isinstance(value, Future):
+            value.cancel()
+    pending.clear()
 
 
 def _push_children(stack: list[str], record: _DirRecord) -> None:
@@ -207,8 +271,11 @@ def _resolve_pending(value: Future[_DirRecord | None] | _DirRecord | None, path:
     return value
 
 
-def _take_next_record(stack: list[str], pending: _Pending, may_prefetch: Callable[[], bool]) -> _DirRecord | None:
+def _take_next_record(root: str, stack: list[str], pending: _Pending, may_prefetch: Callable[[], bool]) -> _DirRecord | None:
     path = stack.pop()
+    if not _frontier_dir_is_safe(path, root):
+        _discard_pending({path: pending.pop(path, None)})
+        return None
     if may_prefetch():
         _prefetch(stack, pending)
     record = _resolve_pending(pending.pop(path, None), path)
@@ -231,9 +298,7 @@ def _forget_index_locked(index: _SearchIndex) -> None:
     _search_index_entries -= index.entries
     if _search_indexes.get(index.root) is index:
         del _search_indexes[index.root]
-    for value in list(index.pending.values()):
-        if isinstance(value, Future):
-            value.cancel()
+    _discard_pending(index.pending)
 
 
 def _drop_search_index(index: _SearchIndex) -> None:
@@ -577,8 +642,10 @@ def browse_search():
             # Records are keyed by the resolved root and reused only while its
             # own listing is unchanged; matches below are always re-validated.
             index = _get_search_index(root_abs, root_stat.st_mtime_ns)
+            records: Generator[_DirRecord] | None = None
             try:
-                for record in index.iter_records(results_open):
+                records = index.iter_records(results_open)
+                for record in records:
                     dirpath = record.path
                     if len(items) + len(files) >= max_results:
                         dirs_after_full += 1
@@ -671,6 +738,10 @@ def browse_search():
             except Exception as e:
                 console.print(f"Error searching in {root}: {e}", markup=False)
                 continue
+            finally:
+                # Release this request's overflow and unused prefetches now.
+                if records is not None:
+                    records.close()
 
             if len(items) >= max_results or budget_spent:
                 break

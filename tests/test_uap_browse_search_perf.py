@@ -352,3 +352,91 @@ def test_multiple_roots_keep_root_order_and_budget(browser, media, tmp_path, mon
         assert len(result["items"]) == 20
         assert sum(item["type"] == "folder" for item in result["items"]) == 10
         assert result["truncated"] is True
+
+
+def _queue_nested_frontier(media):
+    """Leave media/Lib/Sub queued (and prefetched) in the index, unvisited."""
+    (media / "Lib" / "Sub").mkdir(parents=True)
+    (media / "Lib" / "Sub" / "movie inside.mkv").touch()
+    root = str(media.resolve())
+    index = browse_routes._get_search_index(root, os.stat(root).st_mtime_ns)
+    records = index.iter_records(lambda: True)
+    for record in records:
+        if Path(record.path).name == "Lib":
+            break
+    sub = str(media.resolve() / "Lib" / "Sub")
+    assert sub in index.stack
+    # Stopping early never keeps prefetched listings in the shared cache.
+    records.close()
+    assert index.pending == {}
+    return index, root
+
+
+def _replace_and_search(browser, media, outside, make_link):
+    index, root = _queue_nested_frontier(media)
+    root_mtime = os.stat(root).st_mtime_ns
+    shutil.rmtree(media / "Lib" / "Sub")
+    try:
+        make_link(media / "Lib" / "Sub", outside)
+    except OSError, subprocess.CalledProcessError:
+        pytest.skip("Cannot create a link here")
+    # Only the parent's mtime changed, so the partial index is still reused.
+    assert os.stat(root).st_mtime_ns == root_mtime
+    assert browse_routes._search_indexes.get(root) is index
+    try:
+        for _ in range(2):  # stale frontier, then a rebuilt index
+            paths = [item["path"] for item in search(browser, "movie")["items"]]
+            assert not any(Path(p).is_relative_to(media / "Lib" / "Sub") for p in paths), paths
+    finally:
+        link = media / "Lib" / "Sub"
+        if link.is_symlink() or link.is_junction():
+            link.unlink() if link.is_symlink() else link.rmdir()
+
+
+@pytest.fixture
+def outside(tmp_path):
+    folder = tmp_path / "other root"
+    folder.mkdir()
+    (folder / "movie secret.mkv").touch()
+    return folder
+
+
+def test_queued_folder_replaced_by_symlink_is_not_entered(browser, media, outside, monkeypatch):
+    # The link target is even another configured root.
+    monkeypatch.setattr(webui_paths, "_get_browse_roots", lambda: [str(media), str(outside)])
+    _replace_and_search(browser, media, outside, lambda link, target: link.symlink_to(target, target_is_directory=True))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Real Windows junction creation")
+def test_queued_folder_replaced_by_junction_is_not_entered(browser, media, outside, monkeypatch):
+    monkeypatch.setattr(webui_paths, "_get_browse_roots", lambda: [str(media), str(outside)])
+
+    def junction(link, target):
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)  # noqa: S603,S607
+
+    _replace_and_search(browser, media, outside, junction)
+
+
+def test_queued_folder_that_became_hidden_is_not_entered(browser, media, monkeypatch):
+    index, root = _queue_nested_frontier(media)
+    sub = Path(root) / "Lib" / "Sub"
+    original = webui_paths._is_hidden_browse_entry
+    monkeypatch.setattr(webui_paths, "_is_hidden_browse_entry", lambda entry: Path(entry) == sub or original(entry))
+    assert browse_routes._search_indexes.get(root) is index
+    assert names(search(browser, "movie")) == []
+
+
+def test_overflow_listings_stay_request_local(browser, media, monkeypatch):
+    for number in range(100):
+        (media / f"movie {number:03d}.mkv").touch()
+    expected = search(browser, "movie", max_results=500)
+    assert len(expected["items"]) == 100
+    browse_routes.clear_browse_search_cache()
+    monkeypatch.setattr(browse_routes, "_SEARCH_INDEX_MAX_ENTRIES", 2)
+    for _ in range(2):
+        assert search(browser, "movie", max_results=500) == expected
+        assert browse_routes._search_index_entries == 0
+        index = browse_routes._search_indexes[str(media.resolve())]
+        assert index.frozen
+        assert index.records == []
+        assert index.pending == {}
