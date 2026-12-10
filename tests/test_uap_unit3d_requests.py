@@ -287,6 +287,28 @@ def test_tracker_request_records_highest_bounty_match(monkeypatch: pytest.Monkey
     assert [entry["url"] for entry in saved] == ["https://alpha.example.invalid/requests/2"]
 
 
+@pytest.mark.parametrize(
+    ("rows", "expected_id"),
+    [
+        pytest.param([_row(1, "Fictional Film 2160p", 9000, resolution_id=1), _row(2, "Fictional Film 1080p", 100)], 2, id="exact-beats-higher-bounty-partial"),
+        pytest.param(
+            [_row(1, "Fictional Film 2160p", 9000, resolution_id=1), _row(2, "Fictional Film 1080p", 100), _row(3, "Fictional Film 1080p", "400.00")],
+            3,
+            id="highest-bounty-exact-wins",
+        ),
+        pytest.param([_row(1, "Fictional Film 2160p", 300, resolution_id=1), _row(2, "Fictional Film 2160p", 9000, resolution_id=1)], 2, id="highest-bounty-partial-without-exact"),
+    ],
+)
+def test_tracker_request_prefers_exact_over_higher_bounty_partial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: Callable[[Handler], list[httpx.Request]], rows: list[dict[str, Any]], expected_id: int
+) -> None:
+    calls(lambda _req: httpx.Response(200, json={"data": rows}))
+
+    asyncio.run(_setup(monkeypatch).tracker_request(_movie_meta(tmp_path), "ALPHA"))
+
+    saved = json.loads((tmp_path / "tmp" / "ALPHA_request_results.json").read_text(encoding="utf-8"))
+    assert [entry["url"] for entry in saved] == [f"https://alpha.example.invalid/requests/{expected_id}"]
+
 def test_tracker_request_skips_unsupported_tracker_on_later_items(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: Callable[[Handler], list[httpx.Request]]) -> None:
     seen = calls(lambda req: httpx.Response(405) if req.url.host.startswith("charlie") else httpx.Response(200, json={"data": []}))
     setup = _setup(monkeypatch)

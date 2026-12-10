@@ -909,6 +909,10 @@ class TrackerSetup:
             existing_uuids = {str(entry.get("uuid")) for entry in request_data}
             uuid_value = meta.uuid
             uuid_str = uuid_value if uuid_value is not None else ""
+            # `requests` is bounty-sorted, so the first exact (else partial) match seen is the
+            # highest-bounty one in its group; an exact match always wins over a partial one.
+            best_exact: dict[str, Any] | None = None
+            best_partial: dict[str, Any] | None = None
 
             for each in requests:
                 type_name = False
@@ -966,8 +970,8 @@ class TrackerSetup:
                                 logger.info(f"[bold yellow]Request desc:[/bold yellow] {api_description[:100]}")
                                 logger.info("")
 
-                            if uuid_str and uuid_str not in existing_uuids:
-                                request_entry = {
+                            if best_exact is None:
+                                best_exact = {
                                     "uuid": uuid_str,
                                     "path": meta.path,
                                     "url": new_url,
@@ -976,8 +980,6 @@ class TrackerSetup:
                                     "description": api_description,
                                     "claimed": api_claimed,
                                 }
-                                request_data.append(request_entry)
-                                existing_uuids.add(uuid_str)
                         elif meta.category == "TV" and season and episode and type_name and resolution and not api_claimed:
                             logger.info(
                                 f"[bold blue]Found exact request match on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{bounty_text}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
@@ -991,8 +993,8 @@ class TrackerSetup:
                                 logger.info(f"[bold yellow]Request desc:[/bold yellow] {api_description[:100]}")
                                 logger.info("")
 
-                            if uuid_str and uuid_str not in existing_uuids:
-                                request_entry: dict[str, Any] = {
+                            if best_exact is None:
+                                best_exact = {
                                     "uuid": uuid_str,
                                     "path": meta.path,
                                     "url": new_url,
@@ -1001,8 +1003,6 @@ class TrackerSetup:
                                     "description": api_description,
                                     "claimed": api_claimed,
                                 }
-                                request_data.append(request_entry)
-                                existing_uuids.add(uuid_str)
                         else:
                             logger.info(
                                 f"[bold blue]Found request on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{bounty_text}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
@@ -1016,8 +1016,8 @@ class TrackerSetup:
                             logger.info(f"[bold green]Request desc: {api_description[:100]}[/bold green]")
                             logger.info("")
 
-                            if not api_claimed and uuid_str and uuid_str not in existing_uuids:
-                                request_entry = {
+                            if not api_claimed and best_partial is None:
+                                best_partial = {
                                     "uuid": uuid_str,
                                     "path": meta.path,
                                     "url": new_url,
@@ -1027,8 +1027,6 @@ class TrackerSetup:
                                     "claimed": api_claimed,
                                     "match_type": "partial",
                                 }
-                                request_data.append(request_entry)
-                                existing_uuids.add(uuid_str)
                 else:
                     unclaimed = each.get("status") == 1
                     internal = each.get("internal") == 1
@@ -1126,6 +1124,11 @@ class TrackerSetup:
                             logger.info("[bold red]Request is internal only[/bold red]")
                         logger.info(f"[bold yellow]{api_name}[/bold yellow] - {each.get('url')}")
                         logger.info("")
+
+            best_match = best_exact or best_partial
+            if best_match is not None and uuid_str and uuid_str not in existing_uuids:
+                request_data.append(best_match)
+                existing_uuids.add(uuid_str)
 
             # Save all logged requests to file
             if request_data:
