@@ -1,0 +1,354 @@
+# ruff: noqa: S101
+"""Browse search speedups keep the walk's results, budget and safety checks."""
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+import web_ui.extensions as webui_extensions
+import web_ui.paths as webui_paths
+import web_ui.routes.browse as browse_routes
+import web_ui.security as webui_security
+import web_ui.server as server
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache():
+    browse_routes.clear_browse_search_cache()
+    yield
+    browse_routes.clear_browse_search_cache()
+
+
+@pytest.fixture
+def media(tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
+def browser(media, monkeypatch):
+    monkeypatch.setattr(webui_paths, "_get_browse_roots", lambda: [str(media)])
+    monkeypatch.setattr(webui_security, "_is_authenticated", lambda: True)
+    monkeypatch.setattr(webui_security, "_verify_csrf_header", lambda: True)
+    monkeypatch.setattr(webui_security, "_verify_same_origin", lambda: True)
+    monkeypatch.setattr(webui_extensions.limiter, "enabled", False)
+    return server.app.test_client()
+
+
+@pytest.fixture
+def scans(monkeypatch):
+    """Record every directory enumeration, from any thread."""
+    visited: list[Path] = []
+    lock = threading.Lock()
+    original = os.scandir
+
+    def record(path):
+        with lock:
+            visited.append(Path(path))
+        return original(path)
+
+    monkeypatch.setattr(os, "scandir", record)
+    return visited
+
+
+def search(browser, q, **params):
+    response = browser.get("/api/browse_search", query_string={"q": q, **params})
+    assert response.status_code == 200, response.json
+    return response.json
+
+
+def names(result):
+    return [item["name"] for item in result["items"]]
+
+
+def reference_matches(query, name):
+    """The pre-optimisation matcher: whole-word ordered subsequence."""
+    split = webui_paths._BROWSE_SEARCH_SEP_RE.split
+    query_tokens = [t for t in split(query.lower()) if t]
+    name_tokens = [t for t in split(name.lower()) if t]
+    position = 0
+    for token in query_tokens:
+        while position < len(name_tokens) and name_tokens[position] != token:
+            position += 1
+        if position == len(name_tokens):
+            return False
+        position += 1
+    return True
+
+
+def build_library(root, shows=6, seasons=3, episodes=8):
+    for show in range(shows):
+        for season in range(1, seasons + 1):
+            folder = root / f"Fictional Show {show:02d}" / f"Season {season:02d}"
+            folder.mkdir(parents=True)
+            for episode in range(1, episodes + 1):
+                (folder / f"Fictional.Show.{show:02d}.S{season:02d}E{episode:02d}.1080p.WEB-DL.mkv").touch()
+                (folder / f"Fictional.Show.{show:02d}.S{season:02d}E{episode:02d}.nfo").touch()
+
+
+NAMES = [
+    "Movie.2020.1080p.mkv",
+    "movie-2020_remux.mkv",
+    "2020 Movie.mkv",
+    "Moviestar 2020.mkv",
+    "The Movie (2020).mkv",
+    "movie..2020...mkv",
+    "MOVIE_2020.txt",
+    "unrelated.mkv",
+    "movie 20201.mkv",
+]
+
+
+@pytest.mark.parametrize("query", ["movie 2020", "Movie", "2020", "movie.2020.mkv", "star", "(2020)"])
+def test_prefilter_keeps_whole_word_ordered_matching(browser, media, query):
+    for name in NAMES:
+        (media / name).touch()
+    expected = sorted((n for n in NAMES if reference_matches(query, n)), key=str.lower)
+    assert names(search(browser, query, max_results=500)) == expected
+
+
+def test_folders_sort_before_files_and_desc_filter(browser, media):
+    (media / "b movie").mkdir()
+    (media / "A Movie").mkdir()
+    (media / "b movie" / "a movie.mkv").touch()
+    (media / "b movie" / "c movie.nfo").touch()
+    (media / "movie.txt").touch()
+    assert names(search(browser, "movie")) == ["A Movie", "b movie", "a movie.mkv", "c movie.nfo", "movie.txt"]
+    assert names(search(browser, "movie", filter="desc")) == ["A Movie", "b movie", "c movie.nfo", "movie.txt"]
+
+
+def test_hidden_entries_are_excluded_and_not_entered(browser, media, scans):
+    for name in [".hidden", "$RECYCLE.BIN", "System Volume Information"]:
+        (media / name).mkdir()
+        (media / name / "movie inside.mkv").touch()
+    (media / ".movie.mkv").touch()
+    (media / "movie.mkv").touch()
+    assert names(search(browser, "movie")) == ["movie.mkv"]
+    assert scans == [media]
+    # Cached listings keep the same exclusions.
+    assert names(search(browser, "movie")) == ["movie.mkv"]
+
+
+def test_scope_confines_results(browser, media):
+    (media / "A" / "movie").mkdir(parents=True)
+    (media / "B" / "movie").mkdir(parents=True)
+    # Warm the whole-root index first; the scope must not reuse it.
+    assert len(search(browser, "movie")["items"]) == 2
+    result = search(browser, "movie", path=str(media / "A"))
+    assert [item["path"] for item in result["items"]] == [str(media / "A" / "movie")]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Real Windows junction creation")
+def test_junctions_are_listed_but_not_descended(browser, media, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "movie secret.mkv").touch()
+    (media / "Movie").mkdir()
+    (media / "Movie" / "movie.mkv").touch()
+    escaping = media / "movie escape"
+    internal = media / "movie alias"
+    for link, target in [(escaping, outside), (internal, media / "Movie")]:
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)  # noqa: S603,S607
+    try:
+        for _ in range(2):  # cold, then cached
+            paths = [item["path"] for item in search(browser, "movie")["items"]]
+            assert str(internal) in paths
+            assert not any(Path(p).is_relative_to(escaping) for p in paths)
+            assert str(internal / "movie.mkv") not in paths
+    finally:
+        escaping.rmdir()
+        internal.rmdir()
+
+
+def test_symlinks_are_not_descended(browser, media, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "movie secret.mkv").touch()
+    link = media / "movie link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Creating symlinks requires OS permission")
+    for _ in range(2):
+        paths = [item["path"] for item in search(browser, "movie")["items"]]
+        assert not any(Path(p).is_relative_to(link) for p in paths)
+
+
+def test_refined_query_reuses_listings_without_rescanning(browser, media, scans):
+    build_library(media)
+    cold = search(browser, "fictional show", max_results=500)
+    assert scans
+    scans.clear()
+    refined = search(browser, "fictional show 03 s02e04", max_results=500)
+    assert scans == []
+    assert names(refined) == ["Fictional.Show.03.S02E04.1080p.WEB-DL.mkv", "Fictional.Show.03.S02E04.nfo"]
+    assert search(browser, "fictional show", max_results=500) == cold
+    assert scans == []
+
+
+def test_cached_results_equal_uncached_results(browser, media, monkeypatch):
+    build_library(media)
+    queries = ["fictional", "show 02", "s01e03", "season 02", "1080p web dl", "nomatch"]
+    for limit in [5, 50, 500]:
+        cached = [search(browser, q, max_results=limit) for q in queries]
+        uncached = []
+        for q in queries:
+            browse_routes.clear_browse_search_cache()
+            uncached.append(search(browser, q, max_results=limit))
+        assert cached == uncached
+
+
+def test_budget_stopped_search_resumes_with_identical_results(browser, media, monkeypatch, scans):
+    build_library(media, shows=8, seasons=2, episodes=4)
+    monkeypatch.setattr(webui_paths, "_BROWSE_SEARCH_FOLDER_SCAN_DIRS", 2)
+    broad = search(browser, "fictional", max_results=5)
+    assert broad["truncated"] is True
+    partial = len(scans)
+    scans.clear()
+    assert search(browser, "fictional", max_results=5) == broad
+    assert scans == []
+    # A narrower query must walk further; it continues from the saved frontier.
+    narrow = search(browser, "show 07 s02e04", max_results=5)
+    browse_routes.clear_browse_search_cache()
+    assert search(browser, "show 07 s02e04", max_results=5) == narrow
+    assert names(narrow) == ["Fictional.Show.07.S02E04.1080p.WEB-DL.mkv", "Fictional.Show.07.S02E04.nfo"]
+    assert partial < 1 + 8 + 16
+
+
+def test_root_change_invalidates_cache(browser, media, scans):
+    (media / "movie one.mkv").touch()
+    assert names(search(browser, "movie")) == ["movie one.mkv"]
+    (media / "movie two.mkv").touch()
+    os.utime(media, ns=(0, os.stat(media).st_mtime_ns + 1_000_000_000))
+    scans.clear()
+    assert names(search(browser, "movie")) == ["movie one.mkv", "movie two.mkv"]
+    assert scans == [media]
+
+
+def test_ttl_expiry_and_clear_invalidate_cache(browser, media, scans, monkeypatch):
+    nested = media / "Folder"
+    nested.mkdir()
+    (nested / "movie one.mkv").touch()
+    clock = [1000.0]
+    monkeypatch.setattr(browse_routes.time, "monotonic", lambda: clock[0])
+    assert names(search(browser, "movie")) == ["movie one.mkv"]
+    # A nested addition does not touch the root's mtime: served from cache...
+    (nested / "movie two.mkv").touch()
+    scans.clear()
+    assert names(search(browser, "movie")) == ["movie one.mkv"]
+    assert scans == []
+    # ...until the TTL lapses.
+    clock[0] += browse_routes._SEARCH_INDEX_TTL_SECONDS + 1
+    assert names(search(browser, "movie")) == ["movie one.mkv", "movie two.mkv"]
+    assert scans
+    (nested / "movie three.mkv").touch()
+    browse_routes.clear_browse_search_cache()
+    assert names(search(browser, "movie")) == ["movie one.mkv", "movie three.mkv", "movie two.mkv"]
+
+
+def test_cached_matches_that_vanished_are_dropped(browser, media):
+    folder = media / "Folder"
+    (folder / "movie dir").mkdir(parents=True)
+    (folder / "movie.mkv").touch()
+    assert names(search(browser, "movie")) == ["movie dir", "movie.mkv"]
+    (folder / "movie.mkv").unlink()
+    shutil.rmtree(folder / "movie dir")
+    assert names(search(browser, "movie")) == []
+
+
+def test_cached_matches_are_still_validated(browser, media, monkeypatch):
+    (media / "movie allowed.mkv").touch()
+    (media / "movie blocked.mkv").touch()
+    assert len(search(browser, "movie")["items"]) == 2
+    original = webui_paths._assert_safe_resolved_path
+
+    def validate(path):
+        if Path(path).name == "movie blocked.mkv":
+            raise ValueError("Path outside allowed roots")
+        return original(path)
+
+    monkeypatch.setattr(webui_paths, "_assert_safe_resolved_path", validate)
+    assert names(search(browser, "movie")) == ["movie allowed.mkv"]
+
+
+def test_unreadable_folder_is_skipped_and_not_cached(browser, media, monkeypatch, scans):
+    (media / "Locked").mkdir()
+    (media / "Locked" / "movie.mkv").touch()
+    (media / "movie top.mkv").touch()
+    record = os.scandir
+    failures = [media / "Locked"]
+
+    def flaky(path):
+        if failures and Path(path) == failures[0]:
+            failures.pop()
+            raise PermissionError("Test denial")
+        return record(path)
+
+    monkeypatch.setattr(os, "scandir", flaky)
+    assert names(search(browser, "movie")) == ["movie top.mkv"]
+    assert names(search(browser, "movie")) == ["movie top.mkv", "movie.mkv"]
+
+
+def test_index_memory_is_bounded(browser, media, monkeypatch, scans):
+    build_library(media)
+    queries = ["fictional", "s02e05", "show 04 season 03"]
+    expected = [search(browser, q, max_results=500) for q in queries]
+    browse_routes.clear_browse_search_cache()
+    assert browse_routes._search_index_entries == 0
+    monkeypatch.setattr(browse_routes, "_SEARCH_INDEX_MAX_ENTRIES", 60)
+    for _ in range(2):
+        assert [search(browser, q, max_results=500) for q in queries] == expected
+        assert 0 < browse_routes._search_index_entries <= 60
+    index = browse_routes._search_indexes[str(media.resolve())]
+    assert index.frozen and not index.complete
+    # Listings past the cap are rescanned rather than stored.
+    scans.clear()
+    search(browser, "fictional", max_results=500)
+    assert scans
+
+
+def test_cached_roots_are_bounded(browser, media, monkeypatch):
+    monkeypatch.setattr(browse_routes, "_SEARCH_INDEX_MAX_ROOTS", 2)
+    folders = [media / f"Folder {i}" for i in range(4)]
+    for folder in folders:
+        folder.mkdir()
+        (folder / "movie.mkv").touch()
+    for folder in folders:
+        assert names(search(browser, "movie", path=str(folder))) == ["movie.mkv"]
+    assert list(browse_routes._search_indexes) == [str(f.resolve()) for f in folders[-2:]]
+
+
+def test_prefetch_does_not_change_results(browser, media, monkeypatch):
+    build_library(media, shows=10, seasons=4, episodes=3)
+    queries = ["fictional", "season 03", "s04e02", "nfo"]
+    for limit in [3, 40, 500]:
+        monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 8)
+        browse_routes.clear_browse_search_cache()
+        parallel = [search(browser, q, max_results=limit) for q in queries]
+        monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 0)
+        sequential = []
+        for q in queries:
+            browse_routes.clear_browse_search_cache()
+            sequential.append(search(browser, q, max_results=limit))
+        assert parallel == sequential
+
+
+def test_multiple_roots_keep_root_order_and_budget(browser, media, tmp_path, monkeypatch):
+    second = tmp_path / "second"
+    second.mkdir()
+    for index in range(30):
+        (media / f"movie {index}.mkv").touch()
+    for index in range(10):
+        (second / f"movie {index}").mkdir()
+    monkeypatch.setattr(webui_paths, "_get_browse_roots", lambda: [str(media), str(second)])
+    for _ in range(2):
+        result = search(browser, "movie", max_results=20)
+        assert len(result["items"]) == 20
+        assert sum(item["type"] == "folder" for item in result["items"]) == 10
+        assert result["truncated"] is True

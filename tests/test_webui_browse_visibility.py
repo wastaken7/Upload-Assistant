@@ -76,14 +76,13 @@ def test_listing_and_search_hide_system_entries_and_do_not_descend_into_them(bro
     assert response.json["count"] == 3
 
     visited = []
-    original_walk = os.walk
+    original_scandir = os.scandir
 
-    def tracked_walk(*args, **kwargs):
-        for result in original_walk(*args, **kwargs):
-            visited.append(Path(result[0]).name)
-            yield result
+    def tracked_scandir(path):
+        visited.append(Path(path).name)
+        return original_scandir(path)
 
-    monkeypatch.setattr(os, "walk", tracked_walk)
+    monkeypatch.setattr(os, "scandir", tracked_scandir)
     response = browser.get("/api/browse_search", query_string={"q": "Fictional", "filter": file_filter})
     assert response.status_code == 200
     assert {item["name"] for item in response.json["items"]} == {"Fictional Folder", "Fictional Child.txt", "Fictional Visible.txt"}

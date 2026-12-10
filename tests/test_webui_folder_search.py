@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import web_ui.paths as webui_paths
+import web_ui.routes.browse as browse_routes
 from tests.test_webui_browse_limits import HEADERS, browser  # noqa: F401
 
 
@@ -20,17 +21,17 @@ def test_scope_walks_only_selected_folder(browser, monkeypatch):
     (child / "nested").mkdir(parents=True)
     (child / "nested" / "movie.mkv").touch()
     visited = []
-    walk = os.walk
+    scandir = os.scandir
 
-    def record(path, **kwargs):
+    def record(path):
         visited.append(Path(path))
-        yield from walk(path, **kwargs)
+        return scandir(path)
 
-    monkeypatch.setattr(os, "walk", record)
+    monkeypatch.setattr(os, "scandir", record)
     response = search(browser, path=str(child))
     assert response.status_code == 200
     assert [item["path"] for item in response.json["items"]] == [str(child / "nested" / "movie.mkv")]
-    assert visited == [child]
+    assert set(visited) == {child, child / "nested"}
 
 
 @pytest.mark.parametrize("limit", [None, 150, 900])
@@ -60,7 +61,7 @@ def test_invalid_scope_does_not_walk(browser, monkeypatch, tmp_path, scope):
     def no_walk(*args, **kwargs):
         pytest.fail("Invalid scope must not start a filesystem walk")
 
-    monkeypatch.setattr(os, "walk", no_walk)
+    monkeypatch.setattr(browse_routes, "_scan_search_dir", no_walk)
     assert search(browser, path=values[scope]).status_code == 400
 
 
@@ -189,15 +190,14 @@ def test_linked_scope_can_target_another_configured_root(browser, monkeypatch, t
         except OSError:
             pytest.skip("Creating symlinks requires OS permission")
     monkeypatch.setenv("UA_BROWSE_ROOTS", f"{root},{other}")
-    walk = os.walk
+    scandir = os.scandir
     visited = []
 
-    def record(path, **kwargs):
-        for entry in walk(path, **kwargs):
-            visited.append(Path(entry[0]))
-            yield entry
+    def record(path):
+        visited.append(Path(path))
+        return scandir(path)
 
-    monkeypatch.setattr(os, "walk", record)
+    monkeypatch.setattr(os, "scandir", record)
     try:
         assert str(link) in [item["path"] for item in search(browser).json["items"]]
         visited.clear()
@@ -219,12 +219,12 @@ def test_scope_link_outside_configured_roots_is_not_accepted(browser, monkeypatc
         link.symlink_to(root, target_is_directory=True)
     except OSError:
         pytest.skip("Creating symlinks requires OS permission")
-    monkeypatch.setattr(os, "walk", lambda *a, **k: pytest.fail("Outside scope must not walk"))
+    monkeypatch.setattr(browse_routes, "_scan_search_dir", lambda *a, **k: pytest.fail("Outside scope must not walk"))
     assert search(browser, path=str(link)).status_code == 400
 
 
 def test_relative_scope_is_rejected(browser, monkeypatch):
-    monkeypatch.setattr(os, "walk", lambda *a, **k: pytest.fail("Relative scope must not walk"))
+    monkeypatch.setattr(browse_routes, "_scan_search_dir", lambda *a, **k: pytest.fail("Relative scope must not walk"))
     assert search(browser, path="Movie").status_code == 400
 
 
@@ -248,7 +248,7 @@ def test_full_results_stop_after_folder_scan_budget(browser, monkeypatch, budget
     items = response.json["items"]
     assert len(items) == 100
     assert response.json["truncated"] is True
-    # os.walk scans before yielding: count actual enumerations, not loop bodies.
+    # Directories are listed before they are searched: count actual enumerations.
     assert len(visited) == 1 + budget
     assert visited[0] == root
     assert items[0]["name"] == "Movie" and items[0]["type"] == "folder"
