@@ -798,7 +798,7 @@ async def test_video_retake_preserves_original_until_replacement_is_valid(monkey
     meta = Meta(category="MOVIE", base_dir=str(tmp_path), uuid="video-retake", screens=1, image_list=[], retake=False, debug=False, ffdebug=False)
     await takescreens.screenshots(str(source), "Video", "video-retake", str(tmp_path), meta, cleanup_after_capture=False)
 
-    assert len(attempts) == (1 if retry_succeeds else 25)
+    assert len(attempts) == (1 if retry_succeeds else 9)
     assert original.read_bytes() == (b"y" * 80000 if retry_succeeds else b"x" * 50000)
     assert not Path(attempts[0]).exists()
     assert registered == ([str(original)] if retry_succeeds else [])
