@@ -56,7 +56,7 @@ dependencies = [
     "psutil==7.2.2",
     "pycountry==26.2.16",
     "pyimgbox==1.0.7",
-    "pymupdf==1.28.2",
+    "pymupdf-lite==2.2",
     "pyotp==2.10.0",
     "pywinpty==3.1.2 ; sys_platform == 'win32'",
     "qbittorrent-api==2026.10.1",

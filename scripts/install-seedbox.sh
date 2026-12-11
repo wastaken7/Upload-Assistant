@@ -157,6 +157,29 @@ install_dependencies() {
     log "Installing Upload Assistant dependencies"
     pip install -r requirements.txt
 
+    replace_full_pymupdf
+}
+
+# PyMuPDF now comes from pymupdf-lite. Both packages install the same pymupdf
+# module, so a kept .venv that still has the old pymupdf must drop it and
+# reinstall pymupdf-lite to restore the files the uninstall removed.
+# The pymupdf-lite metadata survives that uninstall, so pip alone cannot tell
+# that the module is gone. Check the import too, so a rerun after an
+# interrupted migration (uninstall done, reinstall failed) still repairs it.
+replace_full_pymupdf() {
+    local lite_requirement
+    lite_requirement="$(grep -E '^pymupdf-lite==' requirements.txt || true)"
+    if [ -z "$lite_requirement" ]; then
+        return 0
+    fi
+    if python -m pip show pymupdf >/dev/null 2>&1; then
+        log "Removing pymupdf; ${lite_requirement} provides the pymupdf module"
+        python -m pip uninstall -y pymupdf
+    elif python -c 'from pymupdf import open' >/dev/null 2>&1; then
+        return 0
+    fi
+    log "Reinstalling ${lite_requirement}"
+    python -m pip install --force-reinstall --no-deps "$lite_requirement"
 }
 
 write_runner() {
