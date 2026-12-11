@@ -169,12 +169,28 @@ class TvmazeManager:
         base_dir: str = "",
         config: dict[str, Any] | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
-        """Sync function to make the request inside ThreadPoolExecutor."""
+        """Fetch a TVmaze endpoint (cached); None on 404/HTTP errors, {} on network errors."""
+        data, _not_found = await self._fetch_tvmaze(url, params, base_dir, config)
+        return data
+
+    async def _fetch_tvmaze(
+        self,
+        url: str,
+        params: dict[str, Any],
+        base_dir: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | list[dict[str, Any]] | None, bool]:
+        """Fetch a TVmaze endpoint and report whether it was an explicit 404 Not Found.
+
+        Returns ``(data, not_found)``. ``not_found`` is True only when TVmaze answered 404
+        (live or via the negative cache), never for transient HTTP or network failures.
+        """
         cache_key = json.dumps({"url": url, "params": params}, sort_keys=True, default=str)
         cache = cache_for(base_dir, config)
         cached = await cache.get("tvmaze", "response", cache_key)
         if not is_cache_miss(cached) and (cached is None or isinstance(cached, (dict, list))):
-            return cast(dict[str, Any] | list[dict[str, Any]] | None, cached)
+            # Only 404 responses are cached as None, so a cached None means Not Found.
+            return cast(dict[str, Any] | list[dict[str, Any]] | None, cached), cached is None
         try:
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 resp = await client.get(url, params=params, timeout=10)
@@ -182,21 +198,80 @@ class TvmazeManager:
                     data: object = resp.json()
                     if _is_obj_dict(data):
                         await cache.set("tvmaze", "response", cache_key, data)
-                        return cast(dict[str, Any], data)
+                        return cast(dict[str, Any], data), False
                     if _is_obj_list(data):
                         result = [cast(dict[str, Any], item) for item in data if isinstance(item, dict)]
                         await cache.set("tvmaze", "response", cache_key, result, negative=not bool(result))
-                        return result
-                    return None
+                        return result, False
+                    return None, False
                 if resp.status_code == 404:
                     await cache.set("tvmaze", "response", cache_key, None, negative=True)
-                    return None
-                return None
+                    return None, True
+                logger.info(f"[ERROR] TVmaze API error: {resp.status_code}", extra={"markup": False})
+                return None, False
         except httpx.HTTPStatusError as e:
             logger.info(f"[ERROR] TVmaze API error: {e.response.status_code}", extra={"markup": False})
         except httpx.RequestError as e:
             logger.info(f"[ERROR] Network error while accessing TVmaze: {e}", extra={"markup": False})
-        return cast(dict[str, Any], {})
+        return cast(dict[str, Any], {}), False
+
+    async def _resolve_show_data(
+        self,
+        episode_data: dict[str, Any],
+        base_dir: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        embedded = episode_data.get("_embedded")
+        if isinstance(embedded, dict):
+            embedded_show = embedded.get("show")
+            if isinstance(embedded_show, dict):
+                return cast(dict[str, Any], embedded_show)
+
+        links = episode_data.get("_links")
+        if isinstance(links, dict):
+            show_link = links.get("show")
+            if isinstance(show_link, dict) and "href" in show_link:
+                show_url = str(show_link["href"])
+                show_name = show_link.get("name", "")
+                show_resp = await self._make_tvmaze_request(show_url, {}, base_dir, config)
+                if isinstance(show_resp, dict) and show_resp:
+                    return show_resp
+                return {"name": show_name}
+        return {}
+
+    @staticmethod
+    def _format_episode_data(
+        episode_data: dict[str, Any],
+        show_data: dict[str, Any],
+        default_season: int = 0,
+        default_episode: int = 0,
+    ) -> dict[str, Any]:
+        summary = episode_data.get("summary") or ""
+        if summary:
+            summary = str(summary).replace("<p>", "").replace("</p>", "").strip()
+
+        series_summary = show_data.get("summary") or ""
+        if series_summary:
+            series_summary = str(series_summary).replace("<p>", "").replace("</p>", "").strip()
+
+        links_show = episode_data.get("_links", {}).get("show", {}) if isinstance(episode_data.get("_links"), dict) else {}
+        ep_image = episode_data.get("image") if isinstance(episode_data.get("image"), dict) else None
+        show_image = show_data.get("image") if isinstance(show_data.get("image"), dict) else None
+
+        return {
+            "episode_name": episode_data.get("name", ""),
+            "overview": summary,
+            "season_number": episode_data.get("season", default_season),
+            "episode_number": episode_data.get("number", default_episode),
+            "air_date": episode_data.get("airdate", ""),
+            "runtime": episode_data.get("runtime", 0),
+            "series_name": show_data.get("name", links_show.get("name", "") if isinstance(links_show, dict) else ""),
+            "series_overview": series_summary,
+            "image": ep_image.get("original", None) if ep_image else None,
+            "image_medium": ep_image.get("medium", None) if ep_image else None,
+            "series_image": show_image.get("original", None) if show_image else None,
+            "series_image_medium": show_image.get("medium", None) if show_image else None,
+        }
 
     async def get_tvmaze_episode_data(
         self,
@@ -206,64 +281,34 @@ class TvmazeManager:
         meta: Meta | None = None,
     ) -> dict[str, Any] | None:
         url = f"https://api.tvmaze.com/shows/{tvmaze_id}/episodebynumber"
-        params = {"season": season, "number": episode}
+        params: dict[str, Any] = {"season": season, "number": episode, "embed": "show"}
+        base_dir = meta.base_dir if meta is not None else ""
 
         try:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
-                response = await client.get(url, params=params, timeout=10.0)
-                response.raise_for_status()
-                data = response.json()
+            data, not_found = await self._fetch_tvmaze(url, params, base_dir=base_dir)
 
-                if data:
-                    # Get show data for additional information
-                    show_data: dict[str, Any] = {}
-                    if "show" in data.get("_links", {}) and "href" in data["_links"]["show"]:
-                        show_url = data["_links"]["show"]["href"]
-                        show_name = data["_links"]["show"].get("name", "")
+            if isinstance(data, dict) and data:
+                show_data = await self._resolve_show_data(data, base_dir=base_dir)
+                return self._format_episode_data(data, show_data, default_season=season, default_episode=episode)
 
-                        show_response = await client.get(show_url, timeout=10.0)
-                        show_data = show_response.json() if show_response.status_code == 200 else {"name": show_name}
-
-                    # Clean HTML tags from summary
-                    summary = data.get("summary", "")
-                    if summary:
-                        summary = summary.replace("<p>", "").replace("</p>", "").strip()
-
-                    # Format the response in a consistent structure
-                    return {
-                        "episode_name": data.get("name", ""),
-                        "overview": summary,
-                        "season_number": data.get("season", season),
-                        "episode_number": data.get("number", episode),
-                        "air_date": data.get("airdate", ""),
-                        "runtime": data.get("runtime", 0),
-                        "series_name": show_data.get("name", data.get("_links", {}).get("show", {}).get("name", "")),
-                        "series_overview": show_data.get("summary", "").replace("<p>", "").replace("</p>", "").strip(),
-                        "image": data.get("image", {}).get("original", None) if data.get("image") else None,
-                        "image_medium": data.get("image", {}).get("medium", None) if data.get("image") else None,
-                        "series_image": show_data.get("image", {}).get("original", None) if show_data.get("image") else None,
-                        "series_image_medium": show_data.get("image", {}).get("medium", None) if show_data.get("image") else None,
-                    }
-
-                logger.info(f"[yellow]No episode data found for S{season:02d}E{episode:02d}[/yellow]")
-                return None
-
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code == 404 and meta is not None:
+            # Only fall back to the date lookup on an explicit 404. Transient failures
+            # (5xx, 429, network errors) could otherwise pick the wrong episode when
+            # several episodes share an airdate.
+            if not_found and meta is not None:
                 logger.info("[yellow]Episode not found using season/episode, trying date-based lookup...[/yellow]")
 
                 # Try to get airdate from meta data
                 airdate = None
 
                 # First priority: manual_date
-                if meta and meta.manual_date:
+                if meta.manual_date:
                     manual_date = meta.manual_date
                     if isinstance(manual_date, str):
                         airdate = manual_date
                     logger.debug(f"[cyan]Using manual_date: {airdate}[/cyan]")
 
                 # Second priority: find airdate from tvdb_episode_data using tvdb_episode_id
-                elif meta and meta.tvdb_episode_id and meta.tvdb_episode_data:
+                elif meta.tvdb_episode_id and meta.tvdb_episode_data:
                     tvdb_episode_id = meta.tvdb_episode_id
                     tvdb_data = meta.tvdb_episode_data
 
@@ -290,70 +335,33 @@ class TvmazeManager:
                 # Try date-based lookup if we have an airdate
                 if isinstance(airdate, str) and airdate:
                     logger.debug(f"[cyan]Attempting TVMaze lookup by date: {airdate}[/cyan]")
-                    return await self.get_tvmaze_episode_data_by_date(tvmaze_id, airdate)
+                    return await self.get_tvmaze_episode_data_by_date(tvmaze_id, airdate, base_dir=base_dir)
                 logger.debug("[yellow]No airdate available for fallback lookup[/yellow]")
                 return None
+
+            logger.info(f"[yellow]No episode data found for S{season:02d}E{episode:02d}[/yellow]")
             return None
-        except httpx.RequestError as e:
-            logger.info(f"[red]TVMaze Request error occurred: {e}[/red]")
-            return None
+
         except Exception as e:
             logger.info(f"[red]TVMaze Error fetching TVMaze episode data: {e}[/red]")
             return None
 
-    async def get_tvmaze_episode_data_by_date(self, tvmaze_id: int, airdate: str) -> dict[str, Any] | None:
+    async def get_tvmaze_episode_data_by_date(self, tvmaze_id: int, airdate: str, base_dir: str = "") -> dict[str, Any] | None:
         url = f"https://api.tvmaze.com/shows/{tvmaze_id}/episodesbydate"
-        params = {"date": airdate}
+        params: dict[str, Any] = {"date": airdate, "embed": "show"}
 
         try:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
-                response = await client.get(url, params=params, timeout=10.0)
-                response.raise_for_status()
-                data = response.json()
+            data = await self._make_tvmaze_request(url, params, base_dir=base_dir)
 
-                if data and len(data) > 0:
-                    # Take the first episode from the date (in case multiple episodes aired on same date)
-                    episode_data = data[0]
+            if isinstance(data, list) and len(data) > 0:
+                # Take the first episode from the date (in case multiple episodes aired on same date)
+                episode_data = data[0]
+                show_data = await self._resolve_show_data(episode_data, base_dir=base_dir)
+                return self._format_episode_data(episode_data, show_data)
 
-                    # Get show data for additional information
-                    show_data: dict[str, Any] = {}
-                    if "show" in episode_data.get("_links", {}) and "href" in episode_data["_links"]["show"]:
-                        show_url = episode_data["_links"]["show"]["href"]
-                        show_name = episode_data["_links"]["show"].get("name", "")
-
-                        show_response = await client.get(show_url, timeout=10.0)
-                        show_data = show_response.json() if show_response.status_code == 200 else {"name": show_name}
-
-                    # Clean HTML tags from summary
-                    summary = episode_data.get("summary", "")
-                    if summary:
-                        summary = summary.replace("<p>", "").replace("</p>", "").strip()
-
-                    # Format the response in a consistent structure
-                    return {
-                        "episode_name": episode_data.get("name", ""),
-                        "overview": summary,
-                        "season_number": episode_data.get("season", 0),
-                        "episode_number": episode_data.get("number", 0),
-                        "air_date": episode_data.get("airdate", ""),
-                        "runtime": episode_data.get("runtime", 0),
-                        "series_name": show_data.get("name", episode_data.get("_links", {}).get("show", {}).get("name", "")),
-                        "series_overview": show_data.get("summary", "").replace("<p>", "").replace("</p>", "").strip(),
-                        "image": episode_data.get("image", {}).get("original", None) if episode_data.get("image") else None,
-                        "image_medium": episode_data.get("image", {}).get("medium", None) if episode_data.get("image") else None,
-                        "series_image": show_data.get("image", {}).get("original", None) if show_data.get("image") else None,
-                        "series_image_medium": show_data.get("image", {}).get("medium", None) if show_data.get("image") else None,
-                    }
-
-                logger.info(f"[yellow]No episode data found for date {airdate}[/yellow]")
-                return None
-
-        except httpx.HTTPStatusError as e:
-            logger.info(f"[red]TVMaze HTTP error occurred in episodesbydate: {e.response.status_code} - {e.response.text}[/red]")
+            logger.info(f"[yellow]No episode data found for date {airdate}[/yellow]")
             return None
-        except httpx.RequestError as e:
-            logger.info(f"[red]TVMaze Request error occurred in episodesbydate: {e}[/red]")
-            return None
+
         except Exception as e:
             logger.info(f"[red]TVMaze Error fetching TVMaze episode data by date: {e}[/red]")
             return None

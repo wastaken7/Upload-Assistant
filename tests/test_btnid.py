@@ -48,3 +48,80 @@ def test_btn_metadata_lookup_accepts_configured_api_key_without_length_rule(monk
 
     assert result is not None  # noqa: S101
     assert result[1].imdb_id == 456 and result[1].tvdb_id == 789  # noqa: S101
+
+
+def test_bhd_skips_description_request_when_skip_tracker_descriptions(monkeypatch) -> None:
+    actions: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        actions.append(str(body.get("action")))
+        if body.get("action") == "search":
+            return httpx.Response(
+                200,
+                json={
+                    "status_code": 1,
+                    "success": True,
+                    "results": [
+                        {
+                            "id": 9001,
+                            "name": "Nebula.Drift.2025.1080p.WEB-DL-GROUP",
+                            "description": "1",
+                            "imdb_id": "tt9991010",
+                            "tmdb_id": "movie/999101",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"status_code": 1, "success": True, "result": "Full BHD description"})
+
+    original_client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs))
+
+    meta = Meta(keep_images=False)
+    imdb, tmdb_id = asyncio.run(
+        BtnIdManager.get_bhd_torrents("api-key", "rss-key", meta, skip_tracker_descriptions=True, filename="Nebula.Drift.mkv")
+    )
+
+    assert (imdb, tmdb_id) == (9991010, 999101)  # noqa: S101
+    assert meta.category == "MOVIE"  # noqa: S101
+    assert actions == ["search"]  # noqa: S101
+
+
+def test_bhd_fetches_description_when_not_skipped(monkeypatch) -> None:
+    actions: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        actions.append(str(body.get("action")))
+        if body.get("action") == "search":
+            return httpx.Response(
+                200,
+                json={
+                    "status_code": 1,
+                    "success": True,
+                    "results": [
+                        {
+                            "id": 9002,
+                            "name": "Nebula.Drift.2025.1080p.WEB-DL-GROUP",
+                            "description": 1,
+                            "imdb_id": "tt9991010",
+                            "tmdb_id": "movie/999101",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"status_code": 1, "success": True, "result": "Full BHD description"})
+
+    original_client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs))
+
+    meta = Meta(keep_images=False)
+    imdb, tmdb_id = asyncio.run(
+        BtnIdManager.get_bhd_torrents("api-key", "rss-key", meta, skip_tracker_descriptions=False, filename="Nebula.Drift.mkv")
+    )
+
+    assert (imdb, tmdb_id) == (9991010, 999101)  # noqa: S101
+    assert actions == ["search", "description"]  # noqa: S101

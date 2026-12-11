@@ -134,8 +134,14 @@ class TVDB:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def login(self) -> bool:
+    async def login(self, *, force: bool = False, failed_token: str | None = None) -> bool:
         async with self._login_lock:
+            if self.token:
+                if failed_token is not None:
+                    if self.token != failed_token:
+                        return True
+                elif not force:
+                    return True
             try:
                 resp = await self._client.post("/login", json={"apikey": self.apikey})
                 resp.raise_for_status()
@@ -156,10 +162,11 @@ class TVDB:
                 raise RuntimeError("TVDB authentication failed")
 
         try:
+            used_token = self.token
             resp = await self._client.request(method, endpoint, **kwargs)
             if resp.status_code == 401:
                 logger.debug("[yellow]TVDB token expired. Refreshing...[/yellow]")
-                success = await self.login()
+                success = await self.login(force=True, failed_token=used_token)
                 if not success:
                     raise RuntimeError("TVDB authentication refresh failed")
                 resp = await self._client.request(method, endpoint, **kwargs)
