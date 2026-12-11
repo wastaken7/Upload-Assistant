@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import random
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -45,30 +47,49 @@ def custom_frame_info(clip: Any, options: dict[str, bool], tonemapped: bool = Fa
     return core.std.FrameEval(clip, partial(frame_props, clip=clip), prop_src=clip)
 
 
-def optimize_images(image: str | Path, config: dict[str, Any]) -> None:
-    import platform  # Ensure platform is imported here
+def _load_oxipng() -> Any | None:
+    import platform
 
-    image_path = Path(image)
+    pyver = platform.python_version_tuple()
+    if int(pyver[0]) == 3 and int(pyver[1]) >= 7:
+        import oxipng  # pyright: ignore[reportMissingImports] # pyrefly: ignore [missing-import]
 
-    if config.get("optimize_images", True) and image_path.exists():
-        oxipng: Any | None
-        try:
-            pyver = platform.python_version_tuple()
-            if int(pyver[0]) == 3 and int(pyver[1]) >= 7:
-                import oxipng  # pyright: ignore[reportMissingImports] # pyrefly: ignore [missing-import]
+        return oxipng
+    return None
 
-                oxipng = oxipng
-            else:
-                oxipng = None
-            if oxipng is None:
-                return
-            if image_path.stat().st_size >= 16000000:
-                oxipng.optimize(image, level=6)
-            else:
-                oxipng.optimize(image, level=3)
-        except Exception as e:
-            logger.info(f"Image optimization failed: {e}", extra={"markup": False})
-    return
+
+def _optimize_single_image(image_path: Path, oxipng: Any) -> None:
+    try:
+        level = 6 if image_path.stat().st_size >= 16000000 else 3
+        oxipng.optimize(image_path, level=level)
+    except Exception as e:
+        logger.info(f"Image optimization failed: {e}", extra={"markup": False})
+
+
+def optimize_images(image: str | Path | Iterable[str | Path], config: dict[str, Any]) -> None:
+    if not config.get("optimize_images", True):
+        return
+
+    raw_paths = [image] if isinstance(image, (str, Path)) else list(image)
+    existing_paths = [path for p in raw_paths if (path := Path(p)).exists()]
+    if not existing_paths:
+        return
+
+    try:
+        oxipng = _load_oxipng()
+    except Exception as e:
+        logger.info(f"Image optimization failed: {e}", extra={"markup": False})
+        return
+    if oxipng is None:
+        return
+
+    if len(existing_paths) == 1:
+        _optimize_single_image(existing_paths[0], oxipng)
+        return
+
+    max_workers = min(len(existing_paths), os.cpu_count() or 2, 8)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        list(executor.map(partial(_optimize_single_image, oxipng=oxipng), existing_paths))
 
 
 def vs_screengn(source: str, encode: str | None = None, num: int = 5, dir: str = ".", config: dict[str, Any] | None = None, overlays_enabled: bool = True) -> None:
@@ -172,6 +193,5 @@ def vs_screengn(source: str, encode: str | None = None, num: int = 5, dir: str =
         ScreenGen(enc, dir, "b")
 
     # Optimize images
-    for i in range(1, num + 1):
-        image_path = Path(dir) / f"{str(i).zfill(2)}a.png"
-        optimize_images(image_path, config)
+    image_paths = [Path(dir) / f"{str(i).zfill(2)}a.png" for i in range(1, num + 1)]
+    optimize_images(image_paths, config)

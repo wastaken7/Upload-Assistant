@@ -122,3 +122,92 @@ def test_tracker_override_enables_dynamic_hdr_plot() -> None:
     config = {"DEFAULT": {"add_dynamic_hdr_plot": False}, "TRACKERS": {"TEST": {"add_dynamic_hdr_plot": True}}}
 
     assert dynamic_hdr_plot_enabled(meta, config)  # noqa: S101
+
+
+def test_dual_hdr_extracts_hevc_once_runs_concurrently_and_cleans_temp_artifacts(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import threading
+
+    from src.dynamic_hdr_plot import process_dynamic_hdr_plots
+
+    source = tmp_path / "release.mp4"
+    source.write_bytes(b"mp4")
+    commands: list[list[str]] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def fake_run(command: list[str]) -> None:
+        with lock:
+            commands.append(command)
+        out = Path(command[-1])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if "-f" in command and "hevc" in command:
+            out.write_bytes(b"hevc-stream")
+        elif out.suffix in {".bin", ".json"}:
+            # Both dovi and hdr10plus extract steps must reach this barrier concurrently.
+            barrier.wait()
+            out.write_bytes(b"metadata")
+        elif out.suffix == ".png":
+            out.write_bytes(b"png")
+
+    async def fake_get_tool(_base_dir: str, kind: str) -> str:
+        return f"fake_{kind}_tool"
+
+    monkeypatch.setattr("src.dynamic_hdr_plot._run", fake_run)
+    monkeypatch.setattr("src.dynamic_hdr_plot.get_tool", fake_get_tool)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="dual-hdr-test",
+        hdr="DV HDR10+",
+        filelist=[str(source)],
+        skip_imghost_upload=True,
+    )
+    config = {"DEFAULT": {"dynamic_hdr_plot_max_files": 1}}
+
+    generated = asyncio.run(process_dynamic_hdr_plots(meta, config))
+
+    ffmpeg_extracts = [cmd for cmd in commands if "-f" in cmd and "hevc" in cmd]
+    assert len(ffmpeg_extracts) == 1  # noqa: S101
+    assert len(generated) == 2  # noqa: S101
+    assert "dynamic_hdr_dovi_" in Path(generated[0]).name  # noqa: S101
+    assert "dynamic_hdr_hdr10plus_" in Path(generated[1]).name  # noqa: S101
+
+    metadata_dir = tmp_path / "tmp" / "dual-hdr-test" / "dynamic_hdr_plots" / ".metadata"
+    assert list(metadata_dir.glob("*")) == []  # noqa: S101
+
+
+def test_dynamic_hdr_cleans_temp_artifacts_on_error(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from src.dynamic_hdr_plot import process_dynamic_hdr_plots
+
+    source = tmp_path / "broken.m2ts"
+    source.write_bytes(b"m2ts")
+
+    def fake_run(command: list[str]) -> None:
+        out = Path(command[-1])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if "-f" in command and "hevc" in command:
+            out.write_bytes(b"hevc-stream")
+        elif out.suffix == ".bin":
+            out.write_bytes(b"partial-rpu")
+            raise RuntimeError("dovi_tool failed")
+
+    async def fake_get_tool(_base_dir: str, kind: str) -> str:
+        return f"fake_{kind}_tool"
+
+    monkeypatch.setattr("src.dynamic_hdr_plot._run", fake_run)
+    monkeypatch.setattr("src.dynamic_hdr_plot.get_tool", fake_get_tool)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="error-hdr-test",
+        hdr="DV",
+        filelist=[str(source)],
+        skip_imghost_upload=True,
+    )
+    config = {"DEFAULT": {"dynamic_hdr_plot_max_files": 1}}
+
+    generated = asyncio.run(process_dynamic_hdr_plots(meta, config))
+
+    assert generated == []  # noqa: S101
+    metadata_dir = tmp_path / "tmp" / "error-hdr-test" / "dynamic_hdr_plots" / ".metadata"
+    assert list(metadata_dir.glob("*")) == []  # noqa: S101
