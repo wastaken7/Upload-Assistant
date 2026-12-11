@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, TypeIs, cast
 
@@ -22,6 +23,9 @@ def _is_obj_list(val: object) -> TypeIs[list[Any]]:
 
 
 LINEAGE_NAMES = ("lineage", "equipment", "transfer", "rip", "source")
+MAX_TRACK_READ_WORKERS = 8
+PARALLEL_READ_THRESHOLD = 3
+
 DISC_RE = re.compile(r"(?:^|[ _.-])(?:cd|disc|disk)[ _.-]?(\d{1,2})(?:$|[ _.-])", re.I)
 YEAR_RE = re.compile(r"(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)")
 LEADING_YEAR_RE = re.compile(r"^\s*[\[(]?\s*((?:19|20)\d{2})\b")
@@ -191,9 +195,15 @@ class MusicReleaseAnalyzer:
             return release
 
         files = [supplied] if supplied.is_file() else sorted((entry for entry in supplied.rglob("*") if entry.is_file()), key=lambda entry: str(entry).casefold())
+        audio_files = [file for file in files if file.suffix.lower() in AUDIO_EXTENSIONS]
+        # Tag parsing is I/O heavy (two mutagen opens plus a FLAC ID3 probe per
+        # file).  Read tracks concurrently; ``map`` preserves input order so
+        # the resulting track list is identical to a sequential scan.
+        tracks = self._read_tracks(audio_files, root)
+        track_iter = iter(tracks)
         for file in files:
             if file.suffix.lower() in AUDIO_EXTENSIONS:
-                track = self._read_track(file, root)
+                track = next(track_iter)
                 if track:
                     release.tracks.append(track)
             else:
@@ -201,6 +211,14 @@ class MusicReleaseAnalyzer:
 
         self._derive_release_fields(release, supplied.name)
         return release
+
+    def _read_tracks(self, paths: list[Path], root: Path) -> list[AudioTrack | None]:
+        """Read tags for ``paths`` with bounded concurrency, preserving order."""
+        if len(paths) < PARALLEL_READ_THRESHOLD:
+            return [self._read_track(path, root) for path in paths]
+        workers = min(MAX_TRACK_READ_WORKERS, len(paths))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="music-tags") as pool:
+            return list(pool.map(lambda path: self._read_track(path, root), paths))
 
     def _read_track(self, path: Path, root: Path) -> AudioTrack | None:
         try:
