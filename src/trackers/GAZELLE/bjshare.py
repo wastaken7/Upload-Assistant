@@ -4,6 +4,7 @@ import platform
 import re
 import sys
 import time
+import unicodedata
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -262,15 +263,14 @@ class BJShare:
         "X360": "10",
         "XSX": "17",
     }
+    # Detection order of the audio codecs; every value is an option of the upload form.
     AUDIO_CODECS: ClassVar[tuple[str, ...]] = (
-        "DTS-X",
-        "E-AC-3 JOC",
+        "DTS:X",
         "TrueHD",
         "DTS-HD",
         "LPCM",
         "PCM",
         "FLAC",
-        "DTS-ES",
         "DTS",
         "E-AC-3",
         "AC3",
@@ -280,6 +280,10 @@ class BJShare:
         "MP3",
         "MP2",
     )
+    # The rest of the form's audio codec options, offered by the Web UI preview.
+    OTHER_AUDIO_CODECS: ClassVar[tuple[str, ...]] = ("AC3/AAC", "AC3/DTS", "AC3/E-AC-3", "Cook", "MP1", "RealAudio", "Windows Media Audio")
+    # The form's "Data de Lançamento" uses English month abbreviations, like "14 Oct 1994".
+    MONTHS: ClassVar[tuple[str, ...]] = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
     AUDIOBOOK_BITRATES: ClassVar[tuple[int, ...]] = (64, 128, 192, 256, 320)
 
     torrent_url = f"{base_url}/torrents.php?torrentid="
@@ -445,7 +449,7 @@ class BJShare:
         category = meta.category
 
         if category in ("MOVIE", "TV", "XXX"):
-            if container in ["mkv", "mp4", "avi", "vob", "m2ts", "ts"]:
+            if container in ["mkv", "mp4", "avi", "iso", "vob", "m2ts", "ts"]:
                 return container.upper()
             return "Outro"
 
@@ -594,7 +598,20 @@ class BJShare:
                     return "Linux"
         return ""
 
+    @staticmethod
+    def _mediainfo_tracks(meta: Meta, track_type: str) -> list[dict[str, Any]]:
+        mediainfo = getattr(meta, "mediainfo", None)
+        media = cast(dict[str, Any], mediainfo).get("media") if isinstance(mediainfo, dict) else None
+        tracks = cast(dict[str, Any], media).get("track") if isinstance(media, dict) else None
+        if not isinstance(tracks, list):
+            return []
+        return [track for track in cast(list[dict[str, Any]], tracks) if isinstance(track, dict) and track.get("@type") == track_type]
+
     async def get_audio(self, meta: Meta) -> str:
+        # A file whose MediaInfo lists a video track but no audio track has no sound at all.
+        if not getattr(meta, "is_disc", "") and self._mediainfo_tracks(meta, "Video") and not self._mediainfo_tracks(meta, "Audio"):
+            return "Sem Áudio"
+
         if not meta.language_checked:
             await languages_manager.process_desc_language(meta, tracker=self.tracker)
 
@@ -629,8 +646,28 @@ class BJShare:
             subtitle_type = "Embutida"
             if meta.hardcoded_subs:
                 subtitle_type = "Queimada no vídeo"
+        elif self.has_portuguese_subtitle_file(meta):
+            # The site's rules ask for the PT-BR subtitle as a file beside the video.
+            subtitle_type = "Arquivos Separados"
 
         return subtitle_type
+
+    @staticmethod
+    def has_portuguese_subtitle_file(meta: Meta) -> bool:
+        """Whether an external subtitle file is marked as Brazilian Portuguese by its name, like "Movie.pt-BR.srt"."""
+        portuguese_tags = {"pt", "ptbr", "pt-br", "pob", "por", "br", "portuguese", "portugues", "brazilian"}
+        video_stem = Path(meta.filelist[0]).stem.casefold() if meta.filelist else ""
+        for subtitle in meta.subtitle_files:
+            name = Path(subtitle).stem.casefold()
+            # Only the part after the video's own name says the language, so "Movie.BR.Remux" stays out.
+            if video_stem and name.startswith(video_stem):
+                name = name[len(video_stem) :]
+            if re.search(r"pt[-_]pt|european", name):
+                continue
+            tokens = set(re.split(r"[\s._\[\]()]+", unidecode(name)))
+            if tokens & portuguese_tags:
+                return True
+        return False
 
     def get_resolution(self, meta: Meta) -> tuple[str, str]:
         width, height = "0", "0"
@@ -670,15 +707,14 @@ class BJShare:
     def get_audio_codec(self, meta: Meta) -> str:
         priority_order = self.AUDIO_CODECS
 
+        # The form has no Atmos or DTS-ES options: those are sent as E-AC-3 and DTS.
         codec_map = {
-            "DTS-X": ["DTS:X", "DTS-X"],
-            "E-AC-3 JOC": ["E-AC-3 JOC", "DD+ JOC"],
+            "DTS:X": ["DTS:X", "DTS-X"],
             "TrueHD": ["TRUEHD"],
             "DTS-HD": ["DTS-HD", "DTSHD"],
             "LPCM": ["LPCM"],
             "PCM": ["PCM"],
             "FLAC": ["FLAC"],
-            "DTS-ES": ["DTS-ES"],
             "DTS": ["DTS"],
             "E-AC-3": ["E-AC-3", "DD+"],
             "AC3": ["AC3", "DD"],
@@ -790,6 +826,13 @@ class BJShare:
 
             if BJShare.database_title:
                 original_title = BJShare.database_title
+            elif meta.anime:
+                # Anime groups read "English/Romaji", like "Attack on Titan/Shingeki no Kyojin".
+                romaji = re.sub(r"^AKA\s+", "", meta.aka.strip(), flags=re.IGNORECASE)
+                letters = [char for char in romaji if char.isalpha()]
+                is_latin = bool(letters) and all("LATIN" in unicodedata.name(char, "") for char in letters)
+                if is_latin and romaji.casefold() not in original_title.casefold():
+                    original_title = f"{original_title}/{romaji}"
 
             main_tmdb_data = dict(meta.tmdb_localized_data.get("pt-BR", {}).get("main")) or {}
             tmdb_title = main_tmdb_data.get("name") or main_tmdb_data.get("title")
@@ -1859,7 +1902,8 @@ class BJShare:
 
         try:
             date_object = datetime.strptime(raw_date_string, "%Y-%m-%d").replace(tzinfo=UTC)
-            return date_object.strftime("%d %b %Y")
+            # Not strftime("%b"), whose month names follow the system locale.
+            return f"{date_object.day:02d} {self.MONTHS[date_object.month - 1]} {date_object.year}"
 
         except ValueError:
             return ""
@@ -1871,8 +1915,7 @@ class BJShare:
         if edition:
             found_tags.add(edition)
 
-        audio_string = meta.audio
-        if "Atmos" in audio_string:
+        if self.has_atmos(meta):
             found_tags.add("Dolby Atmos")
 
         is_10_bit = False
@@ -1906,6 +1949,16 @@ class BJShare:
             found_tags.add("Com comentários")
 
         return found_tags
+
+    def has_atmos(self, meta: Meta) -> bool:
+        """Whether the audio has Atmos, from the release name or from the MediaInfo of each audio track."""
+        if "Atmos" in meta.audio:
+            return True
+        for track in self._mediainfo_tracks(meta, "Audio"):
+            description = " ".join(str(track.get(key) or "") for key in ("Format_AdditionalFeatures", "Format_Commercial", "Format_Commercial_IfAny"))
+            if re.search(r"\bJOC\b|Atmos", description, re.IGNORECASE):
+                return True
+        return False
 
     def build_remaster_title(self, meta: Meta) -> str:
         tag_priority = [
@@ -1962,7 +2015,23 @@ class BJShare:
 
         return normalized_names
 
-    async def get_credits(self, meta: Meta, role: str) -> str:
+    def _tmdb_credit_names(self, role: str) -> list[str]:
+        """Names from the credits of the localized TMDB data, used when the other sources have none."""
+        raw_credits = self.main_tmdb_data.get("credits")
+        credits = cast(dict[str, Any], raw_credits) if isinstance(raw_credits, dict) else {}
+        raw_people: Any
+        if role == "cast":
+            raw_people = credits.get("cast")
+        elif role == "director":
+            crew = cast(list[Any], credits.get("crew") or [])
+            raw_people = [member for member in crew if isinstance(member, dict) and cast(dict[str, Any], member).get("job") == "Director"]
+        else:
+            raw_people = self.main_tmdb_data.get("created_by")
+        people = cast(list[Any], raw_people) if isinstance(raw_people, list) else []
+        return [str(cast(dict[str, Any], person).get("name") or "") for person in people if isinstance(person, dict)]
+
+    async def get_credits(self, meta: Meta, role: str, ask_if_missing: bool = True) -> str:
+        """Credits for a form field; without ``ask_if_missing``, an optional field is left empty instead of asking."""
         if role not in {"director", "creator", "cast"}:
             return "N/A"
 
@@ -1970,7 +2039,7 @@ class BJShare:
             database_credit = BJShare.database_cast if role == "cast" else BJShare.database_creator
             if database_credit:
                 return database_credit
-            return "N/A"
+            return "N/A" if ask_if_missing else ""
 
         role_map = {
             "director": ("directors", "tmdb_directors"),
@@ -1989,13 +2058,18 @@ class BJShare:
         imdb_data: dict[str, Any] = meta.imdb_info
         imdb_names = imdb_data.get(imdb_key, [])
         tmdb_names = meta.get(tmdb_key, [])
-        names = meta.cast if role == "cast" else imdb_names + tmdb_names
+        names: list[Any] = [*(meta.cast if role == "cast" else imdb_names + tmdb_names), *self._tmdb_credit_names(role)]
+        if role == "creator" and meta.category == "MOVIE":
+            # A movie has no creator: the anime form's "Criador" takes its director.
+            names += [*imdb_data.get("directors", []), *(meta.tmdb_directors or []), *self._tmdb_credit_names("director")]
 
         limit = 1 if role in ("director", "creator") else 5
         unique_names = self._collect_credit_names(names, limit)
 
         if unique_names:
             return ", ".join(unique_names)
+        if not ask_if_missing:
+            return ""
 
         display_name = prompt_labels.get(role, role.capitalize())
         suffix = " (apenas uma pessoa)" if role in ("director", "creator") else " (separados por vírgula)"
@@ -2122,7 +2196,7 @@ class BJShare:
     def get_payload_specs(self) -> dict[str, payload_preview.Spec]:
         """The upload form's fields: drop-downs offer only the site's options."""
 
-        containers = ("MKV", "MP4", "AVI", "VOB", "M2TS", "TS", "AAC", "AC3", "DFF", "DSF", "FLAC", "M4A", "M4B", "MP3", "OGG", "WAV", "WMA", "PDF", "ePub", "Outro")
+        containers = ("MKV", "MP4", "AVI", "ISO", "VOB", "M2TS", "TS", "AAC", "AC3", "DFF", "DSF", "FLAC", "M4A", "M4B", "MP3", "OGG", "WAV", "WMA", "PDF", "ePub", "Outro")
         qualities = ("BD100", "BD66", "BD50", "BD25", "DVD9", "DVD5", *self.QUALITIES.values(), "Outro")
         languages = sorted({*self.LANGUAGES, "Multilinguagem"})
         bitrates = [str(value) for value in self.AUDIOBOOK_BITRATES] + ["Outro"]
@@ -2138,20 +2212,20 @@ class BJShare:
             "tags": payload_preview.text("Tags", max_length=1000),
             "title": payload_preview.text("Título", role="title"),
             "titulobrasileiro": payload_preview.text("Título brasileiro"),
-            "diretor": payload_preview.text("Diretor", max_length=1000),
+            "diretor": payload_preview.text("Criador / Autor", max_length=1000),
             "elenco": payload_preview.text("Elenco", max_length=1000),
-            "diretorserie": payload_preview.text("Diretor da série", max_length=1000),
+            "diretorserie": payload_preview.text("Diretor", max_length=1000),
             "network": payload_preview.text("Emissora", max_length=1000),
             "pais": payload_preview.text("País", max_length=1000),
             "numtemporadas": payload_preview.number("Temporadas"),
             "datalancamento": payload_preview.text("Lançamento"),
             "idioma": payload_preview.choice("Idioma", languages),
-            "audio": payload_preview.choice("Áudio", ("Nacional", "Dual Áudio", "Dublado", "Legendado", "Outro")),
-            "codecaudio": payload_preview.choice("Codec de áudio", (*self.AUDIO_CODECS, "Outro")),
+            "audio": payload_preview.choice("Áudio", ("Nacional", "Dual Áudio", "Dublado", "Legendado", "Sem Áudio", "Outro")),
+            "codecaudio": payload_preview.choice("Codec de áudio", (*self.AUDIO_CODECS, *self.OTHER_AUDIO_CODECS, "Outro")),
             "codecvideo": payload_preview.choice("Codec de vídeo", (*self.VIDEO_CODECS.values(), "Outro")),
             "qualidade": payload_preview.choice("Qualidade", qualities),
-            "tipolegenda": payload_preview.choice("Legenda", ("Nenhuma", "Embutida", "Queimada no vídeo")),
-            "tipo": payload_preview.choice("Tipo", [("episode", "Episódio"), ("season", "Temporada"), ("movie", "Filme")]),
+            "tipolegenda": payload_preview.choice("Legenda", ("Nenhuma", "Embutida", "Arquivos Separados", "Queimada no vídeo")),
+            "tipo": payload_preview.choice("Tipo", [("episode", "Episódio"), ("season", "Temporada"), ("ova", "OVA"), ("movie", "Filme"), ("special", "Especiais")]),
             "adulto": payload_preview.choice("Adulto", [("1", "Sim"), ("2", "Não")]),
             "season": payload_preview.number("Temporada"),
             "episode": payload_preview.number("Episódio"),
@@ -2291,12 +2365,13 @@ class BJShare:
 
             # These fields are common in movies and TV shows, even if it's anime
             if category == "MOVIE":
-                data.update(
-                    {
-                        "adulto": self.get_adulto(meta),
-                        "diretor": await payload_preview.unless_asked(self.get_credits(meta, "director")),
-                    }
-                )
+                data["adulto"] = self.get_adulto(meta)
+                if meta.anime:
+                    # The anime form has only "Criador".
+                    data["diretor"] = await payload_preview.unless_asked(self.get_credits(meta, "creator"))
+                else:
+                    # The movie form's "Diretor" is the optional "diretorserie"; it has no "diretor" field.
+                    data["diretorserie"] = await self.get_credits(meta, "director", ask_if_missing=False)
 
             if category == "TV":
                 data.update(
@@ -2469,6 +2544,12 @@ class BJShare:
 
         if meta.category == "XXX":
             return adult_yes
+
+        # The anime form asks whether it is an adult anime: hentai is.
+        if meta.anime:
+            genres = meta.combined_genres if isinstance(meta.combined_genres, list) else [meta.combined_genres]
+            if any("hentai" in str(genre).casefold() for genre in [*meta.genres, *meta.keywords, *genres]):
+                return adult_yes
 
         return adult_no
 
