@@ -4,6 +4,7 @@ import contextlib
 import ntpath
 import os
 import re
+import stat
 import sys
 from collections.abc import Iterable
 from difflib import SequenceMatcher
@@ -802,59 +803,76 @@ async def process_media_files(prep_instance: Any, meta: Meta, videoloc: str, bdi
                                 meta.subtitle_files.append(str((Path(parent_dir) / file).absolute()))
             meta.subtitle_files = sorted(set(meta.subtitle_files))
 
-        video, meta.scene, meta.imdb_id = await prep_instance.scene_manager.is_scene(videopath, meta, meta.imdb_id)
-        if meta.category == "BOOK" or (meta.manual_category or "").upper() == "BOOK":
-            orig_ext = Path(videopath).suffix
-            if video.endswith(".mkv") and not videopath.endswith(".mkv"):
-                video = video[:-4] + orig_ext
+        is_book = meta.category == "BOOK" or (meta.manual_category or "").upper() == "BOOK"
+        is_game = meta.category == "GAME" or (meta.manual_category or "").upper() == "GAME"
+
+        # For non-disc video releases, export_info only depends on videopath/uuid/base_dir
+        # and is independent of is_scene (which performs srrDB network lookups).
+        export_info_task: asyncio.Task[dict[str, Any]] | None = None
+        if not is_book and not is_game and not meta.edit:
+            export_info_task = asyncio.create_task(export_info(videopath, meta.isdir, meta.uuid, base_dir, is_dvd=(meta.is_disc == "DVD")))
 
         try:
-            title, secondary_title, extracted_year = await prep_instance.name_manager.extract_title_and_year(meta, video)
-            logger.debug(f"Title: {title}, Secondary Title: {secondary_title}, Year: {extracted_year}")
-            if secondary_title:
-                meta.secondary_title = secondary_title
-            if extracted_year and not meta.year:
-                meta.year = int(extracted_year)
+            video, meta.scene, meta.imdb_id = await prep_instance.scene_manager.is_scene(videopath, meta, meta.imdb_id)
+            if is_book:
+                orig_ext = Path(videopath).suffix
+                if video.endswith(".mkv") and not videopath.endswith(".mkv"):
+                    video = video[:-4] + orig_ext
 
-            guess_name = (Path(meta.path).name.replace("_", "").replace("-", "") if meta.path else "") if meta.isdir else ntpath.basename(video).replace("-", " ")
-        except Exception as e:
-            logger.error(f"[red]Error extracting title and year: {e}[/red]")
-            raise Exception(f"Error extracting title and year: {e}") from e
+            try:
+                title, secondary_title, extracted_year = await prep_instance.name_manager.extract_title_and_year(meta, video)
+                logger.debug(f"Title: {title}, Secondary Title: {secondary_title}, Year: {extracted_year}")
+                if secondary_title:
+                    meta.secondary_title = secondary_title
+                if extracted_year and not meta.year:
+                    meta.year = int(extracted_year)
 
-        try:
-            if title:
-                filename = title
-                meta.regex_title = title
-                meta.regex_secondary_title = secondary_title
-                meta.regex_year = extracted_year
-            else:
-                try:
-                    filename = str(
-                        guessit_fn(re.sub(r"[^0-9a-zA-Z\[\\]]+", " ", guess_name), {"excludes": ["country", "language"]}).get(
-                            "title", str(guessit_fn(re.sub("[^0-9a-zA-Z]+", " ", guess_name), {"excludes": ["country", "language"]}).get("title", ""))
-                        )
-                    )
-                except Exception:
+                guess_name = (Path(meta.path).name.replace("_", "").replace("-", "") if meta.path else "") if meta.isdir else ntpath.basename(video).replace("-", " ")
+            except Exception as e:
+                logger.error(f"[red]Error extracting title and year: {e}[/red]")
+                raise Exception(f"Error extracting title and year: {e}") from e
+
+            try:
+                if title:
+                    filename = title
+                    meta.regex_title = title
+                    meta.regex_secondary_title = secondary_title
+                    meta.regex_year = extracted_year
+                else:
                     try:
-                        guess_name = ntpath.basename(video).replace("-", " ")
                         filename = str(
                             guessit_fn(re.sub(r"[^0-9a-zA-Z\[\\]]+", " ", guess_name), {"excludes": ["country", "language"]}).get(
                                 "title", str(guessit_fn(re.sub("[^0-9a-zA-Z]+", " ", guess_name), {"excludes": ["country", "language"]}).get("title", ""))
                             )
                         )
-                    except Exception as e:
-                        logger.error(f"[red]Error extracting title from video name: {e}[/red]")
-                        raise Exception(f"Error extracting title from video name: {e}") from e
+                    except Exception:
+                        try:
+                            guess_name = ntpath.basename(video).replace("-", " ")
+                            filename = str(
+                                guessit_fn(re.sub(r"[^0-9a-zA-Z\[\\]]+", " ", guess_name), {"excludes": ["country", "language"]}).get(
+                                    "title", str(guessit_fn(re.sub("[^0-9a-zA-Z]+", " ", guess_name), {"excludes": ["country", "language"]}).get("title", ""))
+                                )
+                            )
+                        except Exception as e:
+                            logger.error(f"[red]Error extracting title from video name: {e}[/red]")
+                            raise Exception(f"Error extracting title from video name: {e}") from e
 
-            untouched_filename = Path(video).name
-        except Exception as e:
-            logger.error(f"[red]Error processing filename: {e}[/red]")
-            raise Exception(f"Error processing filename: {e}") from e
+                untouched_filename = Path(video).name
+            except Exception as e:
+                logger.error(f"[red]Error processing filename: {e}[/red]")
+                raise Exception(f"Error processing filename: {e}") from e
+        except BaseException:
+            if export_info_task is not None:
+                if not export_info_task.done():
+                    export_info_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await export_info_task
+            raise
 
         try:
-            if meta.category == "BOOK" or (meta.manual_category or "").upper() == "BOOK":
+            if is_book:
                 await prep_instance._gather_book_prep(meta, videopath, base_dir)
-            elif meta.category == "GAME" or (meta.manual_category or "").upper() == "GAME":
+            elif is_game:
                 meta.filename = filename
                 await prep_instance._gather_game_prep(meta, videopath, base_dir)
             else:
@@ -865,7 +883,11 @@ async def process_media_files(prep_instance: Any, meta: Meta, videoloc: str, bdi
                     meta.search_year = ""
 
                 if not meta.edit:
-                    mi = await export_info(videopath, (meta.isdir), meta.uuid, base_dir, is_dvd=(meta.is_disc == "DVD"))
+                    mi = (
+                        await export_info_task
+                        if export_info_task is not None
+                        else await export_info(videopath, (meta.isdir), meta.uuid, base_dir, is_dvd=(meta.is_disc == "DVD"))
+                    )
                     meta.mediainfo = mi
                 else:
                     mi = meta.mediainfo
@@ -890,6 +912,26 @@ async def process_media_files(prep_instance: Any, meta: Meta, videoloc: str, bdi
     return filename, untouched_filename, videopath, search_term, search_file_folder, mi, video
 
 
+def _scan_dir_size(root: str) -> int:
+    total = 0
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=True):
+                            total += entry.stat(follow_symlinks=True).st_size
+                    except OSError as exc:
+                        logger.debug(f"[yellow]Unable to stat {entry.path}: {exc}")
+        except OSError as exc:
+            logger.debug(f"[yellow]Unable to scan {current}: {exc}")
+    return total
+
+
 def calculate_source_size(_prep_instance: Any, meta: Meta, videopath: str) -> None:
     source_size = 0
     if not meta.is_disc:
@@ -897,28 +939,23 @@ def calculate_source_size(_prep_instance: Any, meta: Meta, videopath: str) -> No
         filelist = cast(list[str], meta.filelist or [])
         files_to_measure = filelist if filelist else ([videopath] if videopath else [])
         for file_path in files_to_measure:
-            if not Path(file_path).is_file():
-                logger.debug(f"[yellow]Skipping size check for missing file: {file_path}")
-                continue
             try:
-                source_size += Path(file_path).stat().st_size
+                st = Path(file_path).stat()
             except OSError as exc:
-                logger.debug(f"[yellow]Unable to stat {file_path}: {exc}")
+                logger.debug(f"[yellow]Skipping size check for missing file: {file_path} ({exc})")
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                logger.debug(f"[yellow]Skipping size check for non-file: {file_path}")
+                continue
+            source_size += st.st_size
 
     else:
         # Disc structures can span many files; walk the tree rooted at meta.path
         disc_root = meta.path
         disc_root_str = disc_root if isinstance(disc_root, str) else ""
-        if disc_root_str and Path(disc_root_str).exists():
-            for root, _, files in os.walk(disc_root_str):
-                for name in files:
-                    file_path = Path(root) / name
-                    try:
-                        source_size += Path(file_path).stat().st_size
-                    except OSError as exc:
-                        logger.debug(f"[yellow]Unable to stat {file_path}: {exc}")
-                        continue
-        else:
+        if disc_root_str and Path(disc_root_str).is_dir():
+            source_size = _scan_dir_size(disc_root_str)
+        elif not disc_root_str or not Path(disc_root_str).exists():
             logger.debug(f"[yellow]Disc path missing, source size set to 0: {disc_root_str}")
 
     meta.source_size = source_size
@@ -1473,8 +1510,10 @@ async def search_metadata(
         meta = await prep_instance.metadata_searching_manager.imdb_tmdb(meta, filename)
 
     # we should have tmdb id one way or another, so lets get data if needed
-    if int(meta.tmdb_id or 0) != 0:
+    fetched_tmdb_id = 0
+    if _to_int(meta.tmdb_id) != 0:
         await prep_instance.tmdb_manager.set_tmdb_metadata(meta, filename)
+        fetched_tmdb_id = _to_int(meta.tmdb_id)
         if meta.no_imdb:
             _clear_imdb_metadata(meta)
 
@@ -1533,7 +1572,7 @@ async def search_metadata(
         meta.no_ids = filename_search
 
     tmdb_id_value = _to_int(meta.tmdb_id)
-    if tmdb_id_value != 0 and meta.category not in ("BOOK", "GAME", "XXX"):
+    if tmdb_id_value != 0 and tmdb_id_value != fetched_tmdb_id and meta.category not in ("BOOK", "GAME", "XXX"):
         await prep_instance.tmdb_manager.set_tmdb_metadata(meta, filename)
         if meta.no_imdb:
             _clear_imdb_metadata(meta)

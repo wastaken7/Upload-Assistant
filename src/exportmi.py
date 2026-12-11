@@ -375,12 +375,9 @@ async def export_info(
         await export.write(json.dumps(filtered_info, indent=4))
         logger.debug(f"[green]JSON file written to: {base_dir}{'/' + 'tmp' + '/'}{folder_id}/MediaInfo.json[/green]")
 
-    async with aiofiles.open(f"{base_dir}{'/' + 'tmp' + '/'}{folder_id}/MediaInfo.json", encoding="utf-8") as f:
-        mi = cast(dict[str, Any], json.loads(await f.read()))
+    logger.debug("[blue]Reset MediaInfo library configuration[/blue]")
 
-        logger.debug("[blue]Reset MediaInfo library configuration[/blue]")
-
-    return mi
+    return filtered_info
 
 
 def validate_mediainfo(meta: Meta, settings: bool = False) -> bool:
