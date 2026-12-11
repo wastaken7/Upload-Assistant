@@ -16,6 +16,7 @@ from src.artwork import is_valid_image_bytes
 from src.cogs.redaction import Redaction
 from src.console import logger
 from src.get_desc import DescriptionBuilder
+from src.http_client import is_mocked_async_client, stateless_async_client
 from src.meta import Meta
 from src.rehostimages import ImageHostPolicy
 from src.slot_rules.profile import DISC, kind_from_type_label
@@ -156,10 +157,13 @@ class UNIT3D:
         missing_details: list[dict[str, Any]] = []
         disc_type_ids: list[set[str]] = []
         title_releases: list[dict[str, Any]] = []
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        async with stateless_async_client(timeout=10.0, follow_redirects=True) as client:
             for url, params, check_pending in urls_to_check:
                 logger.debug(f"{self.tracker}: Searching URL: {url} with params: {params} (pending={check_pending})")
-                response = await client.get(url=url, headers=headers, params=params)
+                if is_mocked_async_client():
+                    response = await client.get(url=url, headers=headers, params=params)
+                else:
+                    response = await client.get(url=url, headers=headers, params=params, timeout=10.0)
                 response.raise_for_status()
 
                 if response.status_code == 200:
@@ -286,7 +290,10 @@ class UNIT3D:
                 # Sequential and spaced out to stay well within API rate limits.
                 await asyncio.sleep(0.5)
             try:
-                response = await client.get(f"{detail_base}/{entry['id']}", headers=headers)
+                if is_mocked_async_client():
+                    response = await client.get(f"{detail_base}/{entry['id']}", headers=headers)
+                else:
+                    response = await client.get(f"{detail_base}/{entry['id']}", headers=headers, timeout=10.0)
                 response.raise_for_status()
                 data = response.json()
             except (httpx.HTTPError, ValueError) as e:
@@ -804,8 +811,11 @@ class UNIT3D:
 
             for attempt in range(max_retries):
                 try:
-                    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-                        response = await client.post(url=self.upload_url, files=files, data=data, headers=headers)
+                    async with stateless_async_client(timeout=timeout, follow_redirects=True) as client:
+                        if is_mocked_async_client():
+                            response = await client.post(url=self.upload_url, files=files, data=data, headers=headers)
+                        else:
+                            response = await client.post(url=self.upload_url, files=files, data=data, headers=headers, timeout=timeout)
                         response.raise_for_status()
 
                         response_data = response.json()

@@ -31,6 +31,7 @@ from src.distributors import distributor_id as resolve_distributor_id
 from src.distributors import distributor_name
 from src.exportmi import export_info
 from src.genre_map import AUDIBLE_ENG_GENRE_MAP, AUDIBLE_PTBR_GENRE_MAP, ENG_TO_PTBR_GENRE_MAP
+from src.http_client import is_mocked_async_client, stateless_async_client
 from src.languages import languages_manager
 from src.manual_input import Question, ask
 from src.meta import Meta
@@ -371,10 +372,13 @@ class Common:
                         cookie_validator = CookieValidator(self.config)
                         cookie_jar = await cookie_validator.load_session_cookies(meta, tracker)
 
-                async with (
-                    httpx.AsyncClient(headers=headers, params=params, cookies=cookie_jar, follow_redirects=True, timeout=30.0) as session,
-                    session.stream("GET", downurl) as r,
-                ):
+                async with contextlib.AsyncExitStack() as stack:
+                    if cookie_jar is not None or is_mocked_async_client():
+                        session = await stack.enter_async_context(httpx.AsyncClient(headers=headers, params=params, cookies=cookie_jar, follow_redirects=True, timeout=30.0))
+                        r = await stack.enter_async_context(session.stream("GET", downurl))
+                    else:
+                        session = await stack.enter_async_context(stateless_async_client(follow_redirects=True, timeout=30.0))
+                        r = await stack.enter_async_context(session.stream("GET", downurl, headers=headers, params=params, timeout=30.0))
                     r.raise_for_status()
                     with NamedTemporaryFile(dir=Path(path).parent, prefix=f".{Path(path).name}.", suffix=".tmp", delete=False) as temporary_file:
                         temporary_path = Path(temporary_file.name)
@@ -655,8 +659,11 @@ class Common:
         }
         url = f"{torrent_url}{id}"
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.get(url=url, params=params, headers=headers)
+            async with stateless_async_client(timeout=30.0) as client:
+                if is_mocked_async_client():
+                    response = await client.get(url=url, params=params, headers=headers)
+                else:
+                    response = await client.get(url=url, params=params, headers=headers, timeout=30.0)
                 json_response = response.json()
                 observe_tracker_response(self.config, meta, tracker, response, json_response)
         except (httpx.RequestError, httpx.TimeoutException) as e:
@@ -731,12 +738,15 @@ class Common:
 
         # Make the GET request with proper encoding handled by 'params'
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with stateless_async_client(timeout=5.0) as client:
                 if id and public_torrent_url:
                     logger.info(f"Searching for information on [bold cyan]{tracker.title()}[/bold cyan] ({public_torrent_url.rstrip('/')}/{id})")
                 else:
                     logger.info(f"Searching for information on [bold cyan]{tracker}[/bold cyan]")
-                response = await client.get(url=url, params=params, headers=headers)
+                if is_mocked_async_client():
+                    response = await client.get(url=url, params=params, headers=headers)
+                else:
+                    response = await client.get(url=url, params=params, headers=headers, timeout=5.0)
                 json_response = response.json()
                 observe_tracker_response(self.config, meta, tracker, response, json_response)
         except (httpx.RequestError, httpx.TimeoutException) as e:
@@ -910,7 +920,7 @@ class Common:
                 return None
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with stateless_async_client() as client:
                 # get douban url
                 if meta.imdb_tt:
                     data["search"] = meta.imdb_tt
