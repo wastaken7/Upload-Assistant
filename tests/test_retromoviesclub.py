@@ -1,5 +1,8 @@
 import asyncio
 
+import pytest
+
+from src.exceptions import TrackerRuleError
 from src.meta import Meta
 from src.trackers.UNIT3D.retromoviesclub import RetroMoviesClub
 from src.trackersetup import TrackerSetup, tracker_class_map
@@ -26,7 +29,8 @@ def test_retromoviesclub_filters_non_movie_categories():
 
 def test_retromoviesclub_accepts_movies_released_in_2000_or_earlier():
     assert asyncio.run(_tracker().get_additional_checks(Meta(category="MOVIE", year=2000))) is True  # noqa: S101
-    assert asyncio.run(_tracker().get_additional_checks(Meta(category="MOVIE", year=2001))) is False  # noqa: S101
+    with pytest.raises(TrackerRuleError, match="released 2001"):
+        asyncio.run(_tracker().get_additional_checks(Meta(category="MOVIE", year=2001)))
 
 
 def test_retromoviesclub_uses_tracker_specific_type_ids():
