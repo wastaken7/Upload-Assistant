@@ -5,6 +5,7 @@ import re
 import shutil
 import time
 import urllib.parse
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, TypeIs, cast
 
@@ -216,7 +217,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                 # qBittorrent reports failures by returning False and skips by returning None; the other clients raise.
                 added = True
                 if torrent_client.lower() == "rtorrent":
-                    self.rtorrent(meta.path, torrent_path, torrent, meta, local_path, remote_path, client, tracker)
+                    await asyncio.to_thread(self.rtorrent, meta.path, torrent_path, torrent, meta, local_path, remote_path, client, tracker)
                 elif torrent_client == "qbit":
                     qbit_result = await self.qbittorrent(
                         meta.path, torrent, local_path, remote_path, client, meta.is_disc, meta.filelist, meta, tracker, cross, client_name=client_name
@@ -230,9 +231,9 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     # when a one-video folder was turned into a single-file torrent.
                     content_path = single_file_content_path(meta.path, torrent.name, torrent.mode == "singlefile", meta.filelist)
                     if torrent_client.lower() == "deluge":
-                        self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client, meta.filelist)
+                        await asyncio.to_thread(self.deluge, content_path, torrent_path, torrent, local_path, remote_path, client, meta.filelist)
                     else:
-                        self.transmission(content_path, torrent, local_path, remote_path, client, meta)
+                        await asyncio.to_thread(self.transmission, content_path, torrent, local_path, remote_path, client, meta)
                 elif torrent_client.lower() == "watch":
                     shutil.copy(torrent_path, client["watch_folder"])
                 await record_event_async(
@@ -315,16 +316,21 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         manifest = TorrentManifest(meta.base_dir, meta.uuid)
         paths: list[str] = []
         original_client = meta.client
+        sessions = AsyncExitStack()
         try:
+            prefetched, prefetch_durations = await self._prefetch_client_searches(meta, client_names, sessions)
             for client_name in client_names:
                 if client_name not in self.config.get("TORRENT_CLIENTS", {}):
                     logger.info(f"[yellow]Client '{client_name}' not found in TORRENT_CLIENTS config, skipping...")
                     continue
                 meta.client = client_name
-                operation_started = time.monotonic()
+                operation_started = time.monotonic() - prefetch_durations.pop(client_name, 0.0)
                 outcome = "error"
                 try:
-                    result = await self._search_single_client_for_torrent(meta, client_name, False, False, None, True)
+                    if client_name in prefetched:
+                        result = await self._search_single_client_for_torrent(meta, client_name, False, False, None, True, prefetched=prefetched.pop(client_name))
+                    else:
+                        result = await self._search_single_client_for_torrent(meta, client_name, False, False, None, True)
                     outcome = "success"
                 finally:
                     await record_event_async(
@@ -352,7 +358,48 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                         candidate_path.unlink(missing_ok=True)
         finally:
             meta.client = original_client
+            await sessions.aclose()
         return paths
+
+    async def _prefetch_client_searches(
+        self, meta: Meta, client_names: list[str], sessions: AsyncExitStack
+    ) -> tuple[dict[str, tuple[QbitAccess, list[Any] | None] | BaseException], dict[str, float]]:
+        # Known hashes take the export path first. Leave its lookup and fallback order intact.
+        if meta.get("torrenthash") or meta.get("ext_torrenthash"):
+            return {}, {}
+        configured = self.config.get("TORRENT_CLIENTS", {})
+        searchable = {
+            name: client for name in client_names if (client := configured.get(name)) and client.get("torrent_client", "").lower() == "qbit" and client.get("enable_search")
+        }
+        if len(searchable) < 2:
+            return {}, {}
+
+        search_term = meta.uuid.replace("[", ".").replace("]", ".")
+        debug = meta.debug
+        direct_locks: dict[int, asyncio.Lock] = {}
+        durations: dict[str, float] = {}
+
+        async def prefetch(name: str, client: dict[str, Any]) -> tuple[QbitAccess, list[Any] | None]:
+            started = time.monotonic()
+            try:
+                access = QbitAccess(client)
+                proxy_url = client.get("qui_proxy_url")
+                if proxy_url:
+                    ssl_context = self.create_ssl_context_for_client(client)
+                    access.session = await sessions.enter_async_context(httpx.AsyncClient(timeout=10.0, verify=ssl_context))
+                    access.proxy_url = proxy_url.rstrip("/")
+                else:
+                    access.qbt_client = await self.init_qbittorrent_client(client)
+                    if access.qbt_client is None:
+                        return access, None
+                torrents = await self._fetch_qbit_reuse_torrents(access, search_term, debug, direct_locks)
+                return access, torrents
+            finally:
+                durations[name] = time.monotonic() - started
+
+        # Consume results later in priority order before updating metadata or staging files.
+        results = await asyncio.gather(*(prefetch(name, client) for name, client in searchable.items()), return_exceptions=True)
+        return dict(zip(searchable, results, strict=True)), durations
 
     async def find_existing_torrent(self, meta: Meta) -> str | None:
         """Return the preferred registered variant for compatibility with callers."""
@@ -474,9 +521,25 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         piece_limit: bool,
         best_match: dict[str, Any] | None,
         collect_all: bool = False,
+        *,
+        prefetched: tuple[QbitAccess, list[Any] | None] | BaseException | None = None,
     ) -> list[str] | dict[str, Any] | str | None:
         """Search a single client for an existing torrent by hash or via API search (qbit only)."""
 
+        async with AsyncExitStack() as sessions:
+            return await self._search_client_torrents(meta, client_name, prefer_small_pieces, piece_limit, best_match, collect_all, sessions, prefetched)
+
+    async def _search_client_torrents(
+        self,
+        meta: Meta,
+        client_name: str,
+        prefer_small_pieces: bool,
+        piece_limit: bool,
+        best_match: dict[str, Any] | None,
+        collect_all: bool,
+        sessions: AsyncExitStack,
+        prefetched: tuple[QbitAccess, list[Any] | None] | BaseException | None,
+    ) -> list[str] | dict[str, Any] | str | None:
         client = self.config["TORRENT_CLIENTS"][client_name]
         torrent_client = client.get("torrent_client", "").lower()
         torrent_storage_dir = client.get("torrent_storage_dir")
@@ -485,6 +548,9 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         candidates: list[str] = []
         # Shared by the .torrent exports so a qui failure switches them all to the WebUI credentials.
         qui_access = QbitAccess(client, str(client.get("qui_proxy_url") or "").rstrip("/"))
+
+        # Exact-hash exports use httpx defaults, distinct from the configured search session.
+        export_session: httpx.AsyncClient | None = None
 
         # Iterate through pre-specified hashes
         for hash_key in ["torrenthash", "ext_torrenthash"]:
@@ -503,12 +569,13 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     try:
                         torrent_file_content = None
                         if qui_access.proxy_url:
-                            async with httpx.AsyncClient() as session:
-                                try:
-                                    result = await qui_request(session.post(f"{qui_access.proxy_url}/api/v2/torrents/export", data={"hash": hash_value_str}))
-                                except Exception as e:
-                                    logger.error(f"[red]Error exporting torrent via proxy: {e}")
-                                    continue
+                            if export_session is None:
+                                export_session = await sessions.enter_async_context(httpx.AsyncClient())
+                            try:
+                                result = await qui_request(export_session.post(f"{qui_access.proxy_url}/api/v2/torrents/export", data={"hash": hash_value_str}))
+                            except Exception as e:
+                                logger.error(f"[red]Error exporting torrent via proxy: {e}")
+                                continue
                             if isinstance(result, str):
                                 if not await self._fall_back_from_qui(qui_access, f"export torrent {hash_value_str}", result):
                                     continue
@@ -518,12 +585,11 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                                 logger.error(f"[red]Failed to export torrent via proxy: {result.status_code}")
                                 continue
                         if not qui_access.proxy_url:
-                            potential_qbt_client = await self.init_qbittorrent_client(client)
-                            if not potential_qbt_client:
+                            qbt_client = qbt_client or qui_access.qbt_client or await self.init_qbittorrent_client(client)
+                            if qbt_client is None:
                                 continue
-                            qbt_client = potential_qbt_client
 
-                            qbt_client_local: qbittorrentapi.Client = qbt_client
+                            qbt_client_local = qbt_client
 
                             try:
                                 torrent_file_content = await self.retry_qbt_operation(
@@ -564,34 +630,28 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
             found: list[str] | str | None = None
             qbt_session: httpx.AsyncClient | None = None
             try:
-                proxy_url = client.get("qui_proxy_url")
-
-                if proxy_url:
-                    ssl_context = self.create_ssl_context_for_client(client)
-                    qbt_session = httpx.AsyncClient(timeout=10.0, verify=ssl_context)
+                if isinstance(prefetched, BaseException):
+                    raise prefetched
+                if prefetched is not None:
+                    access, torrents = prefetched
+                    qbt_client = access.qbt_client
+                    proxy_url = access.proxy_url or None
+                    qbt_session = access.session
+                    found = await self.search_qbit_for_torrent(meta, client, qbt_client, qbt_session, proxy_url, collect_all=collect_all, prefetched=torrents)
                 else:
-                    qbt_client = await self.init_qbittorrent_client(client)
-
-                found = await self.search_qbit_for_torrent(meta, client, qbt_client, qbt_session, proxy_url, collect_all=collect_all)
-
-                # Clean up session if we created one
-                if qbt_session:
-                    await qbt_session.aclose()
-
+                    proxy_url = client.get("qui_proxy_url")
+                    if proxy_url:
+                        ssl_context = self.create_ssl_context_for_client(client)
+                        qbt_session = await sessions.enter_async_context(httpx.AsyncClient(timeout=10.0, verify=ssl_context))
+                    else:
+                        qbt_client = qbt_client or await self.init_qbittorrent_client(client)
+                    found = await self.search_qbit_for_torrent(meta, client, qbt_client, qbt_session, proxy_url, collect_all=collect_all)
             except KeyboardInterrupt:
                 logger.info("[bold red]Search cancelled by user")
-                found = [] if collect_all else None
-                if qbt_session:
-                    await qbt_session.aclose()
             except TimeoutError:
-                if qbt_session:
-                    await qbt_session.aclose()
                 raise
             except Exception as e:
                 logger.info(f"[bold red]Error searching qBittorrent: {e}")
-                found = [] if collect_all else None
-                if qbt_session:
-                    await qbt_session.aclose()
             found_hashes = found if isinstance(found, list) else [found] if isinstance(found, str) else []
             for found_hash in found_hashes:
                 extracted_torrent_dir = Path(meta.base_dir) / "tmp" / meta.uuid / "torrents" / ".client"
@@ -608,20 +668,21 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
                         try:
                             if qui_access.proxy_url:
-                                async with httpx.AsyncClient() as session:
-                                    try:
-                                        result = await qui_request(session.post(f"{qui_access.proxy_url}/api/v2/torrents/export", data={"hash": found_hash}))
-                                        if isinstance(result, str):
-                                            if not await self._fall_back_from_qui(qui_access, f"export torrent {found_hash}", result):
-                                                found_hash = None
-                                        elif result.status_code == 200:
-                                            torrent_file_content = result.content
-                                        else:
-                                            logger.error(f"[red]Failed to export torrent via proxy: {result.status_code}")
+                                if export_session is None:
+                                    export_session = await sessions.enter_async_context(httpx.AsyncClient())
+                                try:
+                                    result = await qui_request(export_session.post(f"{qui_access.proxy_url}/api/v2/torrents/export", data={"hash": found_hash}))
+                                    if isinstance(result, str):
+                                        if not await self._fall_back_from_qui(qui_access, f"export torrent {found_hash}", result):
                                             found_hash = None
-                                    except Exception as e:
-                                        logger.error(f"[red]Error exporting torrent via proxy: {e}")
+                                    elif result.status_code == 200:
+                                        torrent_file_content = result.content
+                                    else:
+                                        logger.error(f"[red]Failed to export torrent via proxy: {result.status_code}")
                                         found_hash = None
+                                except Exception as e:
+                                    logger.error(f"[red]Error exporting torrent via proxy: {e}")
+                                    found_hash = None
                             if found_hash and not qui_access.proxy_url:
                                 # Reuse or create qbt_client if needed
                                 if qbt_client is None:

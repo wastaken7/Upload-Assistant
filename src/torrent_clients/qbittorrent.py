@@ -609,6 +609,75 @@ class QbittorrentClientMixin:
         if state in _PROBLEM_ADD_STATES:
             logger.info(f"[bold red]{tracker}: qBittorrent reports '{state}' for the added torrent. Check that its files exist under {save_path}")
 
+    async def _fetch_qbit_reuse_torrents(self, access: QbitAccess, search_term: str, debug: bool, direct_locks: dict[int, asyncio.Lock]) -> list[Any]:
+        try:
+            torrents: list[Any] = []
+            if access.proxy_url:
+                if access.session is None:
+                    logger.info("[bold red]Proxy session not initialized")
+                    return []
+                qbt_proxy_url = access.proxy_url
+                # status is irrelevant here, since we only want an infohash to build from
+                qui_filters: dict[str, list[str]] = {
+                    "status": [],
+                    "excludeStatus": [],
+                    "categories": [],
+                    "excludeCategories": [],
+                    "tags": [],
+                    "excludeTags": [],
+                    "trackers": [],
+                    "excludeTrackers": [],
+                }
+                url = self._build_proxy_search_url(qbt_proxy_url, search_term, qui_filters)
+
+                logger.debug(f"[cyan]Searching qBittorrent via proxy: {Redaction.redact_private_info(url)}...")
+
+                search_started = time.perf_counter()
+                result = await qui_request(access.session.get(url))
+                status = result if isinstance(result, str) else result.status_code
+                logger.debug(f"[cyan]qBittorrent proxy search response: status={status}, elapsed={time.perf_counter() - search_started:.2f}s[/cyan]")
+                if isinstance(result, str):
+                    if not await self._fall_back_from_qui(access, "search torrents", result):
+                        return []
+                elif result.status_code == 200:
+                    response_data = result.json()
+
+                    torrents_data: list[dict[str, Any]]
+                    if isinstance(response_data, dict) and "torrents" in response_data:
+                        response_data_dict = cast(dict[str, Any], response_data)
+                        torrents_value = response_data_dict.get("torrents", [])
+                        torrents_data = cast(list[dict[str, Any]], torrents_value) if isinstance(torrents_value, list) else []
+                    elif isinstance(response_data, list):
+                        torrents_data = cast(list[dict[str, Any]], response_data)
+                    else:
+                        torrents_data = []
+
+                    if debug:
+                        if torrents_data:
+                            logger.debug(f"[cyan]qBittorrent proxy search returned {len(torrents_data)} torrents for '{search_term}'")
+                        else:
+                            logger.debug("[cyan]No matching torrents found via proxy search")
+
+                    torrents = self._build_mock_torrents(torrents_data)
+                else:
+                    logger.debug(f"[yellow]No torrents found via proxy search for '[green]{search_term}' [yellow]Maybe tracker errors?")
+                    return []
+            if not access.proxy_url:
+                qbt_client = access.qbt_client
+                if qbt_client is None:
+                    logger.info("[bold red]qBittorrent client not initialized")
+                    return []
+                # Multiple config names can share the same cached WebUI client.
+                async with direct_locks.setdefault(id(qbt_client), asyncio.Lock()):
+                    torrents = await self.retry_qbt_operation(lambda: asyncio.to_thread(qbt_client.torrents_info), "Get torrents list", initial_timeout=14.0)
+        except TimeoutError:
+            logger.info("[bold red]Getting torrents list timed out after retries")
+            return []
+        except Exception as e:
+            logger.info(f"[bold red]Error getting torrents list: {e}")
+            return []
+        return torrents
+
     async def search_qbit_for_torrent(
         self,
         meta: Meta,
@@ -618,6 +687,7 @@ class QbittorrentClientMixin:
         proxy_url: str | None = None,
         *,
         collect_all: bool = False,
+        prefetched: list[Any] | None = None,
     ) -> list[str] | str | None:
         logger.debug("[green]Searching qBittorrent for an existing .torrent")
 
@@ -660,74 +730,9 @@ class QbittorrentClientMixin:
             # Ensure extracted torrent directory exists
             Path(extracted_torrent_dir).mkdir(parents=True, exist_ok=True)
 
-            # **Step 1: Find correct torrents using content_path**
             matching_torrents: list[dict[str, Any]] = []
-
-            try:
-                torrents: list[Any] = []
-                if access.proxy_url:
-                    if qbt_session is None:
-                        logger.info("[bold red]Proxy session not initialized")
-                        return None
-                    qbt_proxy_url = access.proxy_url
-                    search_term = meta.uuid.replace("[", ".").replace("]", ".")
-                    # status is irrelevant here, since we only want an infohash to build from
-                    qui_filters: dict[str, list[str]] = {
-                        "status": [],
-                        "excludeStatus": [],
-                        "categories": [],
-                        "excludeCategories": [],
-                        "tags": [],
-                        "excludeTags": [],
-                        "trackers": [],
-                        "excludeTrackers": [],
-                    }
-                    url = self._build_proxy_search_url(qbt_proxy_url, search_term, qui_filters)
-
-                    logger.debug(f"[cyan]Searching qBittorrent via proxy: {Redaction.redact_private_info(url)}...")
-
-                    search_started = time.perf_counter()
-                    result = await qui_request(qbt_session.get(url))
-                    status = result if isinstance(result, str) else result.status_code
-                    logger.debug(f"[cyan]qBittorrent proxy search response: status={status}, elapsed={time.perf_counter() - search_started:.2f}s[/cyan]")
-                    if isinstance(result, str):
-                        if not await self._fall_back_from_qui(access, "search torrents", result):
-                            return None
-                    elif result.status_code == 200:
-                        response_data = result.json()
-
-                        torrents_data: list[dict[str, Any]]
-                        if isinstance(response_data, dict) and "torrents" in response_data:
-                            response_data_dict = cast(dict[str, Any], response_data)
-                            torrents_value = response_data_dict.get("torrents", [])
-                            torrents_data = cast(list[dict[str, Any]], torrents_value) if isinstance(torrents_value, list) else []
-                        elif isinstance(response_data, list):
-                            torrents_data = cast(list[dict[str, Any]], response_data)
-                        else:
-                            torrents_data = []
-
-                        if meta.debug:
-                            if torrents_data:
-                                logger.debug(f"[cyan]qBittorrent proxy search returned {len(torrents_data)} torrents for '{search_term}'")
-                            else:
-                                logger.debug("[cyan]No matching torrents found via proxy search")
-
-                        torrents = self._build_mock_torrents(torrents_data)
-                    else:
-                        logger.debug(f"[yellow]No torrents found via proxy search for '[green]{search_term}' [yellow]Maybe tracker errors?")
-                        return None
-                if not access.proxy_url:
-                    qbt_client = access.qbt_client
-                    if qbt_client is None:
-                        logger.info("[bold red]qBittorrent client not initialized")
-                        return None
-                    torrents = await self.retry_qbt_operation(lambda: asyncio.to_thread(qbt_client.torrents_info), "Get torrents list", initial_timeout=14.0)
-            except TimeoutError:
-                logger.info("[bold red]Getting torrents list timed out after retries")
-                return None
-            except Exception as e:
-                logger.info(f"[bold red]Error getting torrents list: {e}")
-                return None
+            search_term = meta.uuid.replace("[", ".").replace("]", ".")
+            torrents = prefetched if prefetched is not None else await self._fetch_qbit_reuse_torrents(access, search_term, meta.debug, {})
 
             torrent_count = 0
             for torrent in torrents:
