@@ -54,3 +54,105 @@ def test_imdb_graphql_requests_include_imdb_referer(monkeypatch, tmp_path):
         assert client.requests[0][1]["headers"]["Referer"] == "https://www.imdb.com/"
 
     asyncio.run(run())
+
+
+def test_search_imdb_never_double_sleeps_and_reuses_client(monkeypatch):
+    async def run():
+        clients_created = 0
+        requests_made = 0
+        sleep_calls: list[float] = []
+
+        class _CountingClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, *_args, **_kwargs):
+                nonlocal requests_made
+                requests_made += 1
+                return _Response({"data": {"advancedTitleSearch": {"edges": []}}})
+
+        def _make_client():
+            nonlocal clients_created
+            clients_created += 1
+            return _CountingClient()
+
+        async def _fake_sleep(delay):
+            sleep_calls.append(delay)
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _make_client)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _fake_sleep)
+
+        result = await imdb_manager.search_imdb(
+            "Starlight Horizon",
+            2024,
+            category="MOVIE",
+            untouched_filename="Starlight.Horizon.2024.1080p.WEB-DL.mkv",
+            attempted=1,
+            unattended=True,
+        )
+
+        assert result == 0
+        assert clients_created == 1
+        assert requests_made == 3
+        assert len(sleep_calls) == requests_made
+        assert all(delay < 0.5 for delay in sleep_calls)
+
+    asyncio.run(run())
+
+
+def test_search_imdb_uses_metadata_cache_when_enabled(monkeypatch, tmp_path):
+    async def run():
+        clients_created = 0
+        candidate = {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+        payload = {"data": {"advancedTitleSearch": {"edges": [{"node": {"title": candidate}}]}}}
+
+        def _make_client():
+            nonlocal clients_created
+            clients_created += 1
+            return _Client(payload)
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _make_client)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        first = await imdb_manager.search_imdb("Starlight Horizon", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+        second = await imdb_manager.search_imdb("Starlight Horizon", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+
+        assert first == 1234567
+        assert second == 1234567
+        assert clients_created == 1
+
+    asyncio.run(run())
+
+
+def test_search_imdb_does_not_negative_cache_graphql_errors(monkeypatch, tmp_path):
+    async def run():
+        clients_created = 0
+
+        def _make_client():
+            nonlocal clients_created
+            clients_created += 1
+            return _Client({"errors": [{"message": "rate limited"}]})
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _make_client)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        first = await imdb_manager.search_imdb("SingleWord", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+        second = await imdb_manager.search_imdb("SingleWord", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+
+        assert first == 0
+        assert second == 0
+        assert clients_created == 2
+
+    asyncio.run(run())
