@@ -5,6 +5,7 @@ from src.console import logger
 from src.meta import Meta
 from src.trackers.common import Common
 from src.trackers.UNIT3D import UNIT3D
+from src.trackers.UNIT3D.ulcx import x26x_single_pass_rate_control
 
 
 class Luminarr(UNIT3D):
@@ -16,7 +17,103 @@ class Luminarr(UNIT3D):
     display_name = "Luminarr"
     allows_bloated_audio = True
     base_url = "https://luminarr.me"
-    banned_groups: tuple[str, ...] = ()
+    banned_groups: tuple[str, ...] = (
+        "126811",
+        "24xHD",
+        "41RGB",
+        "4K4U",
+        "AOC",
+        "AROMAaXXo",
+        "AZAZE",
+        "BARC0DE",
+        "BAUCKLEY",
+        "BdC",
+        "beAstBRiNK",
+        "BTM",
+        "C1NEM4",
+        "C4K",
+        "CDDHD",
+        "CHAOSCHD",
+        "CHX",
+        "CiNE",
+        "CLEANUP",
+        "COLLECTiVE",
+        "CREATiVE24CrEwSaDe",
+        "CTFOH",
+        "d3g",
+        "DDR",
+        "DepraveD",
+        "DNLDRX",
+        "E",
+        "EPiC",
+        "EuReKA",
+        "EVO",
+        "FaNGDiNG0Feranki1980",
+        "FGT",
+        "flower",
+        "FMD",
+        "FRDS",
+        "FSFZHD",
+        "GalaxyRG",
+        "GHD",
+        "GHOSTS",
+        "GPTHD",
+        "HDHUB4UHDS",
+        "HDT",
+        "HDTime",
+        "HDWinG",
+        "HiQVE",
+        "iNTENSOiPlanet",
+        "iVy",
+        "jennaortega",
+        "JFF",
+        "KC",
+        "KiNGDOMKIRA",
+        "L0SERNIGHT",
+        "LAMA",
+        "Leffe",
+        "Liber8",
+        "LiGaSLUCY",
+        "MarkII",
+        "MeGusta",
+        "Mesc",
+        "mHD",
+        "mSDMTeam",
+        "MySiLU",
+        "NhaNc3",
+        "nHD",
+        "nikt0",
+        "nSDOFT",
+        "Pahe",
+        "PATOMiEL",
+        "PRODJi",
+        "PSA",
+        "PTNKRARBG",
+        "RBB",
+        "RDN",
+        "RiffTrax",
+        "RU4HD",
+        "SANTiSasukeducK",
+        "Scene",
+        "SHD",
+        "ShieldBearer",
+        "STUTTERSHIT",
+        "SUNSCREENSyncUP",
+        "TBS",
+        "TEKNO3D",
+        "TG",
+        "Tigole",
+        "TIKOVIDEOHOLE",
+        "VISIONPLUSHDR",
+        "WAF",
+        "WiKi",
+        "worldmkv",
+        "x0rXLF",
+        "YIFY",
+        "YTS",
+        "Zero00",
+        "Zeus",
+    )
     id_url = f"{base_url}/api/torrents/"
     upload_url = f"{base_url}/api/torrents/upload"
     requests_url = f"{base_url}/api/requests/filter"
@@ -36,6 +133,9 @@ class Luminarr(UNIT3D):
         }
 
     async def get_additional_checks(self, meta: Meta) -> bool:
+        keywords = [k.lower() for k in (meta.keywords or [])]
+        genres = [g.lower() for g in (meta.genres if isinstance(meta.genres, list) else [])]
+
         passed = True
         if meta.is_disc not in ["BDMV", "DVD"] and not await self.common.check_language_requirements(
             meta, self.tracker, languages_to_check=["english"], check_audio=True, check_subtitle=True, original_language=True
@@ -53,5 +153,46 @@ class Luminarr(UNIT3D):
         if not meta.valid_mi_settings:
             logger.info(f"{self.tracker}: [bold red]No encoding settings in mediainfo, skipping {self.tracker} upload.[/bold red]")
             return False
+        if meta.type == "ENCODE":
+            v_codec = (meta.video_codec or "").upper()
+            media = meta.mediainfo.get("media")
+            tracks = media.get("track") if isinstance(media, dict) else None
+            video_track = (
+                next((track for track in tracks if isinstance(track, dict) and track.get("@type") == "Video"), None)
+                if isinstance(tracks, list)
+                else None
+            )
+            encoded_library_name = video_track.get("Encoded_Library_Name") if video_track else None
+            library_name_parts = encoded_library_name.strip().upper().split(maxsplit=1) if isinstance(encoded_library_name, str) else []
+            is_svt_av1 = (
+                bool(library_name_parts) and library_name_parts[0] == "SVT-AV1"
+            )
+            # 6.5.4. Must be encoded using x264, x265, or SVT-AV1.
+            if v_codec not in ["AVC", "HEVC", "AV1"] or (v_codec == "AV1" and not is_svt_av1):
+                logger.info(f"{self.tracker}: [bold red]6.5.4. Must be encoded using x264, x265, or SVT-AV1.[/bold red]")
+                return False
 
+            is_animation = meta.anime or "animation" in keywords or "animation" in genres
+            if v_codec != "AVC":
+                # 6.5.4.1. For resolutions below 1080p, x264 must be used.
+                if meta.resolution in ["720p", "480p", "480i", "576p"]:
+                    logger.info(f"{self.tracker}: [bold red]6.5.4.1. For resolutions below 1080p, x264 must be used.[/bold red]")
+                    return False
+                # 6.5.4.2. For 1080p SDR live action content, x264 must be used.
+                if not is_animation and not meta.hdr and not meta.uhd and meta.resolution != "2160p" and (meta.video_height or 0) < 2160:
+                    logger.info(f"{self.tracker}: [bold red]6.5.4.2. For 1080p SDR live action content, x264 must be used.[/bold red]")
+                    return False
+
+            # 6.5.4.3. For 1080p HDR (incl., e.g., DV) live action content, x265 must be used.
+            if v_codec != "HEVC" and meta.hdr and not is_animation and not meta.uhd and meta.resolution == "1080p" and (meta.video_height or 0) < 2160:
+                logger.info(f"{self.tracker}: [bold red]6.5.4.3. For 1080p HDR (incl., e.g., DV) live action content, x265 must be used.[/bold red]")
+                return False
+
+            # 6.5.6. Must use VBR: either CRF (rc=crf) or multi-pass ABR (rc=abr with stats-read=2 or rc=2pass). Single-pass ABR and CBR are not permitted.
+            rate_control = x26x_single_pass_rate_control(meta.mediainfo)
+            if rate_control:
+                logger.info(
+                    f"{self.tracker}: [bold red]6.5.6. Must use VBR: either CRF (rc=crf) or multi-pass ABR (rc=abr with stats-read=2 or rc=2pass). Single-pass ABR and CBR are not permitted. ({rate_control} detected).[/bold red]"
+                )
+                return False
         return await self.common.check_adult_media_allowed(meta, self.tracker) and passed
