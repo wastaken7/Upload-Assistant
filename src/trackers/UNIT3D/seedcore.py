@@ -4,8 +4,6 @@ import re
 from pathlib import Path
 from typing import Any, cast
 
-import httpx
-
 from src.console import logger
 from src.languages import languages_manager
 from src.meta import Meta
@@ -14,6 +12,7 @@ from src.torrent_folder import select_folder_variant
 from src.tracker_images import get_tracker_image_collection
 from src.trackers.common import Common
 from src.trackers.UNIT3D import UNIT3D, ParamsList
+from src.trackers.UNIT3D.api_helpers import fetch_native_slot, gather_with_slot, supports_native_slot
 
 TYPE_IDS = {
     "MOVIE_SD": "10",
@@ -294,11 +293,12 @@ class SeedCore(UNIT3D):
 
     async def search_existing(self, meta: Meta) -> list[dict[str, Any]]:
         meta.pop(SLOT_DECISION_KEY, None)
-        dupes = await super().search_existing(meta)
-        if meta.category in ("MOVIE", "TV") and not meta.is_disc:
-            decision = await self.check_slot(meta)
-            if decision is not None:
-                meta[SLOT_DECISION_KEY] = decision
+        if meta.category not in ("MOVIE", "TV") or meta.is_disc or not supports_native_slot(self):
+            return await super().search_existing(meta)
+        # The slot check does not depend on the dupe search: run them together.
+        dupes, decision = await gather_with_slot(super().search_existing(meta), self.check_slot(meta))
+        if decision is not None:
+            meta[SLOT_DECISION_KEY] = decision
         return dupes
 
     async def check_slot(self, meta: Meta) -> Any:
@@ -312,22 +312,5 @@ class SeedCore(UNIT3D):
             **(await self.get_season_number(meta)),
             **(await self.get_episode_number(meta)),
         }
-        headers = {"authorization": f"Bearer {self.api_key}", "accept": "application/json"}
-        try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-                response = await client.get(self.slot_url, params=params, headers=headers)
-            payload: object = response.json() if response.status_code == 200 else None
-        except (httpx.HTTPError, ValueError) as e:
-            logger.info(f"{self.tracker}: [yellow]Slot check failed ({e}); using the basic dupe check.[/yellow]")
-            return None
-        if not isinstance(payload, dict):
-            logger.info(f"{self.tracker}: [yellow]Slot check unavailable (HTTP {response.status_code}); using the basic dupe check.[/yellow]")
-            return None
-        answer = cast(dict[str, Any], payload)
-        if isinstance(answer.get("data"), dict) and "available" not in answer:
-            answer = cast(dict[str, Any], answer["data"])
-        available = answer.get("available")
-        if not isinstance(available, bool):
-            logger.info(f"{self.tracker}: [yellow]Slot check gave no answer; using the basic dupe check.[/yellow]")
-            return None
-        return site_decision(available, str(answer.get("message") or "").strip())
+        answer = await fetch_native_slot(self.tracker, self.slot_url, self.api_key, params)
+        return site_decision(*answer) if answer is not None else None
