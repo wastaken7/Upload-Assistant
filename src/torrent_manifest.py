@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -42,6 +45,46 @@ class TorrentEntry:
 
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
+_STATS_CACHE_MAX_SIZE = 512
+_stats_cache: OrderedDict[tuple[str, int, int], tuple[TorrentStats, str]] = OrderedDict()
+_stats_cache_guard = threading.Lock()
+
+
+def _cache_torrent_stats(path: Path, st: os.stat_result, stats: TorrentStats, infohash: str) -> None:
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    with _stats_cache_guard:
+        _stats_cache[key] = (stats, infohash)
+        _stats_cache.move_to_end(key)
+        while len(_stats_cache) > _STATS_CACHE_MAX_SIZE:
+            _stats_cache.popitem(last=False)
+
+
+def _cached_torrent_stats(path: Path) -> tuple[TorrentStats, str] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    with _stats_cache_guard:
+        cached = _stats_cache.get(key)
+        if cached is not None:
+            _stats_cache.move_to_end(key)
+            return cached
+    try:
+        torrent = Torrent.read(path)
+        stats = TorrentStats(
+            piece_size=int(torrent.piece_size or 0),
+            piece_count=int(torrent.pieces or 0),
+            content_size=int(torrent.size or 0),
+            metainfo_size=st.st_size,
+        )
+        infohash = str(torrent.infohash)
+    except OSError, TorfError, TypeError, ValueError:
+        return None
+    _cache_torrent_stats(path, st, stats, infohash)
+    return stats, infohash
 
 
 class TorrentManifest:
@@ -138,9 +181,16 @@ class TorrentManifest:
                 client_infohash = prev_hash if isinstance(prev_hash, str) else None
             output.parent.mkdir(parents=True, exist_ok=True)
             temporary = output.with_suffix(".tmp")
-            Torrent.copy(torrent).write(temporary, overwrite=True)
+            torrent.write(temporary, overwrite=True)
             temporary.replace(output)
-            stats = TorrentStats.from_path(output)
+            st = output.stat()
+            stats = TorrentStats(
+                piece_size=int(torrent.piece_size or 0),
+                piece_count=int(torrent.pieces or 0),
+                content_size=int(torrent.size or 0),
+                metainfo_size=st.st_size,
+            )
+            _cache_torrent_stats(output, st, stats, infohash)
             entry = TorrentEntry(
                 id=entry_id,
                 file=relative.as_posix(),
@@ -172,19 +222,11 @@ class TorrentManifest:
                 path = self._resolve(entry.file)
             except TypeError, ValueError:
                 continue
-            if not path.is_file():
+            cached = _cached_torrent_stats(path)
+            if cached is None:
                 continue
-            try:
-                torrent = Torrent.read(path)
-                current = TorrentStats(
-                    piece_size=int(torrent.piece_size or 0),
-                    piece_count=int(torrent.pieces or 0),
-                    content_size=int(torrent.size or 0),
-                    metainfo_size=path.stat().st_size,
-                )
-            except OSError, TorfError, TypeError, ValueError:
-                continue
-            if current != entry.stats or str(torrent.infohash) != entry.infohash:
+            current, current_infohash = cached
+            if current != entry.stats or current_infohash != entry.infohash:
                 continue
             if layout is None or entry.layout == layout:
                 result.append(entry)

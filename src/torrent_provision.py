@@ -13,7 +13,7 @@ from src.console import logger
 from src.meta import Meta
 from src.torrent_manifest import TorrentLayout, TorrentManifest
 from src.torrent_policy import GENERIC_POLICY, MIB, PIECE_SIZE_MAX, PIECE_SIZE_MIN, TorrentPolicy
-from src.torrentcreate import TorrentCreator
+from src.torrentcreate import TorrentCreator, _scan_path_size
 
 _locks: dict[str, asyncio.Lock] = {}
 _locks_guard = threading.Lock()
@@ -36,10 +36,7 @@ def _preferred_variants(meta: Meta, manifest: TorrentManifest, layout: TorrentLa
 
 
 def _content_size(path: str | os.PathLike[str]) -> int:
-    source = Path(path)
-    if source.is_file():
-        return source.stat().st_size
-    return sum(item.stat().st_size for item in source.rglob("*") if item.is_file())
+    return _scan_path_size(path)
 
 
 async def provision_tracker_torrents(
@@ -53,6 +50,7 @@ async def provision_tracker_torrents(
     blocked: dict[str, str] = {}
     raw_tracker_configs: object = config.get("TRACKERS", {})
     tracker_configs: Mapping[str, Any] = raw_tracker_configs if _is_str_mapping(raw_tracker_configs) else {}
+    content_sizes: dict[str, int] = {}
 
     for raw_tracker in trackers:
         tracker = str(raw_tracker).strip().upper()
@@ -82,7 +80,11 @@ async def provision_tracker_torrents(
                 if meta.path is None:
                     blocked[tracker] = "Skipped: source path is unavailable for torrent creation"
                     continue
-                content_size = await asyncio.to_thread(_content_size, meta.path)
+                path_key = os.fspath(meta.path)
+                content_size = content_sizes.get(path_key)
+                if content_size is None:
+                    content_size = await asyncio.to_thread(_content_size, meta.path)
+                    content_sizes[path_key] = content_size
                 hash_meta = meta.copy()
                 hash_meta.trackers = [tracker]
                 default_piece_size = TorrentCreator.calculate_piece_size(

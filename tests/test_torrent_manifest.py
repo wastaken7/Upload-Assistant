@@ -595,3 +595,146 @@ def test_nohash_run_with_a_usable_base_keeps_randomized_torrents(tmp_path):
     manifest.register(usable, "base", "client:first")
 
     assert upload._randomized_torrents_possible(Meta(nohash=True), manifest.default_path("base")) is True
+
+
+def test_manifest_entries_and_select_use_stats_cache_without_rereading_disk(tmp_path, monkeypatch):
+    import src.torrent_manifest as tm
+
+    source = tmp_path / "source.torrent"
+    write_torrent(source, 4 * MIB, 16 * MIB)
+    manifest = TorrentManifest(tmp_path, "cache-release")
+    entry = manifest.register(source, "base", "generated")
+
+    # Verify register() recorded identical stats/infohash to reading from disk.
+    managed = manifest.entry_path(entry)
+    assert entry.stats == TorrentStats.from_path(managed)
+    assert entry.infohash == Torrent.read(managed).infohash
+
+    # After register(), entries() and repeated select() calls must hit the cache.
+    read_calls = 0
+    original_read = Torrent.read
+
+    def counting_read(path, *args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Torrent, "read", counting_read)
+
+    assert len(manifest.entries("base")) == 1
+    for idx in range(5):
+        selected = manifest.select(f"TRACKER_{idx}", "base")
+        assert selected == entry
+    assert read_calls == 0
+
+    # Cold cache should read once, then serve subsequent calls from cache.
+    tm._stats_cache.clear()
+    assert len(manifest.entries("base")) == 1
+    assert manifest.select("TRACKER_COLD", "base") == entry
+    assert read_calls == 1
+
+
+def test_manifest_stats_cache_invalidates_on_mtime_change_even_with_same_size(tmp_path):
+    import os
+
+    source = tmp_path / "source.torrent"
+    same_size = tmp_path / "same_size.torrent"
+    write_torrent(source, 4 * MIB, 16 * MIB, name="release-a.mkv")
+    write_torrent(same_size, 4 * MIB, 16 * MIB, name="release-b.mkv")
+    manifest = TorrentManifest(tmp_path, "mtime-release")
+    entry = manifest.register(source, "base", "generated")
+    managed = manifest.entry_path(entry)
+
+    # Confirm initial cached hit succeeds.
+    assert manifest.entries("base") == [entry]
+
+    # Overwrite with a different torrent of the exact same byte size and bump mtime_ns.
+    normalized_other = TorrentManifest._normalize(same_size)
+    other_bytes = normalized_other.dump()
+    assert len(other_bytes) == managed.stat().st_size
+    prev_st = managed.stat()
+    managed.write_bytes(other_bytes)
+    os.utime(managed, ns=(prev_st.st_atime_ns, prev_st.st_mtime_ns + 1_000_000_000))
+
+    # Cache must miss due to mtime_ns change and reject the mismatched infohash.
+    assert manifest.entries("base") == []
+
+
+def test_scan_path_size_and_content_size_match_expected_bytes(tmp_path):
+    from src.torrent_provision import _content_size
+    from src.torrentcreate import _scan_path_size
+
+    single = tmp_path / "single.mkv"
+    single.write_bytes(b"a" * 1234)
+    assert _scan_path_size(single) == 1234
+    assert _content_size(single) == 1234
+
+    tree = tmp_path / "tree"
+    (tree / "sub1").mkdir(parents=True)
+    (tree / "sub2" / "deep").mkdir(parents=True)
+    (tree / "root.mkv").write_bytes(b"x" * 100)
+    (tree / "sub1" / "ep1.mkv").write_bytes(b"y" * 250)
+    (tree / "sub2" / "deep" / "ep2.mkv").write_bytes(b"z" * 350)
+    assert _scan_path_size(tree) == 700
+    assert _content_size(tree) == 700
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert _scan_path_size(empty_dir) == 0
+    assert _content_size(empty_dir) == 0
+
+    missing = tmp_path / "does_not_exist"
+    assert _scan_path_size(missing) == 0
+    assert _content_size(missing) == 0
+
+
+@pytest.mark.asyncio
+async def test_provision_memoizes_content_size_across_multiple_trackers(tmp_path, monkeypatch):
+    import src.torrent_provision as tp
+    from src.meta import Meta
+
+    release_dir = tmp_path / "release_folder"
+    release_dir.mkdir()
+    ep1 = release_dir / "ep1.mkv"
+    ep2 = release_dir / "ep2.mkv"
+    ep1.write_bytes(b"a" * 4096)
+    ep2.write_bytes(b"b" * 4096)
+
+    tracker_class_map = {
+        "T1": type("T1", (), {"torrent_policy": TorrentPolicy(required_piece_size=1 * MIB)}),
+        "T2": type("T2", (), {"torrent_policy": TorrentPolicy(required_piece_size=2 * MIB)}),
+        "T3": type("T3", (), {"torrent_policy": TorrentPolicy(required_piece_size=4 * MIB)}),
+    }
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="memoize-release",
+        path=str(release_dir),
+        filelist=[str(ep1), str(ep2)],
+        trackers=list(tracker_class_map),
+    )
+    meta.tracker_status = {tracker: {"upload": True} for tracker in tracker_class_map}
+    manifest = TorrentManifest(meta.base_dir, meta.uuid)
+
+    scan_calls = 0
+    original_content_size = tp._content_size
+
+    def counting_content_size(path):
+        nonlocal scan_calls
+        scan_calls += 1
+        return original_content_size(path)
+
+    async def fake_create_torrent(_hash_meta, _path, _output, **kwargs):
+        piece_size_mib = kwargs["piece_size"]
+        generated = tmp_path / f"gen_{piece_size_mib}.torrent"
+        write_torrent(generated, piece_size_mib * MIB, 8 * MIB)
+        manifest.register(generated, "base", "generated")
+
+    monkeypatch.setattr(tp, "_content_size", counting_content_size)
+    monkeypatch.setattr(TorrentCreator, "create_torrent", fake_create_torrent)
+
+    blocked = await provision_tracker_torrents(meta, {"TRACKERS": {}}, list(tracker_class_map), tracker_class_map)
+
+    assert blocked == set()
+    assert scan_calls == 1
+    for tracker in tracker_class_map:
+        assert manifest.selected_path(tracker) is not None
