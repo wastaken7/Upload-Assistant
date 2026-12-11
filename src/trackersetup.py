@@ -21,6 +21,7 @@ from src.cleanup import cleanup_manager
 from src.console import logger
 from src.meta import Meta
 from src.trackers.common import Common
+from src.trackers.UNIT3D import requests_api as unit3d_requests_api
 
 
 def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:
@@ -759,63 +760,8 @@ class TrackerSetup:
         return any(results)
 
     async def get_tracker_requests(self, meta: Meta, tracker: str, url: str) -> list[JsonDict]:
-        logger.debug(f"[bold green]Searching for existing requests on {tracker}[/bold green]")
-        requests: list[dict[str, Any]] = []
-        headers = {"Authorization": f"Bearer {self.config['TRACKERS'][tracker]['api_key'].strip()}", "Accept": "application/json"}
-        if meta.tmdb is None:
-            return requests
-        params = {"tmdbId": meta.tmdb} if tracker == "HAWKEUNO" else {"tmdb": meta.tmdb}
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(url=url, headers=headers, params=params)
-                observe_tracker_response(self.config, meta, tracker, response)
-                if response.status_code == 200:
-                    data = response.json()
-                    if not isinstance(data, dict):
-                        logger.info(f"[bold red]Unexpected response format: {type(data)}[/bold red]")
-                        return requests
-                    data_dict = cast(JsonDict, data)
-                    results_list: list[Any] = []
-                    data_val = data_dict.get("data")
-                    results_val = data_dict.get("results")
-                    if _is_obj_list(data_val):
-                        results_list.extend([item for item in data_val if _is_str_dict(item)])
-                    elif _is_obj_list(results_val):
-                        results_list.extend([item for item in results_val if _is_str_dict(item)])
-                    else:
-                        logger.info("[bold red]Unexpected response format[/bold red]")
-                        return requests
-
-                    try:
-                        for each in results_list:
-                            attributes = each.get("attributes", each) if tracker == "HAWKEUNO" else cast(JsonDict, each)
-                            result: JsonDict = {
-                                "id": each.get("id") if tracker == "HAWKEUNO" else attributes.get("id"),
-                                "name": attributes.get("name"),
-                                "description": attributes.get("description"),
-                                "category": attributes.get("category_id"),
-                                "type": attributes.get("type_id"),
-                                "resolution": attributes.get("resolution_id"),
-                                "bounty": attributes.get("bounty"),
-                                "status": attributes.get("status"),
-                                "claimed": attributes.get("claimed"),
-                                "season": attributes.get("season_number"),
-                                "episode": attributes.get("episode_number"),
-                            }
-                            requests.append(result)
-                    except Exception as e:
-                        logger.info(f"[bold red]Error processing response data: {e}[/bold red]")
-                        return requests
-                else:
-                    logger.info(f"[bold red]Failed to search torrents on {tracker}. HTTP Status: {response.status_code}")
-        except httpx.TimeoutException:
-            logger.info("[bold red]Request timed out after 5 seconds")
-        except httpx.RequestError as e:
-            logger.info(f"[bold red]Unable to search for existing torrents: {e}")
-        except Exception as e:
-            logger.error(f"[bold red]Unexpected error: {e}")
-
-        return requests
+        """UNIT3D ``/api/requests/filter`` lookup, highest bounty first (see ``requests_api``)."""
+        return await unit3d_requests_api.fetch_unit3d_requests(self.config, meta, tracker, url)
 
     async def bhd_request_check(self, meta: Meta, tracker: str, url: str) -> list[JsonDict]:
         if "BEYONDHD" not in self.config["TRACKERS"] or not self.config["TRACKERS"]["BEYONDHD"].get("api_key"):
@@ -963,6 +909,10 @@ class TrackerSetup:
             existing_uuids = {str(entry.get("uuid")) for entry in request_data}
             uuid_value = meta.uuid
             uuid_str = uuid_value if uuid_value is not None else ""
+            # `requests` is bounty-sorted, so the first exact (else partial) match seen is the
+            # highest-bounty one in its group; an exact match always wins over a partial one.
+            best_exact: dict[str, Any] | None = None
+            best_partial: dict[str, Any] | None = None
 
             for each in requests:
                 type_name = False
@@ -976,6 +926,7 @@ class TrackerSetup:
                 api_type = each.get("type")
                 api_type_str = str(api_type or "")
                 api_bounty = each.get("bounty")
+                bounty_text = unit3d_requests_api.format_bounty(api_bounty, each.get("votes"))
                 api_status = each.get("status")
                 api_description = str(each.get("description") or "")
                 api_resolution = each.get("resolution")
@@ -1005,10 +956,10 @@ class TrackerSetup:
                         if api_episode and meta.episode_int and api_episode == meta.episode_int:
                             episode = True
                     if str(api_category) in [str(cid) for cid in category_ids]:
-                        new_url = re.sub(r"/api/requests/filter$", f"/requests/{api_id}", cast(str, url))
+                        new_url = unit3d_requests_api.request_web_url(cast(str, url), api_id)
                         if meta.category == "MOVIE" and type_name and resolution and not api_claimed:
                             logger.info(
-                                f"[bold blue]Found exact request match on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{api_bounty}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
+                                f"[bold blue]Found exact request match on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{bounty_text}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
                             )
                             webui_events.request_match(tracker_name, api_name, link=new_url, reward=api_bounty, status=api_status, exact=True)
                             logger.info(f"[bold blue]Claimed status:[/bold blue] [bold yellow]{api_claimed}[/bold yellow]")
@@ -1019,8 +970,8 @@ class TrackerSetup:
                                 logger.info(f"[bold yellow]Request desc:[/bold yellow] {api_description[:100]}")
                                 logger.info("")
 
-                            if uuid_str and uuid_str not in existing_uuids:
-                                request_entry = {
+                            if best_exact is None:
+                                best_exact = {
                                     "uuid": uuid_str,
                                     "path": meta.path,
                                     "url": new_url,
@@ -1029,11 +980,9 @@ class TrackerSetup:
                                     "description": api_description,
                                     "claimed": api_claimed,
                                 }
-                                request_data.append(request_entry)
-                                existing_uuids.add(uuid_str)
                         elif meta.category == "TV" and season and episode and type_name and resolution and not api_claimed:
                             logger.info(
-                                f"[bold blue]Found exact request match on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{api_bounty}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
+                                f"[bold blue]Found exact request match on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{bounty_text}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
                             )
                             webui_events.request_match(tracker_name, api_name, link=new_url, reward=api_bounty, status=api_status, exact=True)
                             logger.info(f"[bold blue]Claimed status:[/bold blue] [bold yellow]{api_claimed}[/bold yellow]")
@@ -1044,8 +993,8 @@ class TrackerSetup:
                                 logger.info(f"[bold yellow]Request desc:[/bold yellow] {api_description[:100]}")
                                 logger.info("")
 
-                            if uuid_str and uuid_str not in existing_uuids:
-                                request_entry: dict[str, Any] = {
+                            if best_exact is None:
+                                best_exact = {
                                     "uuid": uuid_str,
                                     "path": meta.path,
                                     "url": new_url,
@@ -1054,11 +1003,9 @@ class TrackerSetup:
                                     "description": api_description,
                                     "claimed": api_claimed,
                                 }
-                                request_data.append(request_entry)
-                                existing_uuids.add(uuid_str)
                         else:
                             logger.info(
-                                f"[bold blue]Found request on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{api_bounty}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
+                                f"[bold blue]Found request on [bold yellow]{tracker_name}[/bold yellow] with bounty [bold yellow]{bounty_text}[/bold yellow] and with status [bold yellow]{api_status}[/bold yellow][/bold blue]"
                             )
                             webui_events.request_match(tracker_name, api_name, link=new_url, reward=api_bounty, status=api_status, exact=False)
                             logger.info(f"[bold blue]Claimed status:[/bold blue] [bold yellow]{api_claimed}[/bold yellow]")
@@ -1069,8 +1016,8 @@ class TrackerSetup:
                             logger.info(f"[bold green]Request desc: {api_description[:100]}[/bold green]")
                             logger.info("")
 
-                            if not api_claimed and uuid_str and uuid_str not in existing_uuids:
-                                request_entry = {
+                            if not api_claimed and best_partial is None:
+                                best_partial = {
                                     "uuid": uuid_str,
                                     "path": meta.path,
                                     "url": new_url,
@@ -1080,8 +1027,6 @@ class TrackerSetup:
                                     "claimed": api_claimed,
                                     "match_type": "partial",
                                 }
-                                request_data.append(request_entry)
-                                existing_uuids.add(uuid_str)
                 else:
                     unclaimed = each.get("status") == 1
                     internal = each.get("internal") == 1
@@ -1179,6 +1124,11 @@ class TrackerSetup:
                             logger.info("[bold red]Request is internal only[/bold red]")
                         logger.info(f"[bold yellow]{api_name}[/bold yellow] - {each.get('url')}")
                         logger.info("")
+
+            best_match = best_exact or best_partial
+            if best_match is not None and uuid_str and uuid_str not in existing_uuids:
+                request_data.append(best_match)
+                existing_uuids.add(uuid_str)
 
             # Save all logged requests to file
             if request_data:
