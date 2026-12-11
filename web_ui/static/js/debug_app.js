@@ -40,10 +40,11 @@ const DEBUG_TOOLS = [
 ];
 
 // A debug run never uploads; the rest skips the slow steps a preview does not need.
+// --skip-screens skips capture but keeps the configured screenshot count, so
+// tracker rules that require a minimum number of screenshots still pass.
 const PREVIEW_ARGS = [
   "--debug",
-  "--screens",
-  "0",
+  "--skip-screens",
   "--skip-imagehost-upload",
   "--no-seed",
   "--nohash",

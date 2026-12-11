@@ -3295,6 +3295,18 @@ async def get_image_host(meta: Meta) -> str | None:
     return None
 
 
+def screenshot_capture_skipped(meta: Meta) -> bool:
+    """Return True when this run skips screenshot capture (--skip-screens).
+
+    The upload preview skips capture this way instead of --screens 0, so
+    meta.screens keeps the configured count that tracker rules check.
+    """
+    if not meta.skip_screens:
+        return False
+    logger.debug("[cyan]Skipping screenshot capture (--skip-screens).[/cyan]")
+    return True
+
+
 class TakeScreensManager:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
@@ -3321,6 +3333,8 @@ class TakeScreensManager:
         cleanup_after_capture: bool = True,
         capture_group: str | None = None,
     ) -> list[Path]:
+        if screenshot_capture_skipped(meta):
+            return []
         return await disc_screenshots(
             meta, filename, bdinfo, folder_id, base_dir, use_vs, image_list, ffdebug, num_screens, force_screenshots, cleanup_after_capture, capture_group
         )
@@ -3338,6 +3352,8 @@ class TakeScreensManager:
         retry_cap: bool = False,
         cleanup_after_capture: bool = True,
     ) -> None:
+        if screenshot_capture_skipped(meta):
+            return
         await dvd_screenshots(meta, disc_num, num_screens, retry_cap, cleanup_after_capture)
 
     async def capture_dvd_screenshot(
@@ -3358,6 +3374,8 @@ class TakeScreensManager:
         cleanup_after_capture: bool = True,
         capture_group: str | None = None,
     ) -> list[str] | None:
+        if screenshot_capture_skipped(meta):
+            return []
         return await screenshots(path, filename, folder_id, base_dir, meta, num_screens, force_screenshots, manual_frames, cleanup_after_capture, capture_group)
 
     def xxx_contact_sheet_settings(self) -> tuple[int, int, int]:
@@ -3367,6 +3385,8 @@ class TakeScreensManager:
         return xxx_contact_sheet_animation_settings()
 
     async def xxx_contact_sheets(self, paths: list[str], folder_id: str, base_dir: str, meta: Meta, capture_group: str = "main", extra_screens: int = 0) -> list[str]:
+        if screenshot_capture_skipped(meta):
+            return []
         return await xxx_contact_sheets(paths, folder_id, base_dir, meta, capture_group, extra_screens)
 
     async def xxx_fallback_cover(self, paths: list[str], folder_id: str, base_dir: str, meta: Meta, random_frame: bool = False) -> str | None:
@@ -3377,6 +3397,8 @@ class TakeScreensManager:
 
     async def ebook_page_screenshots(self, path: str, filename: str, folder_id: str, base_dir: str, meta: Meta) -> list[str]:
         """Capture only book pages, leaving cover and banner to the later upload stage."""
+        if screenshot_capture_skipped(meta):
+            return []
         return await generate_ebook_screenshots(path, filename, folder_id, base_dir, meta, meta.screens, artwork=False)
 
     async def capture_screenshot(self, args: tuple[int, str, float, str, float, float, float, float, str, bool, Meta]) -> tuple[int, str | None] | None:
