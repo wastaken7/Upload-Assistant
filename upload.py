@@ -2,10 +2,14 @@
 # PYTHON_ARGCOMPLETE_OK
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 
+from __future__ import annotations
+
 import contextlib
+import importlib
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from src.app_paths import CONFIG_PATH, LegacyConfigLocationError, bundled_example_config_path, ensure_legacy_config_absent, ensure_user_config
 from src.config_sync import ConfigSyncError, sync_user_config
@@ -90,60 +94,186 @@ import logging
 
 from rich.markup import escape
 
-from bin.get_ffmpeg import FfmpegBinaryManager
-from bin.get_mkbrr import MkbrrBinaryManager
-from src import notifications, trump_reports, upload_history, webui_events
-from src.add_comparison import ComparisonManager
+from src import upload_history, webui_events
 from src.app_paths import CODE_DIR, STATE_DIR
-from src.args import Args, cli_argument_catalog, cli_option_choices, read_paths_from_stdin
-from src.artwork import is_public_http_url, is_valid_cover_image
-from src.audio_spectrogram import process_audio_spectrograms
 from src.binaries import configured_binary
-from src.book_prep import detect_newspaper, is_valid_book_language, resolve_book_language
 from src.cleanup import cleanup_manager
-from src.clients import Clients
 from src.cogs.redaction import PathAwareEncoder, Redaction
 from src.config_helpers import format_terminal_link, parse_bool
 from src.console import current_release_log_path, install_gui_prompt_events, logger  # pyright: ignore[reportUnknownVariableType]
 from src.console import rich_handler as _rich_handler
-from src.disc_menus import process_disc_menus
-from src.dupe_checking import DupeChecker
-from src.dynamic_hdr_plot import dynamic_hdr_plot_enabled, process_dynamic_hdr_plots
-from src.early_tasks import cancel_and_drain_early_artifact_tasks, get_early_artifact_tasks, release_early_artifact_progress, start_early_artifact_tasks
-from src.early_tasks import is_usenet_only as _is_usenet_only
 from src.exceptions import UnsupportedSiteCheckError
-from src.get_desc import gen_desc
-from src.get_name import NameManager
-from src.get_tracker_data import TrackerDataManager
+from src.meta import Meta
 from src.meta_file import write_meta_file
-from src.qbitwait import Wait
-from src.queuemanage import QueueManager
-from src.rehostimages import check_tracker_image_hosts
 from src.screenshot_manifest import files as manifest_files
-from src.takescreens import TakeScreensManager, download_artwork_from_meta
 from src.temp_paths import artwork_dir, music_release_snapshot_path, screenshots_dir
-from src.torrent_manifest import TorrentManifest
-from src.torrentcreate import TorrentCreator
-from src.trackerhandle import process_trackers
-from src.trackers.common import Common
-from src.trackers.GAZELLE.alpharatio import AlphaRatio
-from src.trackers.GAZELLE.passthepopcorn import PassThePopcorn
-from src.trackers.retroflix import bearer_authorization
-from src.trackersetup import TrackerSetup, api_trackers, http_trackers, other_api_trackers, tracker_class_map
-from src.trackerstatus import TrackerStatusManager, run_tracker_checks
-from src.tvdb import close_tvdb
-from src.uphelper import UploadHelper
-from src.upload_schedule import UploadPacer, wait_before_upload
-from src.uploadorder import run_upload_order
-from src.uploadscreens import UploadScreensManager
 from src.webui_paths import is_generated_queue_path, subprocess_roots, validate_argument_paths, validate_subprocess_path, validate_subprocess_queue
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from bin.get_ffmpeg import FfmpegBinaryManager
+    from bin.get_mkbrr import MkbrrBinaryManager
+    from src import notifications, trump_reports
+    from src.add_comparison import ComparisonManager
+    from src.args import Args, cli_argument_catalog, cli_option_choices, read_paths_from_stdin
+    from src.artwork import is_public_http_url, is_valid_cover_image
+    from src.audio_spectrogram import process_audio_spectrograms
+    from src.book_prep import (
+        detect_newspaper,
+        is_valid_book_language,
+        resolve_book_language,
+        sanitize_book_author,
+        sanitize_book_language,
+    )
+    from src.clients import Clients
+    from src.disc_menus import process_disc_menus
+    from src.dupe_checking import DupeChecker
+    from src.dynamic_hdr_plot import dynamic_hdr_plot_enabled, process_dynamic_hdr_plots
+    from src.early_tasks import (
+        cancel_and_drain_early_artifact_tasks,
+        get_early_artifact_tasks,
+        release_early_artifact_progress,
+        start_early_artifact_tasks,
+    )
+    from src.early_tasks import is_usenet_only as _is_usenet_only
+    from src.get_desc import gen_desc
+    from src.get_name import NameManager
+    from src.get_tracker_data import TrackerDataManager
+    from src.post_upload_hooks import run_post_upload_hooks
+    from src.prep import Prep, capture_extra_disc_screenshots
+    from src.qbitwait import Wait
+    from src.queuemanage import QueueManager
+    from src.rehostimages import check_tracker_image_hosts
+    from src.takescreens import TakeScreensManager, download_artwork_from_meta
+    from src.torrent_manifest import TorrentManifest
+    from src.trackerhandle import process_trackers
+    from src.trackers.common import Common
+    from src.trackers.GAZELLE.alpharatio import AlphaRatio
+    from src.trackers.GAZELLE.passthepopcorn import PassThePopcorn
+    from src.trackers.retroflix import bearer_authorization
+    from src.trackersetup import TrackerSetup, api_trackers, http_trackers, other_api_trackers, tracker_class_map
+    from src.trackerstatus import TrackerStatusManager, run_tracker_checks
+    from src.tvdb import close_tvdb
+    from src.uphelper import UploadHelper
+    from src.upload_schedule import UploadPacer, wait_before_upload
+    from src.uploadorder import run_upload_order
+    from src.uploadscreens import UploadScreensManager
+
+    parser: Any = None
+    client: Clients = cast(Any, None)
+    name_manager: NameManager = cast(Any, None)
+    tracker_data_manager: TrackerDataManager = cast(Any, None)
+    takescreens_manager: TakeScreensManager = cast(Any, None)
+    uploadscreens_manager: UploadScreensManager = cast(Any, None)
+    TORRENT_CREATOR: Any = None
 
 # Runtime artifacts are user-owned; CODE_DIR remains the read-only checkout.
 base_dir = str(STATE_DIR)
 CLI_UI: Any = None
 TORF_Torrent: Any = None
 RICH_HANDLER: Any = cast(Any, _rich_handler)
-TORRENT_CREATOR: Any = cast(Any, TorrentCreator)
+
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "FfmpegBinaryManager": ("bin.get_ffmpeg", "FfmpegBinaryManager"),
+    "MkbrrBinaryManager": ("bin.get_mkbrr", "MkbrrBinaryManager"),
+    "notifications": ("src.notifications", ""),
+    "trump_reports": ("src.trump_reports", ""),
+    "ComparisonManager": ("src.add_comparison", "ComparisonManager"),
+    "Args": ("src.args", "Args"),
+    "cli_argument_catalog": ("src.args", "cli_argument_catalog"),
+    "cli_option_choices": ("src.args", "cli_option_choices"),
+    "read_paths_from_stdin": ("src.args", "read_paths_from_stdin"),
+    "is_public_http_url": ("src.artwork", "is_public_http_url"),
+    "is_valid_cover_image": ("src.artwork", "is_valid_cover_image"),
+    "process_audio_spectrograms": ("src.audio_spectrogram", "process_audio_spectrograms"),
+    "detect_newspaper": ("src.book_prep", "detect_newspaper"),
+    "is_valid_book_language": ("src.book_prep", "is_valid_book_language"),
+    "resolve_book_language": ("src.book_prep", "resolve_book_language"),
+    "sanitize_book_author": ("src.book_prep", "sanitize_book_author"),
+    "sanitize_book_language": ("src.book_prep", "sanitize_book_language"),
+    "Clients": ("src.clients", "Clients"),
+    "process_disc_menus": ("src.disc_menus", "process_disc_menus"),
+    "DupeChecker": ("src.dupe_checking", "DupeChecker"),
+    "dynamic_hdr_plot_enabled": ("src.dynamic_hdr_plot", "dynamic_hdr_plot_enabled"),
+    "process_dynamic_hdr_plots": ("src.dynamic_hdr_plot", "process_dynamic_hdr_plots"),
+    "cancel_and_drain_early_artifact_tasks": ("src.early_tasks", "cancel_and_drain_early_artifact_tasks"),
+    "get_early_artifact_tasks": ("src.early_tasks", "get_early_artifact_tasks"),
+    "release_early_artifact_progress": ("src.early_tasks", "release_early_artifact_progress"),
+    "start_early_artifact_tasks": ("src.early_tasks", "start_early_artifact_tasks"),
+    "_is_usenet_only": ("src.early_tasks", "is_usenet_only"),
+    "gen_desc": ("src.get_desc", "gen_desc"),
+    "NameManager": ("src.get_name", "NameManager"),
+    "TrackerDataManager": ("src.get_tracker_data", "TrackerDataManager"),
+    "run_post_upload_hooks": ("src.post_upload_hooks", "run_post_upload_hooks"),
+    "Prep": ("src.prep", "Prep"),
+    "capture_extra_disc_screenshots": ("src.prep", "capture_extra_disc_screenshots"),
+    "Wait": ("src.qbitwait", "Wait"),
+    "QueueManager": ("src.queuemanage", "QueueManager"),
+    "check_tracker_image_hosts": ("src.rehostimages", "check_tracker_image_hosts"),
+    "TakeScreensManager": ("src.takescreens", "TakeScreensManager"),
+    "download_artwork_from_meta": ("src.takescreens", "download_artwork_from_meta"),
+    "TorrentManifest": ("src.torrent_manifest", "TorrentManifest"),
+    "TorrentCreator": ("src.torrentcreate", "TorrentCreator"),
+    "TORRENT_CREATOR": ("src.torrentcreate", "TorrentCreator"),
+    "process_trackers": ("src.trackerhandle", "process_trackers"),
+    "Common": ("src.trackers.common", "Common"),
+    "AlphaRatio": ("src.trackers.GAZELLE.alpharatio", "AlphaRatio"),
+    "PassThePopcorn": ("src.trackers.GAZELLE.passthepopcorn", "PassThePopcorn"),
+    "bearer_authorization": ("src.trackers.retroflix", "bearer_authorization"),
+    "TrackerSetup": ("src.trackersetup", "TrackerSetup"),
+    "api_trackers": ("src.trackersetup", "api_trackers"),
+    "http_trackers": ("src.trackersetup", "http_trackers"),
+    "other_api_trackers": ("src.trackersetup", "other_api_trackers"),
+    "tracker_class_map": ("src.trackersetup", "tracker_class_map"),
+    "TrackerStatusManager": ("src.trackerstatus", "TrackerStatusManager"),
+    "run_tracker_checks": ("src.trackerstatus", "run_tracker_checks"),
+    "close_tvdb": ("src.tvdb", "close_tvdb"),
+    "UploadHelper": ("src.uphelper", "UploadHelper"),
+    "UploadPacer": ("src.upload_schedule", "UploadPacer"),
+    "wait_before_upload": ("src.upload_schedule", "wait_before_upload"),
+    "run_upload_order": ("src.uploadorder", "run_upload_order"),
+    "UploadScreensManager": ("src.uploadscreens", "UploadScreensManager"),
+}
+
+_LAZY_MANAGERS: dict[str, Callable[[], Any]] = {
+    "parser": lambda: _lazy("Args")(config),
+    "client": lambda: _lazy("Clients")(config),
+    "name_manager": lambda: _lazy("NameManager")(config),
+    "tracker_data_manager": lambda: _lazy("TrackerDataManager")(config),
+    "takescreens_manager": lambda: _lazy("TakeScreensManager")(config),
+    "uploadscreens_manager": lambda: _lazy("UploadScreensManager")(config),
+}
+
+
+def _lazy(name: str) -> Any:
+    """Resolve a lazily imported symbol or manager singleton, caching it in globals."""
+    g = globals()
+    if name in g:
+        return g[name]
+    if name in _LAZY_IMPORTS:
+        mod_name, attr_name = _LAZY_IMPORTS[name]
+        mod = importlib.import_module(mod_name)
+        val = getattr(mod, attr_name) if attr_name else mod
+        g[name] = val
+        return val
+    if name in _LAZY_MANAGERS:
+        val = _LAZY_MANAGERS[name]()
+        g[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _ensure_globals(*names: str) -> None:
+    """Ensure lazily loaded names are bound in module globals without clobbering monkeypatches."""
+    g = globals()
+    for name in names:
+        if name not in g:
+            _lazy(name)
+
+
+def __getattr__(name: str) -> Any:
+    return _lazy(name)
 
 
 def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:
@@ -293,11 +423,6 @@ if Path(_defaults_data_dir).is_dir():
 
 _config_path = Path(_data_dir) / "config.py"
 
-from src.book_prep import sanitize_book_author, sanitize_book_language
-from src.meta import Meta
-from src.post_upload_hooks import run_post_upload_hooks
-from src.prep import Prep, capture_extra_disc_screenshots
-
 # Enable ANSI colors on Windows
 _use_colors = True
 if sys.platform == "win32":
@@ -334,18 +459,15 @@ def _print_config_error(error_type: str, message: str, lineno: int | None = None
 
 
 config: dict[str, Any]
+_initial_config: dict[str, Any]
+_config_loaded_once = False
 
 if Path(_config_path).exists():
     try:
         from data.config import config as _imported_config  # pyright: ignore[reportMissingImports,reportUnknownVariableType]
 
         config = cast(dict[str, Any], _imported_config)
-        parser: Any = Args(config)
-        client = Clients(config)
-        name_manager = NameManager(config)
-        tracker_data_manager = TrackerDataManager(config)
-        takescreens_manager = TakeScreensManager(config)
-        uploadscreens_manager = UploadScreensManager(config)
+        _initial_config = config
     except SyntaxError as e:
         _print_config_error("Syntax error", e.msg if e.msg else "Invalid syntax", lineno=e.lineno, text=e.text, offset=e.offset)
         logger.info(f"\n{_RED}Common syntax issues:{_RESET}", extra={"markup": False})
@@ -437,6 +559,7 @@ def update_oeimg_to_onlyimage() -> None:
 
 
 async def validate_tracker_logins(meta: Meta, trackers: list[str] | str | None = None) -> None:
+    _ensure_globals("http_trackers", "tracker_class_map")
     if "tracker_status" not in meta:
         meta.tracker_status = {}
 
@@ -490,6 +613,15 @@ async def _prompt_book_meta(meta: Meta) -> None:
     torrent name is rebuilt so the confirmation screen and the per-tracker
     uploads reflect the new values.
     """
+    _ensure_globals(
+        "detect_newspaper",
+        "is_valid_book_language",
+        "is_valid_cover_image",
+        "name_manager",
+        "resolve_book_language",
+        "sanitize_book_author",
+        "sanitize_book_language",
+    )
     book_required_fields = ["title", "author", "year", "book_language"]
     if meta.audiobook and ("CAPYBARABR" in meta.trackers or "ZENITH" in meta.trackers):
         book_required_fields.append("narrator")
@@ -597,6 +729,7 @@ async def _prompt_game_meta(meta: Meta) -> None:
     torrent name is rebuilt so the confirmation screen and the per-tracker
     uploads reflect the new values.
     """
+    _ensure_globals("name_manager")
     game_required_fields = ["title", "year", "platform", "game_subcategory"]
     game_missing: list[str] = []
     for f in game_required_fields:
@@ -832,6 +965,7 @@ MUSIC_COVER_MAX_REDIRECTS = 3
 
 def _is_public_music_cover_url(value: Any) -> bool:
     """Allow artwork downloads only from public HTTP(S) hosts."""
+    _ensure_globals("is_public_http_url")
     return is_public_http_url(str(value or ""))
 
 
@@ -886,6 +1020,7 @@ async def _write_music_snapshot(meta: Meta) -> None:
 
 def _music_cover_allowed_hosts(trackers: Iterable[Any]) -> list[str] | None:
     """Return the hosts accepted by every selected tracker with a host policy."""
+    _ensure_globals("tracker_class_map")
     approved_hosts: set[str] | None = None
     for tracker_name in trackers:
         tracker_class = tracker_class_map.get(str(tracker_name).upper())
@@ -916,6 +1051,7 @@ async def _save_music_cover_url(meta: Meta) -> bool:
 
 async def _host_music_cover(meta: Meta, uploadscreens_manager: UploadScreensManager, allowed_hosts: list[str] | None = None) -> None:
     """Host MUSIC artwork and publish it through the shared artwork API."""
+    _ensure_globals("is_valid_cover_image")
     if meta.debug:
         logger.info("[yellow]MUSIC debug: image-host upload skipped.[/yellow]")
         return
@@ -965,6 +1101,7 @@ async def _host_music_cover(meta: Meta, uploadscreens_manager: UploadScreensMana
 
 async def _ensure_valid_book_artwork(meta: Meta) -> bool:
     """Ensure every BOOK upload has a local, decodable image before tracker checks."""
+    _ensure_globals("download_artwork_from_meta", "is_valid_cover_image")
     if is_valid_cover_image(meta.artwork_path):
         return True
 
@@ -1050,6 +1187,7 @@ def _music_artwork_required(meta: Meta) -> bool:
 
 async def _prompt_music_meta(meta: Meta) -> None:
     """Ask for minimum Orpheus music metadata, never technical stream fields."""
+    _ensure_globals("is_valid_cover_image")
     required = list(MUSIC_REQUIRED_FIELDS)
     missing = [
         field
@@ -1183,6 +1321,7 @@ def _editarg_suggestions(meta: Meta) -> dict[str, str]:
     (for example an unlisted source) is left empty, and a flag the parser
     does not know is never offered.
     """
+    _ensure_globals("cli_argument_catalog", "cli_option_choices")
     choices = cli_option_choices()
 
     def allowed(flag: str, value: Any) -> str:
@@ -1263,6 +1402,7 @@ def _editarg_suggestions(meta: Meta) -> dict[str, str]:
 
 async def _refresh_music_meta(meta: Meta) -> None:
     """Save prompted music fields and rebuild the release name from them."""
+    _ensure_globals("name_manager")
     await _write_music_snapshot(meta)
     year = f" [{meta.year}]" if meta.year else ""
     media = str(_music_field(meta, "media") or "")
@@ -1360,6 +1500,7 @@ async def _handle_edit_confirmation_loop(
     parser: Any,
     prep: Prep,
 ) -> tuple[bool, Meta]:
+    _ensure_globals("TrackerSetup", "is_valid_cover_image", "name_manager")
     while confirm is False:
         try:
             # The Web UI shows the declined summary, quick corrections and the
@@ -1474,6 +1615,18 @@ async def _process_meta_screens(
     bdinfo: Any,
     base_dir: str,
 ) -> bool:
+    _ensure_globals(
+        "ComparisonManager",
+        "capture_extra_disc_screenshots",
+        "check_tracker_image_hosts",
+        "dynamic_hdr_plot_enabled",
+        "process_audio_spectrograms",
+        "process_disc_menus",
+        "process_dynamic_hdr_plots",
+        "takescreens_manager",
+        "tracker_class_map",
+        "uploadscreens_manager",
+    )
     webui_events.stage("screens", "start")
     progress_task = asyncio.create_task(print_progress("[yellow]Still processing, please wait...", interval=10))
     try:
@@ -1723,6 +1876,7 @@ async def _process_meta_screens(
                 # not possible, keep processing the compatible trackers and skip only
                 # those for which the user has no acceptable configured host.
                 allowed_hosts: list[str] | None = None
+                tracker_instances: dict[str, Any] = {}
                 if relevant_trackers and config.get("DEFAULT", {}).get("smart_image_host_selection", True) and not meta.imghost_from_cli:
                     try:
                         tracker_instances = {tracker_name: tracker_class_map[tracker_name](config=config) for tracker_name in relevant_trackers}
@@ -1927,19 +2081,26 @@ async def _process_meta_screens(
                             meta.screens = max(meta.screens, len(meta.image_list))
 
                     # Now that image_list exists, populate tracker-specific keys (and only reupload if required)
-                    for tracker_name in relevant_trackers:
-                        tracker_instance = tracker_class_map[tracker_name](config=config)
-                        if meta.debug:
-                            key = f"{tracker_name}_images_key"
-                            logger.debug(
-                                f"[cyan]Image host debug: post-upload before {tracker_name}.check_image_hosts() image_list={len(meta.image_list or [])} {key}={len(getattr(meta, key, []) or [])}[/cyan]"
-                            )
-                        await check_tracker_image_hosts(meta, tracker_instance)
-                        if meta.debug:
-                            key = f"{tracker_name}_images_key"
-                            logger.debug(
-                                f"[cyan]Image host debug: post-upload after  {tracker_name}.check_image_hosts() image_list={len(meta.image_list or [])} {key}={len(getattr(meta, key, []) or [])}[/cyan]"
-                            )
+                    if relevant_trackers:
+
+                        async def _check_single_tracker_image_hosts(tracker_name: str) -> None:
+                            tracker_instance = tracker_instances.get(tracker_name)
+                            if tracker_instance is None:
+                                tracker_instance = tracker_class_map[tracker_name](config=config)
+                                tracker_instances[tracker_name] = tracker_instance
+                            if meta.debug:
+                                key = f"{tracker_name}_images_key"
+                                logger.debug(
+                                    f"[cyan]Image host debug: post-upload before {tracker_name}.check_image_hosts() image_list={len(meta.image_list or [])} {key}={len(getattr(meta, key, []) or [])}[/cyan]"
+                                )
+                            await check_tracker_image_hosts(meta, tracker_instance)
+                            if meta.debug:
+                                key = f"{tracker_name}_images_key"
+                                logger.debug(
+                                    f"[cyan]Image host debug: post-upload after  {tracker_name}.check_image_hosts() image_list={len(meta.image_list or [])} {key}={len(getattr(meta, key, []) or [])}[/cyan]"
+                                )
+
+                        await asyncio.gather(*(_check_single_tracker_image_hosts(tracker_name) for tracker_name in relevant_trackers))
                 except asyncio.CancelledError:
                     logger.info("\n[red]Upload process interrupted! Cancelling tasks...[/red]")
                     return False
@@ -2065,6 +2226,28 @@ def _restrict_to_retry_trackers(meta: Meta) -> None:
 
 async def process_meta(meta: Meta, base_dir: str) -> bool:
     """Process the metadata for each queued path."""
+    _ensure_globals(
+        "Args",
+        "Common",
+        "Prep",
+        "TORRENT_CREATOR",
+        "TorrentManifest",
+        "TrackerSetup",
+        "TrackerStatusManager",
+        "UploadHelper",
+        "Wait",
+        "_is_usenet_only",
+        "cancel_and_drain_early_artifact_tasks",
+        "client",
+        "gen_desc",
+        "get_early_artifact_tasks",
+        "name_manager",
+        "parser",
+        "release_early_artifact_progress",
+        "start_early_artifact_tasks",
+        "takescreens_manager",
+        "uploadscreens_manager",
+    )
     if not meta.imghost:
         meta.imghost = config["DEFAULT"]["img_host_1"]
         try:
@@ -2682,6 +2865,19 @@ async def _execute_upload_flows(
 ) -> None:
     from src.stats import accumulate_upload_durations
 
+    _ensure_globals(
+        "TrackerStatusManager",
+        "Wait",
+        "api_trackers",
+        "client",
+        "http_trackers",
+        "other_api_trackers",
+        "process_trackers",
+        "run_upload_order",
+        "tracker_class_map",
+        "wait_before_upload",
+    )
+
     if successful_trackers < skip_uploading_int and not meta.debug:
         logger.info(f"[red]Not enough successful trackers ({successful_trackers}/{skip_uploading_int}). No uploads being processed.[/red]")
         webui_events.stage("upload", "skip")
@@ -3001,24 +3197,24 @@ async def do_the_thing(base_dir: str) -> None:
     reset_api_key_expiry_warnings()
     load_heavy_globals()
     # Reload config from disk so that changes made via the WebUI config
-    # editor (or manual file edits between runs) are picked up.  The
-    # module-level ``config`` dict is imported once at startup and would
-    # otherwise remain stale for the lifetime of the process.  Updating
-    # in-place (clear + update) keeps all existing references (Args,
-    # Clients, managers, etc.) pointing at the same dict object.
-    try:
-        import importlib
+    # editor (or manual file edits between runs) are picked up.  On a fresh
+    # CLI startup, data.config was just imported at module load time, so skip
+    # the redundant reload unless this is a subsequent/in-process WebUI run
+    # or config was replaced (e.g. in tests).
+    global _config_loaded_once, _is_webui_mode, _webui_server
+    if _config_loaded_once or _is_webui_mode or config is not _initial_config or not config:
+        try:
+            _cfg_mod = importlib.import_module("data.config")
 
-        _cfg_mod = importlib.import_module("data.config")
-
-        importlib.reload(_cfg_mod)
-        _reloaded = getattr(_cfg_mod, "config", None)
-        if not isinstance(_reloaded, dict):
-            raise TypeError(f"Expected dict, got {type(_reloaded).__name__}")
-        config.clear()
-        config.update(_reloaded)
-    except Exception as exc:
-        logger.warning(f"[yellow]Warning: could not reload config from disk: {exc}[/yellow]")
+            importlib.reload(_cfg_mod)
+            _reloaded = getattr(_cfg_mod, "config", None)
+            if not isinstance(_reloaded, dict):
+                raise TypeError(f"Expected dict, got {type(_reloaded).__name__}")
+            config.clear()
+            config.update(_reloaded)
+        except Exception as exc:
+            logger.warning(f"[yellow]Warning: could not reload config from disk: {exc}[/yellow]")
+    _config_loaded_once = True
 
     configure_stats(config)
     if stats_collection_enabled(config):
@@ -3051,6 +3247,7 @@ async def do_the_thing(base_dir: str) -> None:
             if os.name != "nt":
                 Path(subdir_path).chmod(0o700)
 
+    _ensure_globals("read_paths_from_stdin", "parser")
     meta: Meta = Meta()
     try:
         remaining_args, pasted_paths = read_paths_from_stdin(sys.argv[1:], sys.stdin)
@@ -3082,6 +3279,7 @@ async def do_the_thing(base_dir: str) -> None:
     update_check = asyncio.create_task(update_notification())
     try:
         if prowlarr_connection := configured_prowlarr(config):
+            _ensure_globals("tracker_class_map")
             prowlarr_started = time.monotonic()
             try:
                 report = await asyncio.to_thread(
@@ -3134,7 +3332,6 @@ async def do_the_thing(base_dir: str) -> None:
 
         # Start web UI if requested (exclusive mode - doesn't continue with uploads)
         if meta.webui:
-            global _is_webui_mode, _webui_server
             _is_webui_mode = True
 
             webui_addr = meta.webui
@@ -3256,11 +3453,45 @@ async def do_the_thing(base_dir: str) -> None:
         if not meta.path:
             exit(0)
 
+        _ensure_globals(
+            "FfmpegBinaryManager",
+            "QueueManager",
+            "TrackerSetup",
+            "TrackerStatusManager",
+            "UploadPacer",
+            "api_trackers",
+            "cancel_and_drain_early_artifact_tasks",
+            "client",
+            "http_trackers",
+            "notifications",
+            "other_api_trackers",
+            "run_post_upload_hooks",
+            "tracker_class_map",
+            "trump_reports",
+        )
+
+        if not meta.mkbrr:
+            try:
+                meta.mkbrr = config["DEFAULT"].get("mkbrr", False)
+            except ValueError:
+                logger.debug("[yellow]Invalid mkbrr config value, defaulting to False[/yellow]")
+                meta.mkbrr = False
+
         from bin.get_mediainfo import MediaInfoBinaryManager
 
-        if not configured_binary("ffmpeg_path", config):
-            os.environ["UA_FFMPEG_PATH"] = await FfmpegBinaryManager.ensure_ffmpeg_binary(STATE_DIR)
-        await MediaInfoBinaryManager.ensure_mediainfo_binary(base_dir)
+        async def _ensure_ffmpeg() -> None:
+            if not configured_binary("ffmpeg_path", config):
+                os.environ["UA_FFMPEG_PATH"] = await FfmpegBinaryManager.ensure_ffmpeg_binary(STATE_DIR)
+
+        async def _ensure_mediainfo() -> None:
+            await MediaInfoBinaryManager.ensure_mediainfo_binary(base_dir)
+
+        async def _ensure_mkbrr() -> str | None:
+            if not meta.mkbrr:
+                return None
+            return await get_mkbrr_path(base_dir)
+
+        _, _, is_binary = await asyncio.gather(_ensure_ffmpeg(), _ensure_mediainfo(), _ensure_mkbrr())
 
         path = meta.path
         path = str(Path(path).resolve())
@@ -3269,13 +3500,6 @@ async def do_the_thing(base_dir: str) -> None:
         if webui_roots is not None and not is_generated_queue_path(path):
             path = validate_subprocess_path(path)
 
-        is_binary = await get_mkbrr_path(base_dir)
-        if not meta.mkbrr:
-            try:
-                meta.mkbrr = config["DEFAULT"].get("mkbrr", False)
-            except ValueError:
-                logger.debug("[yellow]Invalid mkbrr config value, defaulting to False[/yellow]")
-                meta.mkbrr = False
         if meta.mkbrr and not is_binary:
             logger.info("[bold red]mkbrr binary is not available. Please ensure it is installed correctly.[/bold red]")
             logger.info("[bold red]Reverting to Torf[/bold red]")
@@ -3622,6 +3846,20 @@ async def do_the_thing(base_dir: str) -> None:
 
 
 async def process_cross_seeds(meta: Meta) -> None:
+    _ensure_globals(
+        "AlphaRatio",
+        "Common",
+        "DupeChecker",
+        "PassThePopcorn",
+        "UploadHelper",
+        "api_trackers",
+        "bearer_authorization",
+        "client",
+        "http_trackers",
+        "other_api_trackers",
+        "run_tracker_checks",
+        "tracker_class_map",
+    )
     all_trackers: set[str] = set(api_trackers) | set(http_trackers) | set(other_api_trackers)
 
     # Get list of trackers to exclude (already in client)
@@ -3808,6 +4046,7 @@ async def process_cross_seeds(meta: Meta) -> None:
 
 
 async def get_mkbrr_path(base_dir: str | None = None) -> str | None:
+    _ensure_globals("MkbrrBinaryManager")
     try:
         # Prefer the immutable binary shipped with the application. Downloads
         # are cached in the user-owned runtime directory only when needed.
@@ -3851,11 +4090,15 @@ async def main() -> None:
         if not _shutdown_requested:
             logger.error(f"[bold red]Unexpected error: {e}[/bold red]")
     finally:
-        with contextlib.suppress(Exception):
-            await close_tvdb()
+        if "close_tvdb" in globals() or "src.tvdb" in sys.modules:
+            with contextlib.suppress(Exception):
+                _ensure_globals("close_tvdb")
+                await close_tvdb()
         # Give queued notifications a short, bounded chance to finish before exit.
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(notifications.flush, config)
+        if "notifications" in globals() or "src.notifications" in sys.modules:
+            with contextlib.suppress(Exception):
+                _ensure_globals("notifications")
+                await asyncio.to_thread(notifications.flush, config)
 
 
 def run() -> None:
