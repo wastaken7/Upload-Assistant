@@ -188,3 +188,15 @@ def test_preview_defers_the_description(tmp_path: Path) -> None:
 
     descr = next(field for field in preview.fields if field.key == "descr")
     assert descr.kind == "deferred"
+
+
+def test_retroflix_uses_only_fixed_width_tmdb_logos(tmp_path: Path) -> None:
+    tracker = RetroFlix(_config(add_logo=True, logo_size="600"))
+    for meta in (_rendered_meta(tmp_path), _rendered_meta(tmp_path, tmdb_logo="/fictional-logo.svg", logo="")):
+        descr = asyncio.run(tracker.get_data(meta))["descr"]
+        assert "[center][img]https://image.tmdb.org/t/p/w300/fictional-logo.png[/img][/center]" in descr
+        assert "[img=" not in descr.lower()
+    external = _rendered_meta(tmp_path, logo="https://img.example/large.png")
+    assert external.logo not in asyncio.run(tracker.get_data(external))["descr"]
+    disabled = RetroFlix(_config(add_logo=False))
+    assert "/w300/" not in asyncio.run(disabled.get_data(_rendered_meta(tmp_path)))["descr"]

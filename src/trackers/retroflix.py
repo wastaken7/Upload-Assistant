@@ -57,11 +57,9 @@ class RetroFlix:
         description = ""
         if not preview:
             # The site shows the screenshots field in its own section, so they stay out of the description.
-            # It has no sized [img=N] tag, so a logo would show at full size: the poster field carries
-            # the artwork instead, and no tracker or UA footer is added (user signatures are kept).
+            # Use the fixed-width TMDB logo and keep only the user's custom signature.
             description = await DescriptionBuilder(self.tracker, self.config).general_description_generator(
                 meta,
-                logo=False,
                 mediainfo=False,
                 nfo=False,
                 screenshots=False,
