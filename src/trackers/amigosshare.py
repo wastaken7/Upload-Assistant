@@ -628,8 +628,10 @@ class AmigosShare:
                 "container": await self.choose(
                     meta, "amigosshare.container", "Formato", list(dict.fromkeys(containers.values())), self.extension_options(meta, containers), multiple=True
                 ),
-                "language": await self.choose(meta, "amigosshare.language", "Idioma", LANGUAGES, self.content_languages(meta)),
             }
+            # The audiobook category (56) rejects attributes.language.
+            if not meta.audiobook:
+                attributes["language"] = await self.choose(meta, "amigosshare.language", "Idioma", LANGUAGES, self.content_languages(meta))
         elif meta.category == "GAME":
             if meta.igdb_id:
                 data["igdb_id"] = str(meta.igdb_id)

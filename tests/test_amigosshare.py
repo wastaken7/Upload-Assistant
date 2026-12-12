@@ -535,3 +535,22 @@ def test_an_unsupported_platform_is_refused_not_filed_as_pc(tmp_path: Path) -> N
     assert asyncio.run(tracker.get_additional_checks(meta)) is False
     # Until the platform is chosen, the title (release group or year) is left for upload time.
     assert isinstance(asyncio.run(tracker.preview_name(meta)), asc_module.payload_preview.Later)
+
+
+@pytest.mark.parametrize(("suffix", "language", "book_id"), [("m4b", "por", "volume1"), ("mp3", "", "")])
+def test_audiobook_omits_unsupported_language(tmp_path: Path, suffix: str, language: str, book_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker = AmigosShare(CONFIG)
+    meta = Meta(category="BOOK", audiobook=True, title="Fictional Book", book_language_iso=language, google_books_id=book_id, filelist=[str(tmp_path / f"Book.{suffix}")])
+    monkeypatch.setattr(tracker, "build_description", AsyncMock(return_value="Fictional description"))
+    monkeypatch.setattr(tracker, "content_languages", lambda _: pytest.fail("Audiobooks must not request a language"))
+
+    data = asyncio.run(tracker.get_data(meta))
+
+    assert data is not None
+    assert data["category_id"] == "56"
+    assert data["attributes[container][]"] == [suffix.upper()]
+    assert "attributes[language][]" not in data
+    if book_id:
+        assert data["book_id"] == book_id
+    else:
+        assert data["no_source"] == "1"

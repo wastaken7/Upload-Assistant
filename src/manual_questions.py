@@ -49,7 +49,7 @@ QUESTION_KEYS: dict[str, KeyInfo] = {
     "amigosshare.game_type": KeyInfo("Game type", ("Jogo", "Jogo com DLC", "DLC", "Atualização", "Emulador", "Mod ou Port")),
     "amigosshare.dub_language": KeyInfo("No longer used: books take amigosshare.language"),
     "amigosshare.genre": KeyInfo("Game genre option names, comma-separated"),
-    "amigosshare.language": KeyInfo("Book language option name, e.g. Português (Brasil)"),
+    "amigosshare.language": KeyInfo("Book language option name (except audiobooks), e.g. Português (Brasil)"),
     "amigosshare.orientation": KeyInfo("Orientation of an adult video", ("Hétero", "Gay", "Lésbico", "Trans")),
     "amigosshare.resolution": KeyInfo("Quality option name of an adult video, e.g. WEB-DL"),
     "amigosshare.slot_note": KeyInfo("Why a release goes into a taken slot, for the staff (goes into the notes)"),
