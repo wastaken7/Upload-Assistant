@@ -260,6 +260,12 @@ def update_item(*, personal_release: bool | None = None, run_options: Mapping[st
     _emit("item", _current_item)
 
 
+def routing_hold(tracker: str, client: str, reason: str) -> None:
+    """Expose the injection hold without converting a successful upload to a failed tracker."""
+    if enabled() and _current_item is not None:
+        _emit("item", {**_current_item, "routing_hold": {"tracker": plain_text(tracker, 32), "client": plain_text(client, 80), "reason": plain_text(reason, 240)}})
+
+
 def stage(key: str, status: StageStatus) -> None:
     global _active_stage
     if key not in STAGE_KEYS or status not in STAGE_STATUSES:

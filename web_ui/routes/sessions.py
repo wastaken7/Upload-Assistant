@@ -730,6 +730,9 @@ def retry_session_trackers():
     data = _request_json_dict()
     session_id = str(data.get("session_id", "")).strip()
     item = data.get("item", 1)
+    client = data.get("client")
+    if client is not None and (not isinstance(client, str) or not re.fullmatch(r"qui:[1-9][0-9]{0,17}|[A-Za-z0-9][A-Za-z0-9_-]{0,63}", client)):
+        return jsonify({"error": "Invalid retry client", "success": False}), 400
     raw_trackers = data.get("trackers")
     if not session_id:
         return jsonify({"error": "Missing session_id", "success": False}), 400
@@ -767,7 +770,7 @@ def retry_session_trackers():
         paths_mod._assert_safe_resolved_path(validated_path)
         if paths_mod._is_generated_queue(validated_path):
             raise ValueError("Nested queues are not allowed")
-        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon)
+        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon, client=client)
         validated_args = paths_mod._validate_upload_assistant_args(retry_args)
     except (OSError, ValueError, TypeError) as err:
         console.print(f"Refusing tracker retry for session {session_id}: {err}", markup=False)

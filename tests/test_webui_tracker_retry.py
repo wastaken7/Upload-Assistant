@@ -497,3 +497,17 @@ def test_interrupted_retry_leaves_the_tracker_retryable(harness) -> None:
 
     assert tracker_retry.failed_trackers(state, 1) == {"FAKE"}
     assert _retry("interrupted", ["FAKE"]).status_code == 200
+
+
+def test_retry_replace_client_still_requires_failed_tracker(harness):
+    release, launches, finished_run = harness
+    finished_run("routing", "--client previous --debug", ("FAKE", "failed"), ("OTHER", "success"))
+    app = server.app.test_client()
+
+    def submit(name, client):
+        return app.post("/api/session_retry", json={"session_id": "routing", "trackers": [name], "client": client})
+
+    assert submit("OTHER", "qui:7").status_code == 400
+    assert submit("FAKE", "--debug").status_code == 400
+    assert submit("FAKE", "qui:7").status_code == 200
+    assert launches[-1][0][3:] == [release, "--debug", "--client", "qui:7", "--trackers", "FAKE", "--trackers-pass", "1"]

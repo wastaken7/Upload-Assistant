@@ -1,7 +1,8 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import ast
 import os
-from pathlib import Path, PureWindowsPath
+import posixpath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import cast
 
 
@@ -24,8 +25,17 @@ def coerce_str_list(value: object) -> list[str]:
     return [str(value)] if value is not None else []
 
 
-def is_path_under(path: str | Path, root: str | Path) -> bool:
+def clean(path: str) -> str:
+    """Normalize client paths independently of the machine running UA."""
+    if PureWindowsPath(path).drive:
+        return PureWindowsPath(path).as_posix().casefold()
+    return PurePosixPath(path.replace("\\", "/")).as_posix()
+
+
+def is_path_under(path: str | Path, root: str | Path, *, client_path: bool = False) -> bool:
     """Return whether path is within root using case-insensitive boundaries."""
+    if client_path:
+        return PurePosixPath(posixpath.normpath(clean(str(path)))).is_relative_to(posixpath.normpath(clean(str(root))))
     return _relative_path_parts(path, root) is not None
 
 

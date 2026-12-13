@@ -13,6 +13,7 @@ import httpx
 import qbittorrentapi
 from torf import Torrent
 
+from src import webui_events
 from src.console import logger
 from src.meta import Meta
 from src.stats import record_event_async
@@ -149,7 +150,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
             logger.info("[bold yellow]Add torrent manually to the client")
             return
         if Path(torrent_path).exists():
-            torrent = Torrent.read(torrent_path)
+            torrent = await asyncio.to_thread(Torrent.read, torrent_path)
         else:
             logger.info(f"[bold red]Torrent file {torrent_path} does not exist, cannot add to client")
             return
@@ -158,9 +159,10 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         requested_clients = meta.requested_clients()
         routing = self.config.get("TORRENT_ROUTING", {})
         automatic = routing.get("enabled", False)
-        if meta.client == "none":
+        if meta.client_disabled():
             return
         if not requested_clients and not automatic and snapshot(meta).is_file():
+            webui_events.routing_hold(tracker, "automatic", "Saved routing is disabled.")
             logger.info("[yellow]Injection held. The saved route is disabled. Select a client explicitly.")
             return
         if requested_clients:
@@ -203,16 +205,24 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                 await self.inject_delay(meta, tracker, client_name)
                 started = time.monotonic()
                 outcome = "error"
+                service = client_name
+
+                def resolved(name: str) -> None:
+                    nonlocal service
+                    service = name
+
                 try:
-                    added = await inject(self, meta, tracker, cross, torrent, client_name if requested_clients else None)
+                    added = await inject(self, meta, tracker, cross, torrent, client_name if requested_clients else None, resolved=resolved)
                     added_to_a_client |= added
                     outcome = "success"
                 except RouteHold as error:
+                    webui_events.routing_hold(tracker, service, str(error))
                     logger.info(f"[yellow]{tracker}: injection held. {error}")
                 except Exception as error:
+                    webui_events.routing_hold(tracker, service, "Could not verify the route.")
                     # Transport errors may contain a proxy credential or a private URL.
                     logger.info(f"[yellow]{tracker}: injection held. Could not verify the route ({type(error).__name__}).")
-                await record_event_async("api", service=client_name, operation="torrent_client_add", outcome=outcome, duration_ms=(time.monotonic() - started) * 1000)
+                await record_event_async("api", service=service, operation="torrent_client_add", outcome=outcome, duration_ms=(time.monotonic() - started) * 1000)
                 continue
             client_to_skip = self.config["TRACKERS"][tracker].get("client_to_skip", [])
             if client_name in client_to_skip:

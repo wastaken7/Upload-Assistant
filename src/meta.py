@@ -682,18 +682,21 @@ class Meta:
         copied_dict = {k: copy.deepcopy(self[k], memo) for k in self.to_dict()}
         return Meta(copied_dict)
 
+    def client_disabled(self) -> bool:
+        return isinstance(self.client, str) and self.client.strip().strip("\"'").strip().casefold() == "none"
+
     def requested_clients(self) -> list[str] | None:
         """Return the clients named by --client, or None when it was not given.
 
         The value may name several clients separated by commas. "none" (which
         disables client use) and an unset value both return None.
         """
-        if not isinstance(self.client, str) or self.client == "none":
+        if not isinstance(self.client, str) or self.client_disabled():
             return None
         names: list[str] = []
         for part in self.client.split(","):
             name = part.strip().strip("\"'")
-            if name and name != "none" and name not in names:
+            if name and name.casefold() != "none" and name not in names:
                 names.append(name)
         return names or None
 

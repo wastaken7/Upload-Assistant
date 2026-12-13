@@ -1,0 +1,417 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const path = require("node:path");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const js = path.join(__dirname, "../web_ui/static/js");
+const fromUI = require("node:module").createRequire(
+  path.join(js, "package.json"),
+);
+const React = fromUI("react");
+const { act, create } = fromUI("react-test-renderer");
+const babel = fromUI("@babel/core");
+const ui = { window: {}, React };
+for (const file of ["config_save.js", "config_routing.js"]) {
+  vm.runInNewContext(
+    babel.transformFileSync(path.join(js, file), {
+      presets: [fromUI.resolve("@babel/preset-react")],
+    }).code,
+    ui,
+  );
+}
+const settings = {
+  success: true,
+  enabled: true,
+  types: ["MOVIE", "TV", "ANIME", "BOOK"],
+  url: "https://example.invalid/",
+  ca_file: "",
+  has_key: true,
+  named: ["direct"],
+  instances: {
+    "qui:1": { types: { MOVIE: {} } },
+    direct: { types: { TV: {} } },
+  },
+};
+const text = (node) =>
+  typeof node === "string" ? node : node.children.map(text).join("");
+const control = (root, name) =>
+  root
+    .findAllByType("label")
+    .find((n) => n.children[0] === name || text(n) === name)
+    .find((n) => ["input", "select", "textarea"].includes(n.type));
+const change = (input, value) =>
+  act(() => input.props.onChange({ target: { value, checked: value } }));
+const click = async (root, label) =>
+  act(async () => {
+    const button = root.findAllByType("button").find((n) => text(n) === label);
+    assert.ok(button, label);
+    assert.ok(!button.props.disabled);
+    await button.props.onClick();
+  });
+async function render(override = {}, reply = {}) {
+  const calls = [];
+  const state = { ...settings, ...override };
+  const apiFetch = async (url, { body }) => {
+    const data = JSON.parse(body);
+    calls.push(data);
+    assert.equal(
+      url,
+      data.action === "save"
+        ? "/api/config_routing_save"
+        : "/api/config_routing",
+    );
+    if (reply[data.action]) return reply[data.action];
+    if (data.action === "discover")
+      return Response.json({
+        success: true,
+        version: "1",
+        instances: {
+          "qui:1": { name: "Movies", online: true },
+          "qui:2": { name: "Remote", online: false },
+        },
+      });
+    if (data.action === "preview")
+      return Response.json({ success: true, media: "TV", client: "direct" });
+    if (data.action === "save")
+      return Response.json({ success: true, has_key: Boolean(data.url) });
+    return Response.json(state);
+  };
+  let model, view;
+  const Panel = ({
+    visible = true,
+    renamed = new Map(),
+    removed = new Set(),
+  }) => {
+    model = ui.window.useRoutingSettings(apiFetch, "/api", renamed, removed);
+    return visible
+      ? React.createElement(ui.window.UARouting, { routing: model })
+      : null;
+  };
+  await act(async () => {
+    view = create(React.createElement(Panel));
+  });
+  return {
+    root: view.root,
+    calls,
+    model: () => model,
+    update: (props) =>
+      act(async () => view.update(React.createElement(Panel, props))),
+  };
+}
+
+function expand(root, name) {
+  const details = root
+    .findAllByType("details")
+    .find((n) => text(n).startsWith(name));
+  act(() => details.props.onToggle({ currentTarget: { open: true } }));
+  return details;
+}
+
+test("opening the tab never requests discovery or step-up authentication", async () => {
+  const { root, calls } = await render();
+  assert.deepEqual(calls, [{ action: "load" }]);
+  await click(root, "Refresh instances");
+  assert.match(text(root), /Online/);
+  assert.match(text(root), /Offline/);
+});
+test("media chips flag overlap and missing assignments, filters stay collapsed", async () => {
+  const { root } = await render();
+  const direct = root
+    .findAllByType("section")
+    .find((n) => text(n).startsWith("direct"));
+  change(control(direct, "Movies"), true);
+  assert.match(text(root), /Overlap.*Movies/);
+  assert.match(text(root), /Unassigned.*Books/);
+  const priority = control(expand(direct, "Movies overrides"), "Priority");
+  assert.equal(priority.props.step, 1);
+  assert.equal(priority.parent.parent.parent.type, "details");
+  change(priority, 2);
+  assert.doesNotMatch(text(root), /Overlap.*Movies/);
+});
+test("preview sends metadata and rules only, with a single anime control", async () => {
+  const { root, calls } = await render();
+  const media = control(root, "Media");
+  assert.ok(media.props.className.includes("ua-config-select"));
+  assert.ok(
+    !media.findAllByType("option").some((n) => n.props.value === "ANIME"),
+  );
+  change(media, "TV");
+  change(control(root, "Qui server URL"), "https://new.invalid");
+  change(control(root, "Native API key"), "mock");
+  await click(root, "Preview route");
+  const preview = calls.at(-1);
+  assert.deepEqual(Object.keys(preview).sort(), [
+    "action",
+    "instances",
+    "sample",
+  ]);
+  assert.equal(preview.sample.media, "TV");
+});
+test("editing an address preserves an explicitly typed key and clearing it retires native IDs", async () => {
+  const { root, calls, model } = await render();
+  change(control(root, "Native API key"), "mock");
+  change(control(root, "Qui server URL"), "https://new.invalid");
+  assert.equal(control(root, "Native API key").props.value, "mock");
+  change(control(root, "Qui server URL"), "");
+  assert.doesNotMatch(text(root), /qui:1/);
+  await act(async () => model().save());
+  assert.deepEqual(Object.keys(calls.at(-1).instances), ["direct"]);
+  assert.ok(!calls.at(-1).api_key);
+});
+test("missing cards can be removed, and invalid settings have an explicit reset", async () => {
+  const { root } = await render({ instances: { retired: { types: {} } } });
+  await click(root, "Remove card");
+  assert.doesNotMatch(text(root), /retired/);
+  const invalid = await render({
+    invalid: true,
+  });
+  assert.match(text(invalid.root), /Invalid routing settings/);
+  await click(invalid.root, "Reset routing");
+  assert.equal(invalid.model().dirty, true);
+  assert.deepEqual(invalid.calls, [{ action: "load" }]);
+});
+for (const status of [429, 502]) {
+  test(
+    "discovery reports non-JSON HTTP " + status + " with a safe message",
+    async () => {
+      const { root } = await render(
+        { enabled: false },
+        { discover: new Response("<h1>gateway</h1>", { status }) },
+      );
+      await click(root, "Refresh instances");
+      assert.match(
+        text(root),
+        status === 429 ? /Too many requests/ : /HTTP 502/,
+      );
+      assert.doesNotMatch(text(root), /gateway|SyntaxError/);
+    },
+  );
+}
+
+test("normalizes blank path lines and validates priority before preview or save", async () => {
+  const { root, calls, model } = await render();
+  const rule = expand(root, "Movies overrides");
+  change(control(rule, "Upload Assistant roots"), " /library \n\n/archive\n");
+  change(control(rule, "Client roots"), " /remote\n/archive\n");
+  change(control(rule, "Priority"), "1.5");
+  await click(root, "Preview route");
+  assert.match(text(root), /Priority must be a whole number/);
+  await assert.rejects(model().save(), /Priority must be a whole number/);
+  assert.equal(calls.length, 1);
+  change(control(rule, "Priority"), "-2");
+  change(control(rule, "Cross-seeding"), "false");
+  change(control(rule, "Match existing content"), "require");
+  change(control(rule, "Use tracker as tag"), "true");
+  change(control(rule, "Content layout"), "NoSubfolder");
+  assert.doesNotMatch(text(rule), /Super-seed trackers/);
+  const tv = expand(root, "TV shows overrides");
+  change(control(tv, "Super-seed trackers (comma-separated)"), "A, B");
+  await click(root, "Preview route");
+  await act(async () => model().save());
+  const saved = calls.at(-1).instances;
+  assert.deepEqual(saved, calls.at(-2).instances);
+  assert.deepEqual(saved.direct.types.TV.super_seed_trackers, ["A", "B"]);
+  assert.deepEqual(saved["qui:1"].types.MOVIE, {
+    local_path: ["/library", "/archive"],
+    remote_path: ["/remote", "/archive"],
+    priority: -2,
+    cross_seed: false,
+    match_existing_content: "require",
+    use_tracker_as_tag: true,
+    content_layout: "NoSubfolder",
+  });
+});
+
+test("changing Qui servers never reuses saved credentials or numeric assignments", async () => {
+  const { root, calls, model } = await render();
+  change(control(root, "Qui server URL"), "  https://example.invalid/// ");
+  await click(root, "Refresh instances");
+  assert.equal(calls.at(-1).api_key, "");
+  assert.equal(calls.at(-1).url, "https://example.invalid");
+  assert.equal(control(root, "Movies").props.checked, true);
+  change(control(root, "Qui server URL"), "https://new.invalid");
+  await click(root, "Refresh instances");
+  assert.equal(calls.length, 2);
+  assert.match(text(root), /Enter a native API key/);
+  change(control(root, "Native API key"), "mock");
+  await click(root, "Refresh instances");
+  assert.equal(control(root, "Movies").props.checked, false);
+  await act(async () => model().save());
+  assert.deepEqual(Object.keys(calls.at(-1).instances), ["direct"]);
+  assert.equal(control(root, "Native API key").props.value, "");
+  change(control(root, "CA certificate file"), "/cert.pem");
+  await click(root, "Refresh instances");
+  assert.equal(calls.length, 4);
+  change(control(root, "Native API key"), "mock");
+  await click(root, "Refresh instances");
+  assert.equal(calls.at(-1).ca_file, "/cert.pem");
+});
+
+test("saved names survive a pending rename and deletion requires explicit removal", async () => {
+  const { root, update, model, calls } = await render();
+  const renamed = new Map([["direct", "new name"]]);
+  await update({ renamed });
+  assert.match(text(root), /new name/);
+  const rule = expand(root, "TV shows overrides");
+  change(control(rule, "Tags"), "series");
+  await act(async () => model().save());
+  assert.equal(calls.at(-1).instances.direct.types.TV.qbit_tag, "series");
+  await update({ removed: new Set(["direct"]) });
+  assert.equal(model().blockedRemoval, "direct");
+  await click(root, "Remove card");
+  assert.equal(model().blockedRemoval, undefined);
+  act(() => model().discard());
+  assert.equal(model().blockedRemoval, "direct");
+});
+
+// Exercise the actual top-bar callbacks independently of unrelated settings.
+const app = fs.readFileSync(path.join(js, "config_app.js"), "utf8");
+const page = babel
+  .parseSync(app, { parserOpts: { plugins: ["jsx"] } })
+  .program.body.find((n) => n.id?.name === "ConfigApp");
+function callbacks(routing, overrides = {}) {
+  const context = vm.createContext({
+    routing,
+    window: ui.window,
+    pendingChanges: new Map(),
+    pendingRemovedTorrentClients: new Set(),
+    pendingTorrentClients: new Map(),
+    pendingRenamedTorrentClients: new Map(),
+    pendingRemovedTrackers: new Set(),
+    pendingArrInstanceIds: new Set(),
+    pendingFieldChangeCount: 0,
+    setIsSaving() {},
+    setStatusWithClear() {},
+    ...overrides,
+  });
+  const handler = (name) => {
+    const { init } = page.body.body
+      .flatMap((n) => n.declarations || [])
+      .find((d) => d.id.name === name);
+    return vm.runInContext(
+      "(" + app.slice(init.start, init.end) + ")",
+      context,
+    );
+  };
+  context.pendingChangeCount = handler("pendingChangeCount");
+  return {
+    count: context.pendingChangeCount,
+    save: handler("saveAllChanges"),
+    discard: handler("discardPendingSummary"),
+  };
+}
+test("Save Config owns the routing draft across tab changes, retry and discard", async () => {
+  const replies = { save: new Response("gateway", { status: 502 }) };
+  const { root, calls, update, model } = await render({}, replies);
+  assert.equal(callbacks(model()).count, 0);
+  change(control(root, "Native API key"), "mock");
+  await update({ visible: false });
+  assert.equal(callbacks(model()).count, 1);
+  const messages = [];
+  await act(async () =>
+    callbacks(model(), { setStatusWithClear: (m) => messages.push(m) }).save(),
+  );
+  assert.match(messages.at(-1), /HTTP 502/);
+  assert.ok(model().dirty);
+  await update({ visible: true });
+  assert.equal(control(root, "Native API key").props.value, "mock");
+  delete replies.save;
+  await update({ visible: false });
+  await act(async () => callbacks(model()).save());
+  assert.equal(callbacks(model()).count, 0);
+  await update({ visible: true });
+  assert.equal(control(root, "Native API key").props.value, "");
+  change(control(root, "Enable routing"), false);
+  act(() => callbacks(model()).discard({ kind: "routing" }));
+  assert.equal(control(root, "Enable routing").props.checked, true);
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["load", "save", "save"],
+  );
+});
+
+test("saving a new client reloads only local settings without discovery", async () => {
+  const replies = {};
+  const { root, model, calls } = await render({}, replies);
+  replies.load = Response.json({ ...settings, named: ["direct", "added"] });
+  const updates = [];
+  const page = callbacks(model(), {
+    pendingTorrentClients: new Map([["added", "qbit"]]),
+    API_BASE: "/api",
+    loadConfigOptions: async () => {},
+    apiFetch: async (url) => {
+      updates.push(url);
+      return Response.json({ success: true });
+    },
+  });
+  await act(async () => page.save());
+  assert.deepEqual(updates, ["/api/config_add_torrent_client"]);
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["load", "load"],
+  );
+  assert.match(text(root), /added/);
+});
+
+test("discovery keeps IDs through a rename and explicitly retires missing Qui cards", async () => {
+  const { root, calls, model } = await render({
+    instances: { ...settings.instances, "qui:3": { types: {} } },
+  });
+  assert.equal(
+    root.findAllByType("button").filter((n) => text(n) === "Remove card")
+      .length,
+    1,
+  );
+  await click(root, "Refresh instances");
+  assert.match(text(root), /Removed or unauthorized/);
+  const card = root
+    .findAllByType("section")
+    .find((n) => text(n).startsWith("Movies qui:1"));
+  assert.equal(control(card, "Movies").props.checked, true);
+  const added = root
+    .findAllByType("section")
+    .find((n) => text(n).startsWith("Remote qui:2"));
+  assert.equal(control(added, "Movies").props.checked, false);
+  await click(root, "Remove card");
+  await act(async () => model().save());
+  assert.deepEqual(calls.at(-1).instances, settings.instances);
+});
+test("a committed rename refreshes the cards even when a later update fails", async () => {
+  const replies = {};
+  const { root, model, calls } = await render({}, replies);
+  replies.load = Response.json({
+    ...settings,
+    instances: { renamed: settings.instances.direct },
+    named: ["renamed"],
+  });
+  const updates = [];
+  const messages = [];
+  const page = callbacks(model(), {
+    pendingRenamedTorrentClients: new Map([["direct", "renamed"]]),
+    pendingChanges: new Map([
+      ["DEFAULT/screens", { path: ["DEFAULT", "screens"], value: 1 }],
+    ]),
+    sections: [],
+    API_BASE: "/api",
+    setStatusWithClear: (m) => messages.push(m),
+    apiFetch: async (url) => {
+      updates.push(url);
+      return Response.json({
+        success: updates.length === 1,
+        error: "mock write failed",
+      });
+    },
+  });
+  await act(async () => page.save());
+  assert.deepEqual(updates, [
+    "/api/config_rename_torrent_client",
+    "/api/config_update",
+  ]);
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["load", "load"],
+  );
+  assert.equal(messages.at(-1), "mock write failed");
+  assert.match(text(root), /renamed/);
+  assert.doesNotMatch(text(root), /direct Named client/);
+});

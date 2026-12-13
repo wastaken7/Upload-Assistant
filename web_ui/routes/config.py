@@ -221,13 +221,17 @@ def _config_write_route(view: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _routing_draft(data: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
-    url = str(data.get("url", "")).strip().rstrip("/")
-    key = str(data.get("api_key", "")).strip()
-    if not key and url:
-        if url != saved.get("url", "").rstrip("/"):
+    url = data.get("url", "")
+    key = data.get("api_key", "")
+    ca = data.get("ca_file", saved.get("ca_file", ""))
+    if not all(isinstance(s, str) and s.isprintable() for s in (url, key, ca)):
+        raise RouteHold("Invalid Qui connection settings.")
+    url = url.strip().rstrip("/")
+    if not key.strip() and url:
+        if url != str(saved.get("url", "")).strip().rstrip("/") or ca.strip() != str(saved.get("ca_file", "")).strip():
             raise RouteHold("Re-enter the native API key for a new Qui address.")
         key = saved.get("api_key", "")
-    return {"url": url, "api_key": key, "enabled": data.get("enabled", False), "instances": data.get("instances", {})}
+    return {"url": url, "api_key": key.strip() if url else "", "ca_file": ca.strip(), "enabled": data.get("enabled", False), "instances": data.get("instances", {})}
 
 
 async def _discover_qui(draft: dict[str, Any]) -> dict[str, Any]:
@@ -238,40 +242,56 @@ async def _discover_qui(draft: dict[str, Any]) -> dict[str, Any]:
 
 
 @bp.route("/api/config_routing", methods=["POST"])
-@limiter.limit("120 per hour", key_func=_rate_limit_key_func)
+@limiter.limit(lambda: "30 per hour" if _request_json_dict().get("action") == "discover" else "120 per hour", key_func=_rate_limit_key_func)
 def config_routing():
     """Read settings, refresh discovery, or preview a draft without adding torrents."""
     if not security_mod._is_authenticated():
         return jsonify({"success": False, "error": "Web session required"}), 401
     if not security_mod._verify_csrf_header() or not security_mod._verify_same_origin():
         return jsonify({"success": False, "error": "CSRF/Origin validation failed"}), 403
-    config: dict[str, Any] = config_store_mod._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
-    saved = config.get("TORRENT_ROUTING", {})
+    config = config_store_mod._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py")
+    if config is None:
+        return jsonify({"success": False, "error": "A readable literal data/config.py is required for the editor."}), 400
+    saved: dict[str, Any] = config.get("TORRENT_ROUTING", {})
     data = _request_json_dict()
     try:
         if data.get("action") == "load":
-            if saved:
-                validate_settings(saved)
-            named = [name for name, client in config.get("TORRENT_CLIENTS", {}).items() if client.get("torrent_client") == "qbit"]
+            invalid = False
+            if "TORRENT_ROUTING" in config:
+                try:
+                    validate_settings(saved)
+                except RouteHold:
+                    saved = {}
+                    invalid = True
+            example = config_store_mod._load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
+            named = [name for name in _configured_torrent_client_names(config, example) if (_as_dict(config["TORRENT_CLIENTS"][name]) or {}).get("torrent_client") == "qbit"]
             return jsonify(
                 {
                     "success": True,
                     "types": MEDIA_TYPES,
                     "named": named,
                     "has_key": bool(saved.get("api_key")),
-                    "url": saved.get("url", ""),
+                    "url": saved.get("url", "").strip().rstrip("/"),
+                    "ca_file": saved.get("ca_file", ""),
+                    "invalid": invalid,
                     "enabled": saved.get("enabled", False),
                     "instances": saved.get("instances", {}),
                 }
             )
-        draft = _routing_draft(data, saved)
         if data.get("action") == "discover":
             if (reauth := security_mod._settings_reauth_required_response()) is not None:
                 return reauth
+            draft = _routing_draft(data, _as_dict(saved) or {})
+            validate_settings(dict(draft, instances={}, enabled=False))
             return jsonify({"success": True, **asyncio.run(_discover_qui(draft))})
+        if data.get("action") != "preview":
+            raise RouteHold("Unknown routing action.")
+        draft: dict[str, Any] = {"enabled": False, "instances": data.get("instances", {})}
         validate_settings(draft)
         config = dict(config, TORRENT_ROUTING=draft)
         sample = data["sample"]
+        if sample.get("media") not in MEDIA_TYPES or sample["media"] == "ANIME":
+            raise RouteHold("Choose the base media type and use the Anime option.")
         tracker = sample.get("tracker", "").upper()
         path = sample.get("path", "")
         sources: list[Source] = []
@@ -292,22 +312,25 @@ def config_routing():
 @_config_write_route
 def config_routing_save():
     path = context_mod.STATE_DIR / "data" / "config.py"
-    original = path.read_bytes()
-    source = original.decode("utf-8")
-    config = _parse_config_source(source)
-    saved = config.get("TORRENT_ROUTING", {})
     try:
+        original = path.read_bytes()
+        source = original.decode("utf-8")
+        config = _parse_config_source(source)
+        saved = _as_dict(config.get("TORRENT_ROUTING")) or {}
         draft = _routing_draft(_request_json_dict(), saved)
         validate_settings(draft)
-        if draft["enabled"] and any(name.startswith("qui:") and card["types"] for name, card in draft["instances"].items()) and not (draft["url"] and draft["api_key"]):
-            raise RouteHold("Configure Qui before enabling native routes.")
+        updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
     except RouteHold as error:
         return jsonify({"success": False, "error": str(error)}), 400
-    except ValueError, TypeError, AttributeError:
-        return jsonify({"success": False, "error": "Invalid routing settings."}), 400
-    updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
+    except OSError, SyntaxError, ValueError, TypeError, AttributeError:
+        return jsonify({"success": False, "error": "Invalid configuration or missing data/config.py."}), 400
+    records: list[dict[str, Any]] = [
+        {"action": "update", "path": ["TORRENT_ROUTING", key], "prior_value": "<redacted>" if saved.get(key) else None, "value": "<redacted>" if value else None}
+        for key, value in draft.items()
+        if value != saved.get(key)
+    ]
     replace_config_source(path, updated, original)
-    _audit_config_updates([{"action": "update", "path": ["TORRENT_ROUTING", "enabled"], "prior_value": saved.get("enabled"), "value": draft["enabled"]}], True)
+    _audit_config_updates(records, True)
     return jsonify({"success": True, "has_key": bool(draft["api_key"])})
 
 
@@ -446,6 +469,13 @@ def config_remove_subsection():
     source = original_bytes.decode("utf-8")
 
     try:
+        if path[0] == "TORRENT_ROUTING":
+            return jsonify({"success": False, "error": "Use the automatic routing editor."}), 400
+        if path[0] == "TORRENT_CLIENTS":
+            routing = _as_dict(_parse_config_source(source).get("TORRENT_ROUTING")) or {}
+            cards = _as_dict(routing.get("instances")) or {}
+            if cards and (len(path) == 1 or path[1] in cards):
+                return jsonify({"success": False, "error": "Remove the routing card before deleting this client."}), 409
         updated = _remove_config_key_in_source(source, path)
         if updated == source:
             # Nothing changed
@@ -579,6 +609,14 @@ def config_rename_torrent_client():
             "searching_client_list",
         )
         updated_references: list[str] = []
+        routing = _as_dict(user_config.get("TORRENT_ROUTING")) or {}
+        cards = _as_dict(routing.get("instances")) or {}
+        if actual_old_name in cards:
+            if new_name in cards or new_name.casefold() == "none":
+                return jsonify({"success": False, "error": "Choose a different routing client name."}), 409
+            cards[new_name] = cards.pop(actual_old_name)
+            updated = _replace_config_value_in_source(updated, ["TORRENT_ROUTING", "instances"], _python_literal(cards))
+            updated_references.append("TORRENT_ROUTING")
         for key in reference_keys:
             current_value = default_config.get(key)
             next_value: object = current_value

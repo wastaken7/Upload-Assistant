@@ -7,9 +7,9 @@ Routing is optional and off by default. It selects where Upload Assistant adds a
 1. In Qui, create a **native API key** with **Instances read** and **Torrents write**. Limit it to the qBittorrent instances UA should see. Torrents write is a broad permission. Keep the key private and use HTTPS.
 2. Open **Torrent Clients → Automatic torrent routing** in the WebUI. Enter the server URL, including any base path, without `/api` or a proxy key. Enter the native key and select **Refresh instances**.
 3. Check one or more media types per card. Open **Instance defaults** to set labels and paths. Each selected type has overrides and optional filters. Empty overrides inherit the instance settings.
-4. Use **Preview a route** to simulate the rules. Turn on **Enable routing** and select **Save routing**. This button saves the routing panel independently of the named client editor.
+4. Use **Preview a route** to simulate the rules. Turn on **Enable routing** and select **Save Config**. Drafts survive tab changes. Review any overlap warnings before saving.
 
-Discovery uses `GET /api/instances` and keeps assignments by ID across renames. New instances start unassigned. Refresh shows offline instances and saved IDs that disappeared or are no longer authorized. Uncheck the media on retired cards. Switching servers in the editor starts with unassigned native cards because IDs are local to each server. Changing the address requires entering the key again.
+Discovery uses `GET /api/instances` and keeps assignments by ID across renames. New instances start unassigned. Refresh shows offline instances and saved IDs that disappeared or are no longer authorized. Use **Remove card** for retired assignments. Switching servers in the editor starts with unassigned native cards because IDs are local to each server. Changing the address or CA file requires entering the key again. For a private CA, supply the absolute PEM path on the UA host under **Advanced connection settings**. Certificate verification stays enabled.
 
 The installed server must expose its version and the Swagger schema behind `/api/docs` at `/api/openapi.json`. UA checks list, export, files, add options, recheck and resume support. Discovery tests torrent read access when an instance is online. Write permission is enforced on export or add. A denied operation holds injection.
 
@@ -18,10 +18,10 @@ To use a direct qBittorrent connection or a legacy Qui proxy, configure it as a 
 ## How a route is chosen
 
 - `--no-seed` and `--client none` skip injection. An explicit client or comma-separated list takes precedence, for example `--client qui:7` or `--client movies,archive`. Manual qBittorrent selections still require a safe payload and respect tracker exclusions.
-- Movies, TV, sports, fan restorations, books and audiobooks, games, music and adult video use UA's categories and sports detection. An assigned anime rule takes precedence over a film or TV classification when the anime flag is set.
+- Movies, TV, sports, fan restorations, books and audiobooks, games, music and adult video use UA's categories and sports detection. When the anime flag is set, matching anime rules take precedence. If their filters exclude the release, UA evaluates the base film or TV rules.
 - Optional filters match a tracker, local path prefix, or a verified source torrent's tag and category. The highest matching integer priority wins. The default is zero. Ties, missing matches, unavailable configured clients, conflicting owners and tracker `client_to_skip` exclusions hold injection. Use stable names such as `qui:7` for exclusions.
-- A hold is reported in the upload log. It does not undo a tracker upload. Automatic mode never redirects to the default client or the injection list. Review the reported reason before choosing a destination. Avoid resubmitting an already successful tracker upload.
-- Each prepared release keeps a policy fingerprint and subsequent decisions in `tmp/<release>/torrent-routing.json`. A retry rechecks the policy, payload, target and hash. A stale automatic decision requires explicit selection. Existing complete hashes are left alone. UA can finish a pending verification it started.
+- A hold is reported in the upload log and the WebUI item event. The session retry API accepts an optional single `client` override only when retrying a failed tracker. It does not undo a tracker upload. Automatic mode never redirects to the default client or the injection list. Review the reported reason before choosing a destination. Avoid resubmitting an already successful tracker upload.
+- Each prepared release keeps a policy fingerprint and subsequent decisions in `tmp/<release>/torrent-routing.json`. A retry rechecks the policy, payload, target and hash. A stale automatic decision requires explicit selection. Existing complete hashes are left alone. UA records each submission before contacting the client. A lost response triggers a lookup by exact hash. Recovery requires the same endpoint, hash and placement. An unacknowledged submission also needs a matching client addition time. Check clock synchronization if attribution fails.
 
 ## Storage and cross-seeds
 
@@ -29,9 +29,9 @@ Leave both path fields empty when UA and the client see the same absolute paths.
 
 UA checks the local torrent manifest and compares complete client files at mapped paths. It can seed a pack in place even when the root directory has a different name. Optional hardlinks or symlinks need an existing link directory visible through the mapping. Hardlinks require the same filesystem. No copy fallback runs. An incompatible layout, missing file or conflicting link holds the add.
 
-Routed adds disable automatic torrent management and start stopped with checking enabled. UA waits for a complete client state and the expected save path and file layout before starting a normal seed. A check that takes longer than the polling window leaves the torrent stopped for review. Check the client before retrying.
+Routed adds disable automatic torrent management and start stopped. UA requests a full check unless it just confirmed an identical payload at this destination. Reuse requires identical pieces, names, sizes and file metadata, plus fresh confirmation of the complete source and its layout. The proof expires after 60 seconds. UA waits for a complete client state and the expected save path and file layout before starting a normal seed. A check that takes longer than the polling window leaves the torrent stopped for review. Check the client before retrying.
 
-Cross-seeds inherit normal tags and category unless overridden. Disable them by instance or media type if desired. An external torrent needs matching piece hashes from a verified source or a local piece check. Cross-seeds remain stopped. UA does not invoke Qui's cross-seed automation.
+Cross-seeds inherit normal tags and category unless overridden. Disable them by instance or media type if desired. Renamed cross-seeds need explicit linking. UA matches names and sizes, holds ambiguous renames and checks the pieces before creating links. An external torrent needs matching piece hashes from a verified source or a local piece check. Cross-seeds remain stopped. UA does not invoke Qui's cross-seed automation.
 
 ## Configuration example
 
@@ -39,7 +39,7 @@ This optional section goes inside the existing `config` dictionary. Replace the 
 
 ```python
 "TORRENT_ROUTING": {
-    "enabled": True,
+    "enabled": False,
     "url": "https://qui.example.com",
     "api_key": "",
     "instances": {
@@ -62,7 +62,7 @@ This optional section goes inside the existing `config` dictionary. Replace the 
 },
 ```
 
-`music_box` refers to an existing named qBittorrent client. Further filter keys are `tracker`, `source_tag` and `source_category`. A link policy uses `linking` (`none`, `hardlink` or `symlink`) and `linked_folder`. The legacy `match_existing_content = "require"` setting on a named client continues to require an existing copy.
+`music_box` refers to an existing named qBittorrent client. Further filter keys are `tracker`, `source_tag` and `source_category`. A link policy uses `linking` (`none`, `hardlink` or `symlink`) and `linked_folder`. Explicit linking applies even when the client seeds the source. Set `match_existing_content` to `prefer` or `require` for in-place reuse, including remote copies with a different save path. The latter holds when no match is found. Named direct and proxy clients support `super_seed_trackers`. Native Qui has no equivalent action in the checked API. Use one named connection for that instance if you need super-seeding.
 
 For an upgrade, leave automatic routing disabled to keep the existing client selection, proxy fallback, and cross-seed flow for new jobs. The same instance should have one routing identity.
 

@@ -1,6 +1,7 @@
 """Resolve the on-disk payload once. A mapping translates a path, never moves data."""
 
 import asyncio
+import os
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -8,16 +9,26 @@ from typing import Any
 from torf import TorfError, Torrent
 
 from src.meta import Meta
-from src.torrent_clients.existing_content import UNUSABLE_STATES, match_content_layout, torrent_file_entries
-from src.torrent_clients.path_utils import coerce_str_list, single_file_content_path, tracker_directory
-from src.torrent_clients.qbittorrent import async_link_directory
+from src.torrent_clients.existing_content import join_client_path, match_content_layout, select_candidates, torrent_file_entries
+from src.torrent_clients.path_utils import clean, coerce_str_list, single_file_content_path, tracker_directory
+from src.torrent_clients.qbittorrent import _PROBLEM_ADD_STATES, _TRANSIENT_ADD_STATES, _CandidateEntry, link_files, pick_candidate
 from src.torrent_clients.qui import RouteHold
 from src.torrent_clients.routed_qbit import Target
 from src.torrent_clients.routing import OutsideMapping, Source, mapped
 
 
-def clean(path: str) -> str:
-    return str(PurePosixPath(path.replace("\\", "/")))
+def library_path(path: str) -> Path:
+    # Keep the lexical library root even when it is a junction or symlink.
+    return Path(os.path.normpath(Path(path).absolute()))
+
+
+def safe_relative(name: str) -> bool:
+    return (
+        bool(name)
+        and not PureWindowsPath(name).anchor
+        and "\\" not in name
+        and all(part not in ("", ".", "..") and ":" not in part and part.rstrip(" .") == part for part in name.split("/"))
+    )
 
 
 @dataclass
@@ -27,23 +38,40 @@ class Payload:
     multi: bool
 
     @classmethod
-    def inspect(cls, meta: Meta, torrent: Torrent) -> Payload:
+    def inspect(cls, meta: Meta, torrent: Torrent, *, cross: bool = False) -> Payload:
         multi = torrent.mode == "multifile"
-        source = Path(str(meta.path)).absolute()
+        source = library_path(str(meta.path))
         if not source.exists():
             raise RouteHold("Payload is missing.")
         entries = torrent_file_entries(torrent)
         if not entries:
             raise RouteHold("Torrent has no files.")
-        root = source if source.is_dir() else source.parent
-        resolved_root = root.resolve()
+        directory = source.is_dir()
+        root = source if directory else source.parent
+        boundary = root.resolve()
+        selected = {library_path(f) for f in coerce_str_list(meta.filelist)}
         files: list[tuple[Path, str, int]] = []
+        candidates: list[_CandidateEntry] | None = None
+        used: set[Path] = set()
         for name, size in entries:
-            if PureWindowsPath(name).anchor or "\\" in name or ".." in PurePosixPath(name).parts:
+            if not safe_relative(name):
                 raise RouteHold("Unsafe torrent file path.")
-            local = root.joinpath(*PurePosixPath(name).parts[1:]) if multi else Path(single_file_content_path(str(source), torrent.name, True, meta.filelist)).absolute()
-            if (source.is_file() and local != source) or not local.resolve().is_relative_to(resolved_root) or not local.is_file() or local.stat().st_size != size:
+            local = root.joinpath(*PurePosixPath(name).parts[1:]) if multi else library_path(single_file_content_path(str(source), torrent.name, True, meta.filelist))
+            if not local.is_relative_to(root) or (not directory and local != source):
+                raise RouteHold("Unsafe source path.")
+            # Only follow user-selected library links, never an arbitrary target
+            # reached through a path supplied by a tracker.
+            if cross and directory and (not local.is_file() or local.stat().st_size != size):
+                if candidates is None:
+                    candidates = [{"name": p.name.lower(), "path": str(p), "used": False, "size": p.stat().st_size} for p in root.rglob("*") if p.is_file() and p not in used]
+                match, _ = pick_candidate(candidates, local.name, size, strict=True)
+                if match:
+                    local = Path(match)
+            if local in used or not local.is_file() or local.stat().st_size != size:
                 raise RouteHold("Missing or mismatched payload file. Check the source path and layout.")
+            if not local.resolve().is_relative_to(boundary) and local not in selected:
+                raise RouteHold("External library links must be in the selected file list.")
+            used.add(local)
             files.append((local, name, size))
         return cls(root, files, multi)
 
@@ -53,6 +81,8 @@ class Payload:
             if first.name != name:
                 raise RouteHold("A renamed file requires an explicit link policy.")
             return mapped(first.parent, client), "Original"
+        if any(src.relative_to(self.root).as_posix() != relative.split("/", 1)[1] for src, relative, _ in self.files):
+            raise RouteHold("Renamed files require an explicit link policy.")
         if self.root.name == name.split("/")[0] and client.get("content_layout") != "NoSubfolder":
             try:
                 return mapped(self.root.parent, client), "Original"
@@ -66,6 +96,11 @@ class Payload:
     def verify_cross(self, torrent: Torrent) -> None:
         """An external tracker can supply a different release of the same size."""
         try:
+            if self.multi:
+                # Preserve piece order and hashes. Only translate the physical names.
+                torrent = torrent.copy()
+                for entry, (local, _, _) in zip(torrent.metainfo["info"].get("files", []), self.files, strict=True):
+                    entry["path"] = list(local.relative_to(self.root).parts)
             if torrent.verify(self.root if self.multi else self.files[0][0], threads=2):
                 return
         except TorfError:
@@ -78,18 +113,19 @@ class Payload:
         base = next((Path(p) for p in roots if Path(p).is_dir() and (not hard or Path(p).stat().st_dev == self.root.stat().st_dev)), None)
         if not base:
             raise RouteHold("No suitable link directory. Copy fallback is disabled.")
-        return tracker_directory(base, folder, tracker)
+        try:
+            return tracker_directory(base, folder or "", tracker)
+        except ValueError:
+            raise RouteHold("Invalid tracker link directory.") from None
 
     async def links(self, dest: Path, hard: bool) -> None:
-        base = dest.parent
-        for src, name, _ in self.files:
-            path = dest / name
-            if not path.parent.resolve().is_relative_to(base.resolve()) or ((path.exists() or path.is_symlink()) and not path.samefile(src)):
-                raise RouteHold("Existing link conflicts with the payload.")
-        for src, name, _ in self.files:
-            path = dest / name
-            if not await async_link_directory(src, path, use_hardlink=hard) or not path.samefile(src):
-                raise RouteHold("Could not link the verified payload.")
+        plan = [(src, dest / name) for src, name, _ in self.files]
+
+        def confirmed() -> bool:
+            return all(dst.exists() and dst.samefile(src) for src, dst in plan)
+
+        if not await link_files(plan, dest.parent, hard) or not await asyncio.to_thread(confirmed):
+            raise RouteHold("Could not link the verified payload. Check for conflicting links.")
 
 
 def complete(row: dict[str, Any]) -> bool:
@@ -104,7 +140,7 @@ def actual_paths(row: dict[str, Any], files: list[dict[str, Any]]) -> dict[str, 
     return {clean(f"{row['save_path']}/{file['name']}"): file["size"] for file in files if file.get("progress") == 1}
 
 
-async def owners(target: Target, rows: list[dict[str, Any]], payload: Payload, client: dict[str, Any], torrent: Torrent) -> list[Source]:
+async def owners(target: Target, rows: list[dict[str, Any]], payload: Payload, client: dict[str, Any]) -> list[Source]:
     """Only complete files at the exact mapped paths count, including subsets of packs."""
     expected = payload.paths(client)
     anchor = next(iter(expected))
@@ -115,39 +151,65 @@ async def owners(target: Target, rows: list[dict[str, Any]], payload: Payload, c
         content = clean(row.get("content_path") or row["save_path"])
         if not (anchor == content or anchor.startswith(content.rstrip("/") + "/")):
             continue
-        files = await target.files(row["hash"])
+        files = await target.source_files(row["hash"])
         if not expected.items() <= actual_paths(row, files).items():
             continue
-        same_pieces = False
-        if target.native:
-            # Export requires Torrents write. Check the source hashes when both
-            # manifests describe the same byte stream and piece boundaries.
-            result = await target.native.request(f"{target.root}/{row['hash']}/export")
-            original = Torrent.read_stream(result.content)
-            if original.infohash != row["hash"].lower():
-                raise RouteHold("Qui exported a different source torrent.")
-            if original.piece_size == torrent.piece_size and torrent_file_entries(original) == torrent_file_entries(torrent):
-                if original.hashes != torrent.hashes:
-                    raise RouteHold("The source and upload have conflicting piece hashes.")
-                same_pieces = True
         tags: list[str] | str = row.get("tags") or []
         if isinstance(tags, str):
             tags = tags.split(",")
-        sources.append(Source(target.name, frozenset(tag.strip() for tag in tags), row.get("category", ""), same_pieces))
+        sources.append(Source(target.name, frozenset(tag.strip() for tag in tags), row.get("category", ""), row["hash"], anchor))
     return sources
+
+
+def equivalent(raw: bytes, infohash: str, torrent: Torrent) -> bool:
+    try:
+        original = Torrent.read_stream(raw)
+    except TorfError, ValueError:
+        # v2-only or too large for torf. The local piece check remains mandatory.
+        return False
+    if original.infohash != infohash.lower():
+        raise RouteHold("Qui exported a different source torrent.")
+    if original.piece_size != torrent.piece_size or torrent_file_entries(original) != torrent_file_entries(torrent):
+        return False
+    if original.hashes != torrent.hashes:
+        raise RouteHold("The source and upload have conflicting piece hashes.")
+    return True
+
+
+async def existing_placement(target: Target, rows: list[dict[str, Any]], torrent: Torrent) -> tuple[str, str] | None:
+    expected = torrent_file_entries(torrent)
+    for row in select_candidates(rows, torrent.size, str(torrent.name)):
+        if not complete(dict(row)):
+            continue
+        files = await target.source_files(row["hash"])
+        match = match_content_layout(expected, torrent.mode == "multifile", files)
+        if match:
+            prefix, layout = match
+            if prefix and not safe_relative(prefix):
+                raise RouteHold("Invalid existing content path.")
+            return join_client_path(row["save_path"], prefix), layout
+    return None
 
 
 async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool) -> None:
     """Never start a missing, checking, relocated or incomplete torrent."""
     requested_check = False
-    for _ in range(120):
+    # Allow slow disks on large remuxes, but bound missing/failed submissions.
+    budget = window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
+    delay = 1
+    stopped = 0
+    while budget > 0:
         rows = await target.inventory(torrent.infohash)
         if rows:
             row = rows[0]
             state = row["state"]
-            if clean(row["save_path"]) != clean(save) or row.get("auto_tmm") or state in UNUSABLE_STATES:
+            if state in _TRANSIENT_ADD_STATES or state == "unknown":
+                if state in {"checkingUP", "checkingDL"}:
+                    requested_check = True
+                stopped = 0
+            elif clean(row["save_path"]) != clean(save) or row.get("auto_tmm") or state in _PROBLEM_ADD_STATES:
                 raise RouteHold("Client reported a different save path, automatic management or missing data.")
-            if complete(row):
+            elif complete(row):
                 files = await target.files(torrent.infohash)
                 expected = torrent_file_entries(torrent)
                 multi = torrent.mode == "multifile"
@@ -156,10 +218,18 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
                 if not cross and not existing and state in {"stoppedUP", "pausedUP"}:
                     await target.action(torrent.infohash, recheck=False)
                 return
-            if existing:
+            elif existing:
                 raise RouteHold("This hash already exists but is not verified complete. Check it in the client.")
-            if state in {"stoppedDL", "pausedDL"} and not requested_check:
-                await target.action(torrent.infohash, recheck=True)
-                requested_check = True
-        await asyncio.sleep(1)
+            elif state in {"stoppedDL", "pausedDL"}:
+                stopped += 1
+                if stopped >= 4:
+                    raise RouteHold("Client verification failed. Check the stopped torrent and payload.")
+                if not requested_check:
+                    await target.action(torrent.infohash, recheck=True)
+                    requested_check = True
+        elif window - budget >= 60:
+            break
+        await asyncio.sleep(delay)
+        budget -= delay
+        delay = min(delay + 1, 10)
     raise RouteHold("Verification is still pending. Check the stopped torrent in the client.")

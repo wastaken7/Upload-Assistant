@@ -122,7 +122,7 @@ from src.rehostimages import check_tracker_image_hosts
 from src.screenshot_manifest import files as manifest_files
 from src.takescreens import TakeScreensManager, download_artwork_from_meta
 from src.temp_paths import artwork_dir, music_release_snapshot_path, screenshots_dir
-from src.torrent_clients.injection import prepare_routing
+from src.torrent_clients.injection import prepare_routing, remember_config
 from src.torrent_manifest import TorrentManifest
 from src.torrentcreate import TorrentCreator
 from src.trackerhandle import process_trackers
@@ -338,6 +338,7 @@ config: dict[str, Any]
 
 if Path(_config_path).exists():
     try:
+        remember_config(Path(_config_path))
         from data.config import config as _imported_config  # pyright: ignore[reportMissingImports,reportUnknownVariableType]
 
         config = cast(dict[str, Any], _imported_config)
