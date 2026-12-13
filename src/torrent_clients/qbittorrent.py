@@ -87,6 +87,21 @@ class QbitAccess:
     fallback_tried: bool = False
 
 
+def qbit_labels(client: dict[str, Any], meta: Meta, tracker: str, cross: bool) -> tuple[str | None, str | None]:
+    qbt_category = client["qbit_cross_cat"] if cross and client.get("qbit_cross_cat") else client.get("qbit_cat") if not meta.qbit_cat else meta.qbit_cat
+    tag: str | None = None
+    if cross and client.get("qbit_cross_tag"):
+        tag = str(client["qbit_cross_tag"])
+    else:
+        if meta.qbit_tag:
+            tag = str(meta.qbit_tag)
+        elif client.get("use_tracker_as_tag", False) and tracker:
+            tag = str(tracker)
+        elif client.get("qbit_tag"):
+            tag = str(client["qbit_tag"])
+    return qbt_category, tag
+
+
 def has_direct_qbit_auth(client: dict[str, Any]) -> bool:
     """Whether a qBittorrent client has WebUI credentials which work without qui."""
     if not str(client.get("qbit_url") or "").strip() or "qbit_port" not in client:
@@ -1164,7 +1179,7 @@ class QbittorrentClientMixin:
             logger.debug(f"AM Config: {am_config}")
             auto_management = any(is_path_under(path, each) for each in coerce_str_list(am_config))
 
-        qbt_category = client["qbit_cross_cat"] if cross and client.get("qbit_cross_cat") else client.get("qbit_cat") if not meta.qbit_cat else meta.qbit_cat
+        qbt_category, tag = qbit_labels(client, meta, tracker, cross)
         logger.debug(f"qbt_category: {qbt_category}")
         logger.debug(f"Content Layout: {content_layout}")
         logger.debug(f"[bold yellow]qBittorrent save path: {save_path}")
@@ -1175,17 +1190,6 @@ class QbittorrentClientMixin:
         else:
             skip_checking = True
             paused_on_add = False
-        tag: str | None = None
-        if cross and client.get("qbit_cross_tag"):
-            tag = str(client["qbit_cross_tag"])
-        else:
-            if meta.qbit_tag:
-                tag = str(meta.qbit_tag)
-            elif client.get("use_tracker_as_tag", False) and tracker:
-                tag = str(tracker)
-            elif client.get("qbit_tag"):
-                tag = str(client["qbit_tag"])
-
         try:
             if access.proxy_url:
                 if qbt_session is None:
@@ -1423,7 +1427,7 @@ class QbittorrentClientMixin:
 
             all_matching_torrents: list[dict[str, Any]] = []
             for client_name in clients_to_search:
-                client_config = self.config["TORRENT_CLIENTS"].get(client_name)
+                client_config = self.config.get("TORRENT_CLIENTS", {}).get(client_name)
                 if not client_config:
                     logger.debug(f"[yellow]Client {client_name} not found in config")
                     continue

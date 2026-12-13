@@ -122,6 +122,7 @@ from src.rehostimages import check_tracker_image_hosts
 from src.screenshot_manifest import files as manifest_files
 from src.takescreens import TakeScreensManager, download_artwork_from_meta
 from src.temp_paths import artwork_dir, music_release_snapshot_path, screenshots_dir
+from src.torrent_clients.injection import prepare_routing
 from src.torrent_manifest import TorrentManifest
 from src.torrentcreate import TorrentCreator
 from src.trackerhandle import process_trackers
@@ -2453,6 +2454,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
             logger.warning("[yellow]Skipping randomized torrents: no base torrent is available and --nohash is set.")
     webui_events.stage("torrent", "done")
 
+    prepare_routing(config, meta)
     await write_meta_file(meta)
     _publish_webui_preview_target(cast(str, meta.path or ""), meta.uuid or None)
     return True

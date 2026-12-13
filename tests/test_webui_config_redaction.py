@@ -425,3 +425,38 @@ def test_confirmation_records_the_2fa_state_that_was_checked(redaction_config, r
     with server.app.test_request_context("/api/settings_reauth", method="POST", json={"password": "right-password"}):
         assert account_routes.settings_reauth().get_json()["success"] is True
         assert not webui_security._settings_reauth_valid()
+
+
+def test_automatic_routing_editor_keeps_native_credentials_server_side(redaction_config, monkeypatch):
+    monkeypatch.setattr(webui_security, "_settings_reauth_required_response", lambda: None)
+    draft = {
+        "enabled": True,
+        "url": "https://qui.invalid/base",
+        "api_key": "fictional-native",
+        "instances": {"qui:9": {"types": {"TV": {"qbit_tag": "series"}, "ANIME": {"qbit_cross_cat": "Ani"}}}},
+    }
+
+    def save(body):
+        return _call("/api/config_routing_save", config_routes.config_routing_save, body)
+
+    def request(body):
+        return _call("/api/config_routing", config_routes.config_routing, body)
+
+    saved, status = save(draft)
+    assert status == 200 and "fictional-native" not in json.dumps(saved)
+    loaded, status = request({"action": "load"})
+    assert status == 200 and loaded["has_key"] and loaded["instances"] == draft["instances"]
+    assert "fictional-native" not in json.dumps(loaded)
+    result, status = request({**loaded, "action": "preview", "sample": {"media": "TV", "anime": True, "cross": True}})
+    assert status == 200 and result["client"] == "qui:9" and result["category"] == "Ani"
+    assert save({**loaded, "enabled": False})[1] == 200
+    before = redaction_config.read_bytes()
+    assert b"fictional-native" in before
+    changed = {**loaded, "url": "https://elsewhere.invalid"}
+    assert request({**changed, "action": "discover"})[1] == 400
+    assert save(changed)[1] == 400
+    assert redaction_config.read_bytes() == before
+    assert "fictional-native" not in json.dumps(_call("/api/config_options", config_routes.config_options))
+    monkeypatch.setattr(webui_security, "_verify_csrf_header", lambda: False)
+    assert request({"action": "load"})[1] == 403
+    assert save(draft)[1] == 403

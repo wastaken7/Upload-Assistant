@@ -1,5 +1,6 @@
 """Config editor routes."""
 
+import asyncio
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -9,6 +10,10 @@ from typing import Any, cast
 
 from src.args import tracker_cli_aliases
 from src.config_sync import ConfigSyncError, ConfigWriteConflictError, config_write_lock, replace_config_source
+from src.meta import Meta
+from src.torrent_clients.qbittorrent import qbit_labels
+from src.torrent_clients.qui import Qui, RouteHold
+from src.torrent_clients.routing import MEDIA_TYPES, Source, mapped, options, route, validate_settings
 from web_ui import config_store as config_store_mod
 from web_ui import context as context_mod
 from web_ui import flask_compat as flask_compat_mod
@@ -72,7 +77,7 @@ def config_options():
     sections: list[ConfigSection] = []
 
     for section_name, example_section_raw in example_config.items():
-        if not isinstance(example_section_raw, Mapping):
+        if section_name == "TORRENT_ROUTING" or not isinstance(example_section_raw, Mapping):
             continue
         example_section = cast(dict[str, Any], example_section_raw)
 
@@ -213,6 +218,97 @@ def _config_write_route(view: Callable[..., Any]) -> Callable[..., Any]:
             return jsonify({"success": False, "error": "Unable to save configuration safely. Pending changes are kept; please try again."}), 500
 
     return guarded
+
+
+def _routing_draft(data: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
+    url = str(data.get("url", "")).strip().rstrip("/")
+    key = str(data.get("api_key", "")).strip()
+    if not key and url:
+        if url != saved.get("url", "").rstrip("/"):
+            raise RouteHold("Re-enter the native API key for a new Qui address.")
+        key = saved.get("api_key", "")
+    return {"url": url, "api_key": key, "enabled": data.get("enabled", False), "instances": data.get("instances", {})}
+
+
+async def _discover_qui(draft: dict[str, Any]) -> dict[str, Any]:
+    qui = Qui(draft)
+    async with qui.http:
+        version, instances = await qui.discover(check_access=True)
+        return {"version": version, "instances": instances}
+
+
+@bp.route("/api/config_routing", methods=["POST"])
+@limiter.limit("120 per hour", key_func=_rate_limit_key_func)
+def config_routing():
+    """Read settings, refresh discovery, or preview a draft without adding torrents."""
+    if not security_mod._is_authenticated():
+        return jsonify({"success": False, "error": "Web session required"}), 401
+    if not security_mod._verify_csrf_header() or not security_mod._verify_same_origin():
+        return jsonify({"success": False, "error": "CSRF/Origin validation failed"}), 403
+    config: dict[str, Any] = config_store_mod._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+    saved = config.get("TORRENT_ROUTING", {})
+    data = _request_json_dict()
+    try:
+        if data.get("action") == "load":
+            if saved:
+                validate_settings(saved)
+            named = [name for name, client in config.get("TORRENT_CLIENTS", {}).items() if client.get("torrent_client") == "qbit"]
+            return jsonify(
+                {
+                    "success": True,
+                    "types": MEDIA_TYPES,
+                    "named": named,
+                    "has_key": bool(saved.get("api_key")),
+                    "url": saved.get("url", ""),
+                    "enabled": saved.get("enabled", False),
+                    "instances": saved.get("instances", {}),
+                }
+            )
+        draft = _routing_draft(data, saved)
+        if data.get("action") == "discover":
+            if (reauth := security_mod._settings_reauth_required_response()) is not None:
+                return reauth
+            return jsonify({"success": True, **asyncio.run(_discover_qui(draft))})
+        validate_settings(draft)
+        config = dict(config, TORRENT_ROUTING=draft)
+        sample = data["sample"]
+        tracker = sample.get("tracker", "").upper()
+        path = sample.get("path", "")
+        sources: list[Source] = []
+        if sample.get("owner"):
+            sources.append(Source(sample["owner"], frozenset(t.strip() for t in sample.get("tags", "").split(",")), sample.get("category", "")))
+        cross = bool(sample.get("cross"))
+        name, media = route(config, sample["media"], sample.get("anime", False), path, tracker, cross, sources)
+        client = options(config, name, media)
+        category, tags = qbit_labels(client, Meta(), tracker, cross)
+        return jsonify({"success": True, "client": name, "media": media, "path": mapped(Path(path), client) if path else "", "category": category, "tags": tags})
+    except RouteHold as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except ValueError, KeyError, TypeError, AttributeError:
+        return jsonify({"success": False, "error": "Check the routing settings and Qui URL."}), 400
+
+
+@bp.route("/api/config_routing_save", methods=["POST"])
+@_config_write_route
+def config_routing_save():
+    path = context_mod.STATE_DIR / "data" / "config.py"
+    original = path.read_bytes()
+    source = original.decode("utf-8")
+    config = _parse_config_source(source)
+    saved = config.get("TORRENT_ROUTING", {})
+    try:
+        draft = _routing_draft(_request_json_dict(), saved)
+        validate_settings(draft)
+        if draft["enabled"] and any(name.startswith("qui:") and card["types"] for name, card in draft["instances"].items()) and not (draft["url"] and draft["api_key"]):
+            raise RouteHold("Configure Qui before enabling native routes.")
+    except RouteHold as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except ValueError, TypeError, AttributeError:
+        return jsonify({"success": False, "error": "Invalid routing settings."}), 400
+    updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
+    replace_config_source(path, updated, original)
+    _audit_config_updates([{"action": "update", "path": ["TORRENT_ROUTING", "enabled"], "prior_value": saved.get("enabled"), "value": draft["enabled"]}], True)
+    return jsonify({"success": True, "has_key": bool(draft["api_key"])})
 
 
 @bp.route("/api/config_set_tracker_overrides", methods=["POST"])

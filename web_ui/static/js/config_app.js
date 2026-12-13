@@ -8182,6 +8182,7 @@ function ItemList({
         )}
       {isTorrentClientsRoot && (
         <React.Fragment>
+          <window.UARouting apiFetch={apiFetch} base={API_BASE} />
           {clientSelectionItem && (
             <section className="ua-config-section relative overflow-visible rounded-xl border">
               <div className="ua-config-section-heading border-b px-4 py-3">

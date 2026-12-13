@@ -17,8 +17,10 @@ from src.console import logger
 from src.meta import Meta
 from src.stats import record_event_async
 from src.torrent_clients import DelugeClientMixin, QbittorrentClientMixin, RtorrentClientMixin, TransmissionClientMixin
+from src.torrent_clients.injection import inject, snapshot
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, single_file_content_path
 from src.torrent_clients.qbittorrent import QbitAccess, qui_request
+from src.torrent_clients.qui import RouteHold
 from src.torrent_manifest import TorrentManifest
 from src.torrent_policy import HDBITS_POLICY, PIECE_SIZE_MAX, PIECE_SIZE_MIN, TorrentStats, generic_reuse_allowed
 from src.torrentcreate import DISC_EXCLUDE_GLOBS, SUBTITLE_EXTENSIONS, TorrentCreator
@@ -154,12 +156,18 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
         inject_clients: list[str] = []
         requested_clients = meta.requested_clients()
+        routing = self.config.get("TORRENT_ROUTING", {})
+        automatic = routing.get("enabled", False)
+        if meta.client == "none":
+            return
+        if not requested_clients and not automatic and snapshot(meta).is_file():
+            logger.info("[yellow]Injection held. The saved route is disabled. Select a client explicitly.")
+            return
         if requested_clients:
             inject_clients = requested_clients
             logger.debug(f"[cyan]DEBUG: Using client from meta: {inject_clients}[/cyan]")
-        elif meta.client == "none":
-            logger.debug("[cyan]DEBUG: meta client is 'none', skipping adding to client[/cyan]")
-            return
+        elif automatic:
+            inject_clients = ["automatic"]
         else:
             try:
                 inject_clients_config = self.config["DEFAULT"].get("injecting_client_list")
@@ -191,6 +199,21 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         clients_config = self.config.get("TORRENT_CLIENTS", {})
         added_to_a_client = False
         for client_name in inject_clients:
+            if automatic and (not requested_clients or client_name.startswith("qui:") or clients_config.get(client_name, {}).get("torrent_client") == "qbit"):
+                await self.inject_delay(meta, tracker, client_name)
+                started = time.monotonic()
+                outcome = "error"
+                try:
+                    added = await inject(self, meta, tracker, cross, torrent, client_name if requested_clients else None)
+                    added_to_a_client |= added
+                    outcome = "success"
+                except RouteHold as error:
+                    logger.info(f"[yellow]{tracker}: injection held. {error}")
+                except Exception as error:
+                    # Transport errors may contain a proxy credential or a private URL.
+                    logger.info(f"[yellow]{tracker}: injection held. Could not verify the route ({type(error).__name__}).")
+                await record_event_async("api", service=client_name, operation="torrent_client_add", outcome=outcome, duration_ms=(time.monotonic() - started) * 1000)
+                continue
             client_to_skip = self.config["TRACKERS"][tracker].get("client_to_skip", [])
             if client_name in client_to_skip:
                 logger.debug(f"[cyan]DEBUG: Skipping client '{client_name}' for tracker '{tracker}' as it's in client_to_skip list[/cyan]")
@@ -419,7 +442,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     return None
 
         for client_name in clients_to_search:
-            if client_name not in self.config["TORRENT_CLIENTS"]:
+            if client_name not in self.config.get("TORRENT_CLIENTS", {}):
                 logger.info(f"[yellow]Client '{client_name}' not found in TORRENT_CLIENTS config, skipping...")
                 continue
 
@@ -631,13 +654,10 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                                         found_hash = None
 
                                 if found_hash and qbt_client is not None:  # Only proceed if we still have a hash
-                                    active_qbt = qbt_client
+                                    export = qbt_client.torrents_export
                                     try:
                                         torrent_file_content = await self.retry_qbt_operation(
-                                            lambda qbt_client=active_qbt, found_hash=found_hash: asyncio.to_thread(
-                                                qbt_client.torrents_export,
-                                                torrent_hash=found_hash,  # pyright: ignore[reportUnknownMemberType]
-                                            ),
+                                            lambda export=export, found_hash=found_hash: asyncio.to_thread(export, torrent_hash=found_hash),
                                             f"Export torrent {found_hash}",
                                         )
                                     except (TimeoutError, qbittorrentapi.APIError) as e:

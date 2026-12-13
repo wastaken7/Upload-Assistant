@@ -14,6 +14,11 @@ def _release_lock(meta: Meta, purpose: str) -> asyncio.Lock:
     return loop_locks.setdefault((purpose, str(meta.base_dir), str(meta.uuid)), asyncio.Lock())
 
 
+def release_routing_lock(meta: Meta) -> asyncio.Lock:
+    """Serialize ownership checks and adds for one payload."""
+    return _release_lock(meta, "routing")
+
+
 def release_language_lock(meta: Meta) -> asyncio.Lock:
     """Return the lock that lets one tracker at a time detect or ask for a release's languages.
 

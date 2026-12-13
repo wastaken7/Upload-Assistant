@@ -942,6 +942,8 @@ def _apply_config_update(source: str, example_config: dict[str, Any], data: dict
 
     if not path:
         raise ValueError("Invalid path")
+    if path[0] == "TORRENT_ROUTING":
+        raise ValueError("Use the automatic routing editor")
     example_value = _get_nested_value(example_config, path)
 
     if example_value is None and len(path) >= 3 and path[0] == "TORRENT_CLIENTS":

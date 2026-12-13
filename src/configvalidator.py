@@ -15,7 +15,7 @@ from src.upload_schedule import parse_duration
 REQUIRED_SECTIONS = ["DEFAULT", "TRACKERS"]
 
 # Optional top-level sections
-OPTIONAL_SECTIONS = ["IMAGES", "TORRENT_CLIENTS", "USENET"]
+OPTIONAL_SECTIONS = ["IMAGES", "TORRENT_CLIENTS", "TORRENT_ROUTING", "USENET"]
 HOOKS_DIR = STATE_DIR / "custom_hooks"
 
 # Required keys in DEFAULT section (critical for operation)

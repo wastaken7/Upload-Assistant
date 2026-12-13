@@ -3842,6 +3842,8 @@ config: dict[str, Any] = {
             "filebrowser": "",
         },
     },
+    # Optional automatic injection. Configure under Torrent Clients in the WebUI.
+    "TORRENT_ROUTING": {"enabled": False, "url": "", "api_key": "", "instances": {}},
     # enable_search to True will automatically try and find a suitable hash to save having to rehash when creating torrents
     # If you find issue, especially in local/remote path mapping, use the "--debug" argument to print out some related details
     "TORRENT_CLIENTS": {
