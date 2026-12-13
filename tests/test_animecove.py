@@ -14,7 +14,7 @@ from src.trackersetup import api_trackers, tracker_class_map
 @pytest.fixture
 def tracker(monkeypatch: pytest.MonkeyPatch) -> AnimeCove:
     monkeypatch.setattr("src.trackers.naming.get_tmdb_localized_data", AsyncMock(return_value={}))
-    return AnimeCove({"DEFAULT": {}, "TRACKERS": {"ANIMECOVE": {"api_key": "test-key", "modq": True}}})
+    return AnimeCove({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {"ANIMECOVE": {"api_key": "test-key", "modq": True}}})
 
 
 def _meta(**overrides: Any) -> Meta:
@@ -130,6 +130,15 @@ def test_animecove_naming_guide(tracker: AnimeCove, overrides: dict[str, Any], e
         ({"filelist": ["Example.Show.S01E01.mkv", "Example.Show.S02E01.mkv"]}, False),
         ({"path": "/data/Example.Show.S01-S03.1080p-GROUP"}, False),
         ({"tv_pack": True, "season_pack_incomplete": True}, False),
+        ({"tv_pack": True, "unattended": True, "filelist": ["Example.Show.S01E01.mkv", "Example.Show.S01E03.mkv"]}, False),
+        ({"tv_pack": True, "unattended": True, "filelist": ["Example.Show.S01E01.mkv", "Example.Show.S01E02.mkv"]}, True),
+        ({"tv_pack": True, "unattended": True, "filelist": ["Example.Show.S00E03.mkv", "Example.Show.S01E01.mkv"]}, True),
+        # An attended user was asked, and said that this pack is complete.
+        ({"tv_pack": True, "filelist": ["Example.Show.S01E01.mkv", "Example.Show.S01E03.mkv"]}, True),
+        ({"hardcoded_subs": True, "hardcoded_subs_language": "English", "subtitle_languages": ["English"]}, True),
+        ({"hardcoded_subs": True, "hardcoded_subs_language": "English / Japanese", "subtitle_languages": ["English / Japanese"]}, True),
+        ({"hardcoded_subs": True, "hardcoded_subs_language": "Japanese, en", "subtitle_languages": ["Japanese, en"]}, True),
+        ({"hardcoded_subs": True, "hardcoded_subs_language": "French / Japanese", "subtitle_languages": ["French / Japanese"]}, False),
         ({"screens": 2}, False),
         ({"screens": 11}, False),
         ({"container": "ts"}, False),
@@ -137,6 +146,21 @@ def test_animecove_naming_guide(tracker: AnimeCove, overrides: dict[str, Any], e
 )
 def test_animecove_upload_rules(tracker: AnimeCove, overrides: dict[str, Any], allowed: bool):
     assert asyncio.run(tracker.get_additional_checks(_meta(**overrides))) is allowed
+
+
+@pytest.mark.parametrize(
+    ("screens", "hosted", "uploaded"),
+    [(4, 2, False), (4, 0, False), (4, 3, True), (4, 4, True), (2, 2, True)],
+)
+def test_animecove_requires_hosted_screenshots(tracker: AnimeCove, monkeypatch: pytest.MonkeyPatch, screens: int, hosted: int, uploaded: bool):
+    base_upload = AsyncMock(return_value=True)
+    monkeypatch.setattr("src.trackers.UNIT3D.UNIT3D.upload", base_upload)
+    meta = _meta(screens=screens, image_list=[{"raw_url": f"https://img.example/{index}.png"} for index in range(hosted)])
+
+    assert asyncio.run(tracker.upload(meta)) is uploaded
+    assert base_upload.await_count == int(uploaded)
+    if not uploaded:
+        assert f"found {hosted}" in meta.tracker_status["ANIMECOVE"]["status_message"]
 
 
 def test_animecove_description_states_audio_and_subtitle_types(tracker: AnimeCove, monkeypatch: pytest.MonkeyPatch):

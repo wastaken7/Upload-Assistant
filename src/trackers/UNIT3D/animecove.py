@@ -9,6 +9,7 @@ from src import language_names
 from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.get_name import build_name_components
+from src.getseasonep import SeasonEpisodeManager
 from src.languages import languages_manager
 from src.meta import Meta
 from src.trackers.naming import TmdbTvNaming, get_language_label
@@ -81,7 +82,7 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
             problems.append(f"Only original-language and English audio is allowed, found: {', '.join(unrelated)}.")
         if len(self._seasons(meta)) > 1:
             problems.append("Packs with multiple seasons are not allowed.")
-        if meta.tv_pack and meta.season_pack_incomplete:
+        if await self._is_incomplete_pack(meta):
             problems.append("Incomplete season packs are not allowed.")
         if not 3 <= int(meta.screens or 0) <= 10:
             problems.append(f"Between 3 and 10 screenshots are required (configured: {meta.screens}).")
@@ -96,8 +97,21 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
         if meta.hardcoded_subs:
             logger.info(f"{self.tracker}: [yellow]Hardcoded subtitles are accepted, but can be trumped by selectable subtitles.[/yellow]")
 
-        has_english = await self.common.check_language_requirements(meta, self.tracker, languages_to_check=["english"], check_audio=True, check_subtitle=True)
+        # The shared check only matches whole entries, and "English / Japanese" is a single one.
+        has_english = any(self._is_language(language, "English") for language in self._hardcoded_languages(meta)) or await self.common.check_language_requirements(
+            meta, self.tracker, languages_to_check=["english"], check_audio=True, check_subtitle=True
+        )
         return has_english and not problems
+
+    async def upload(self, meta: Meta) -> bool:
+        # The upload rules run before the screenshots are hosted, and some of those uploads can fail.
+        # Fewer configured screenshots only get here when the user chose to proceed anyway.
+        required = min(3, int(meta.screens or 0))
+        hosted = len(meta.image_list or [])
+        if hosted < required:
+            meta.tracker_status.setdefault(self.tracker, {})["status_message"] = f"data error - At least {required} screenshots are required; found {hosted}."
+            return False
+        return await super().upload(meta)
 
     def _is_language(self, language: str, other: str) -> bool:
         """Compare languages given as names or codes, such as "Japanese" and "ja"."""
@@ -113,6 +127,15 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
             for language in meta.audio_languages or []
             if language.casefold() != "zxx" and not self._is_language(language, original) and not self._is_language(language, "English")
         ]
+
+    async def _is_incomplete_pack(self, meta: Meta) -> bool:
+        if not meta.tv_pack or meta.season_pack_incomplete:
+            return bool(meta.tv_pack)
+        if not meta.unattended or meta.unattended_confirm:
+            return False  # The user was asked, and did not call the pack incomplete.
+        # Unattended runs never set the marker, so look for missing episodes; specials need not be complete.
+        detail = await SeasonEpisodeManager(self.config).check_season_pack_detail(meta)
+        return any(season for season, _ in detail["missing_episodes"])
 
     @staticmethod
     def _seasons(meta: Meta) -> set[int]:
