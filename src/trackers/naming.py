@@ -33,6 +33,8 @@ class VideoNameRules:
 
     # Where a foreign-language label goes when no English audio exists ("" disables it).
     language_slot: Literal["", "before_cut", "before_resolution", "before_audio"] = ""
+    # Full discs carry the language label too.
+    disc_language: bool = False
     # Dual-Audio only for a non-English original plus an English dub (Blutopia-style Dub rule).
     english_dub_only: bool = False
     # Keep MULTI for three or more languages instead of folding it into Dual-Audio.
@@ -122,7 +124,8 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
         if tv_year is not None:
             year = tv_year
 
-    language = "" if is_disc or not rules.language_slot else await get_language_label(meta, tracker)
+    labels_language = bool(rules.language_slot) and (rules.disc_language or not is_disc)
+    language = await get_language_label(meta, tracker) if labels_language else ""
     audio = await _get_audio(meta, parts.audio, rules)
     if rules.language_slot == "before_audio":
         audio = f"{language} {audio}"
