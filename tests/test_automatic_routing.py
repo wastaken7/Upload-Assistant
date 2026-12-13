@@ -67,6 +67,7 @@ class Server:
         self.exports = 0
         self.export_data = None
         self.visited = set()
+        self.queries = []
         self.recheck = False
 
     def row(self):
@@ -114,7 +115,9 @@ class Server:
             self.exports += 1
             return httpx.Response(200, content=self.export_data or self.torrent.dump())
         rows = self.rows.get(number, [])
-        hashes = json.loads(request.url.params.get("filters", "{}")).get("hashes")
+        filters = json.loads(request.url.params.get("filters", "{}"))
+        self.queries.append((number, filters))
+        hashes = filters.get("hashes")
         if hashes:
             rows = [r for r in rows if r["hash"].lower() in hashes]
         query = request.url.params
@@ -449,13 +452,12 @@ def test_renamed_cross_files(job, multi):
 async def test_uncertain_submission_retry(job, server, requested):
     clients, meta, torrent = job
 
-    async def lost(*args, **kwargs):
+    async def lost(*_args, **_kwargs):
         assert json.loads(snapshot(meta).read_text())["intents"]
         raise httpx.ReadTimeout("uncertain")
 
-    with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=lost):
-        with pytest.raises((httpx.ReadTimeout, RouteHold)):
-            await inject(clients, meta, "TEST", False, torrent, requested)
+    with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=lost), pytest.raises((httpx.ReadTimeout, RouteHold)):
+        await inject(clients, meta, "TEST", False, torrent, requested)
     server.rows[7] = [server.row()]
     assert await inject(clients, meta, "TEST", False, torrent, requested)
     assert [json.loads(r.content)["action"] for r in server.posts] == ["resume"]
@@ -519,7 +521,7 @@ async def test_v2_owner_uses_local_pieces(job, server):
 async def test_lost_response_exact_reconciliation(job, server, old):
     clients, meta, torrent = job
 
-    async def lost(*args, **kwargs):
+    async def lost(*_args, **_kwargs):
         server.rows[7] = [{**server.row(), "added_on": int(time.time()) - int(old) * 300}]
         raise httpx.ReadTimeout("timeout")
 
@@ -596,6 +598,7 @@ def test_invalid_hand_edited_settings(job, field, value):
 @pytest.mark.asyncio
 async def test_concurrent_snapshot_transactions(job):
     import asyncio
+
     from src.torrent_clients.injection import update_snapshot
 
     _, meta, _ = job
@@ -698,18 +701,129 @@ async def test_stopped_after_check_fails_promptly(job, server):
     target.action.assert_awaited_once_with(job[2].infohash, recheck=True)
 
 
-@pytest.mark.asyncio
-async def test_reviewed_snapshot_recovery(job, server):
-    import hashlib
+@pytest.mark.parametrize(
+    "body",
+    ["{not-json", "<html>Bad Gateway</html>", {"successCount": 0, "failureCount": 1}, {"failure_count": 1}, {"success_count": 0, "pending_count": 0}, {"failureCount": "bad"}],
+)
+def test_bad_qbit_add_responses(body):
+    from src.torrent_clients.qbittorrent import add_failed
 
+    assert add_failed(body)
+    assert not add_failed('{"successCount":1,"failureCount":0}')
+    assert not add_failed({"success_count": 0, "pending_count": 1})
+    assert not add_failed("Ok.")
+
+
+def test_platform_specific_names(monkeypatch):
+    from src.torrent_clients.payload import safe_relative
+
+    for name in ("Re:Zero/Story.", "Movie: Subtitle (2025).mkv"):
+        with monkeypatch.context() as m:
+            m.setattr("os.name", "posix")
+            accepted = safe_relative(name)
+        assert accepted
+        with monkeypatch.context() as m:
+            m.setattr("os.name", "nt")
+            accepted = safe_relative(name)
+        assert not accepted
+    for bad in ("C:/bad", "/absolute", "../escape", "folder/../escape", "folder\\file", "folder//file", "folder/\x00file"):
+        assert not safe_relative(bad)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_retry_with_seedbox_skew(job, server, acknowledged):
     clients, meta, torrent = job
-    settings = clients.config["TORRENT_ROUTING"]
-    legacy = [meta.path, meta.category, meta.anime, meta.is_sports, settings, {"qui:7": None}]
-    route = {"client": "qui:7", "path": "/films", "media": "MOVIE", "layout": "Original", "hash": torrent.infohash}
-    snapshot(meta).write_text(
-        json.dumps({"policy": hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest(), "routes": {"TEST/normal": route}, "pending": ["TEST/normal"]})
-    )
-    server.rows[7] = [server.row()]
+    if acknowledged:
+        with patch("src.torrent_clients.injection.verify_add", side_effect=RouteHold("pending")), pytest.raises(RouteHold):
+            await inject(clients, meta, "TEST", False, torrent, None)
+    else:
+        with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=httpx.ReadTimeout("lost")), pytest.raises(RouteHold):
+            await inject(clients, meta, "TEST", False, torrent, None)
+    server.rows[7] = [{**server.row(), "added_on": int(time.time()) - (3600 if acknowledged else 2)}]
     assert await inject(clients, meta, "TEST", False, torrent, None)
-    assert [json.loads(r.content)["action"] for r in server.posts] == ["resume"]
-    assert not json.loads(snapshot(meta).read_text())["pending"]
+    assert json.loads(server.posts[-1].content)["action"] == "resume"
+
+
+def test_unlisted_subtitle_junction(tmp_path):
+    import sys
+
+    root = tmp_path / "Release"
+    root.mkdir()
+    video = root / "Movie.mkv"
+    video.write_bytes(b"x" * 20000)
+    disk = tmp_path / "LibrarySubs"
+    disk.mkdir()
+    (disk / "Movie.srt").write_bytes(b"sub")
+    link = root / "Subs"
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(disk), str(link))
+    else:
+        link.symlink_to(disk, target_is_directory=True)
+    torrent = Torrent(path=root)
+    torrent.generate(threads=1)
+    assert len(torrent.files) == 2
+    meta = Meta(path=str(root), filelist=[str(video)])
+    Payload.inspect(meta, torrent).verify_cross(torrent)
+    with pytest.raises(RouteHold, match="External"):
+        Payload.inspect(meta, torrent, cross=True)
+    (disk / "Movie.srt").write_bytes(b"shorter")
+    with pytest.raises(RouteHold, match="mismatched"):
+        Payload.inspect(meta, torrent)
+
+
+@pytest.mark.asyncio
+async def test_native_superseed_never_resumes(job):
+    from src.torrent_clients.routed_qbit import Target
+
+    native = AsyncMock()
+    target = Target("qui:7", job[0], native=native)
+    with pytest.raises(RouteHold):
+        await target.action(job[2].infohash, super_seed=True)
+    native.action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["unchanged", "rival", "stopped", "modified"])
+async def test_shared_root_rechecks_owner_and_competitor(job, server, change):
+    clients, meta, first = job
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    cards["qui:8"] = {"types": {"TV": {}}, "defaults": cards["qui:7"]["defaults"]}
+    server.instances.append({"id": 8, "name": "TV", "connected": True})
+    assert await inject(clients, meta, "TEST", False, first, None)
+    second = first.copy()
+    second.metainfo["info"]["source"] = "NEXT"
+    server.torrent = second
+    if change == "rival":
+        server.rows[8] = [{**server.row(), "hash": "e" * 40}]
+        with pytest.raises(RouteHold, match="ownership"):
+            await inject(clients, meta, "NEXT", False, second, None)
+        assert len(server.posts) == 2
+    else:
+        if change == "stopped":
+            server.rows[7][0].update(state="stoppedDL", progress=0)
+        elif change == "modified":
+            Path(meta.path).write_bytes(b"other" * 4000)
+        assert await inject(clients, meta, "NEXT", False, second, None)
+        skip = "true" if change == "unchanged" else "false"
+        assert f'name="skip_checking"\r\n\r\n{skip}\r\n'.encode() in server.posts[-2].content
+    rivals = [filters for number, filters in server.queries if number == 8]
+    assert len(rivals) == 2 and all('"/films/Lunar Current.mkv/" startsWith ContentPath' in query["expr"] for query in rivals)
+    assert all("hashes" in query for number, query in server.queries if number == 7)
+
+
+@pytest.mark.asyncio
+async def test_filter_rechecks_source_labels(job, server):
+    clients, meta, torrent = job
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    cards["qui:7"]["types"]["MOVIE"]["source_tag"] = "import"
+    cards["qui:8"] = {"types": {"TV": {}}, "defaults": cards["qui:7"]["defaults"]}
+    server.instances.append({"id": 8, "name": "TV", "connected": True})
+    server.rows[7] = [{**server.row(), "hash": "c" * 40}]
+    assert await inject(clients, meta, "TEST", False, torrent, None)
+    server.rows[7][0]["tags"] = "other"
+    with pytest.raises(RouteHold, match="No matching"):
+        await inject(clients, meta, "NEXT", False, torrent, None)
+    assert len(server.posts) == 2

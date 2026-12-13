@@ -64,22 +64,14 @@ def snapshot(meta: Meta) -> Path:
     return Path(meta.base_dir) / "tmp" / meta.uuid / "torrent-routing.json"
 
 
-def update_snapshot(meta: Meta, policy: str | None, change: Callable[[dict[str, Any]], None] | None = None, *, original: dict[str, Any] | None = None) -> dict[str, Any]:
+def update_snapshot(meta: Meta, policy: str | None, change: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Short cross-process transaction. Never wait on the network under this lock."""
     path = snapshot(meta)
     with config_write_lock(path):
         exists = path.exists()
         state: dict[str, Any] = json.loads(path.read_bytes()) if exists else {"routes": {}}
         if policy and state.get("policy", policy) != policy:
-            # Upgrade reviewed snapshots only on an exact match with the original policy.
-            settings = (original or {}).get("TORRENT_ROUTING", {})
-            clients = (original or {}).get("TORRENT_CLIENTS", {})
-            legacy: list[Any] = [str(meta.path), meta.category, meta.anime, meta.is_sports, settings, {n: clients.get(n) for n in settings.get("instances", {})}]
-            if not original or state["policy"] != hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest():
-                raise RouteHold("Saved routing policy is stale. Review and explicitly select a client.")
-            for saved in state["routes"].values():
-                saved.setdefault("endpoint", endpoint_id(original, saved["client"]))
-            state.pop("policy")
+            raise RouteHold("Saved routing policy is stale. Review and explicitly select a client.")
         if not change and exists and "policy" in state:
             return state
         if policy:
@@ -191,7 +183,7 @@ def proof_key(meta: Meta, target: Target, payload: Payload, torrent: Torrent, sa
 
 
 async def inspect_targets(
-    targets: dict[str, Target], config: dict[str, Any], payload: Payload, torrent: Torrent, media: str, requested: str | None
+    targets: dict[str, Target], config: dict[str, Any], payload: Payload, torrent: Torrent, media: str, requested: str | None, preferred: str | None
 ) -> tuple[dict[str, list[dict[str, Any]]], list[Source]]:
     inventory: dict[str, list[dict[str, Any]]] = {}
     sources: list[Source] = []
@@ -211,10 +203,12 @@ async def inspect_targets(
                 except OutsideMapping:
                     continue
                 mappings.setdefault(anchor, client)
-            # One possible owner, one mapping and no source-dependent rule:
-            # a fresh duplicate lookup answers everything needed for this add.
-            full = need_sources or len(mappings) > 1
-            rows = inventory[target.name] = await target.inventory("" if full else torrent.infohash)
+            # With one policy winner, its own torrents cannot conflict on a
+            # single mapping. The exact-hash proof is revalidated before reuse.
+            # Never cache a negative result for another instance.
+            full = (need_sources and target.name != preferred) or len(mappings) > 1
+            probe = next(iter(mappings)) if preferred and target.name != preferred and len(mappings) == 1 else ""
+            rows = inventory[target.name] = await target.inventory("" if full else torrent.infohash, owner_path=probe)
             if full:
                 for client in mappings.values():
                     sources.extend(await owners(target, rows, payload, client))
@@ -242,13 +236,20 @@ async def inject(
             stack.enter_context(config_write_lock(snapshot(meta).with_name(torrent.infohash), timeout=0))
         except ConfigSyncError:
             raise RouteHold("This torrent is already being verified. Retry later.") from None
-        state = await asyncio.to_thread(update_snapshot, meta, policy, original=config)
+        state = await asyncio.to_thread(update_snapshot, meta, policy)
         targets = await connections(stack, clients, candidates(config, meta, payload, requested))
         category = "SPORTS" if meta.is_sports else meta.category
         media = media_type(config, category, meta.anime)
         if requested and media not in settings["instances"].get(requested, {}).get("types", {}):
             media = category.upper()
-        inventory, sources = await inspect_targets(targets, config, payload, torrent, media, requested)
+        preferred = None
+        if len(targets) > 1 and not any(
+            rule.get("source_tag") or rule.get("source_category") or existing_content_mode(options(config, name, kind))
+            for name in targets
+            for kind, rule in settings["instances"][name]["types"].items()
+        ):
+            preferred, media = route(config, category, meta.anime, str(meta.path), tracker, cross, [])
+        inventory, sources = await inspect_targets(targets, config, payload, torrent, media, requested, preferred)
         if requested:
             name = requested
             check_destination(config, name, media, tracker, cross)
@@ -284,14 +285,11 @@ async def inject(
         if previous and previous != decision:
             raise RouteHold("Saved destination or payload changed. Select a client explicitly.")
         pending = state.get("intents", {}).get(key)
-        # The reviewed branch recorded pending only after an acknowledged add.
-        if previous and key in state.get("pending", []):
-            pending = {"accepted": True}
+        if pending and previous != decision:
+            raise RouteHold("Cannot verify the saved add destination.")
 
         def finish(data: dict[str, Any]) -> None:
-            data.get("intents", {}).pop(key, None)
-            if key in data.get("pending", []):
-                data["pending"].remove(key)
+            data["intents"].pop(key, None)
 
         proof = await asyncio.to_thread(proof_key, meta, target, payload, torrent, save, layout)
         verified = False
@@ -343,14 +341,12 @@ async def inject(
                 raise
             else:
                 await asyncio.to_thread(update_snapshot, meta, policy, lambda data: data["intents"][key].update(accepted=True))
-        if (
-            existing
-            and pending
-            and "at" in pending
-            and ("added_on" in existing or not pending.get("accepted"))
-            and not pending["at"] <= existing.get("added_on", 0) <= pending["at"] + 120
-        ):
-            raise RouteHold("Could not attribute this stopped torrent to the interrupted add.")
+        # Acknowledgement is stronger evidence than comparing two machines'
+        # clocks. A lost response still needs a plausible client addition time.
+        if existing and pending and not pending.get("accepted"):
+            added = existing.get("added_on")
+            if type(added) is not int or not pending["at"] - 30 <= added <= pending["at"] + 180:
+                raise RouteHold("Could not attribute this stopped torrent to the interrupted add.")
         ours = existing is None or bool(pending)
         await verify_add(target, torrent, save, layout, cross, existing=not ours)
         if ours:

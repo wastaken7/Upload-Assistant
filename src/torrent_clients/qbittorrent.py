@@ -135,13 +135,21 @@ class QbitAdd:
 
 def add_failed(result: Any) -> bool:
     if isinstance(result, str):
-        if result.strip().lower() == "fails.":
-            return True
-        if result.lstrip().startswith("{"):
+        if result.strip().lower() in {"", "ok."}:
+            return False
+        try:
             result = json.loads(result)
+        except ValueError, RecursionError:
+            return True
+        if not isinstance(result, Mapping):
+            return True
     if isinstance(result, Mapping):
         data = cast(Mapping[str, Any], result)
-        return any(data.get(k) for k in ("failed", "failed_count", "failed_torrents", "errors")) or data.get("success") is False
+        if any(data.get(k) for k in ("failed", "failed_count", "failed_torrents", "errors", "failureCount", "failure_count")) or data.get("success") is False:
+            return True
+        for success, pending in (("successCount", "pendingCount"), ("success_count", "pending_count")):
+            if success in data and not data[success] and not data.get(pending):
+                return True
     return False
 
 

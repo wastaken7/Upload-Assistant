@@ -42,10 +42,13 @@ async def measure(args, root, schema):
             "api_key": "fixture" + root.name,
             "instances": {"qui:1": {"types": {"MOVIE": {}}, "defaults": {"local_path": str(root), "remote_path": "/media"}}},
         }
-        if args.two:
+        if args.shared:
+            config["TORRENT_ROUTING"]["instances"]["qui:2"] = {"types": {"TV": {}}, "defaults": {"local_path": str(root), "remote_path": "/media"}}
+        elif args.two:
             config["TORRENT_ROUTING"]["instances"]["qui:2"] = {"types": {"TV": {}}, "defaults": {"local_path": str(root / "other"), "remote_path": "/tv"}}
+    unrelated = "/media" if args.shared else "/other"
     rows = [
-        {"hash": f"{i:040x}", "name": f"Other{i}", "size": 123, "state": "stalledUP", "progress": 1, "save_path": "/other", "content_path": f"/other/{i}"}
+        {"hash": f"{i:040x}", "name": f"Other{i}", "size": 123, "state": "stalledUP", "progress": 1, "save_path": unrelated, "content_path": f"{unrelated}/{i}"}
         for i in range(args.size)
     ]
     added = {}
@@ -91,11 +94,17 @@ async def measure(args, root, schema):
         if action == "export":
             calls["export"] += 1
             return httpx.Response(200, content=payloads[path.split("/")[-2]])
-        hashes = json.loads(q.get("filters", "{}")).get("hashes", [])
+        filters = json.loads(q.get("filters", "{}"))
+        hashes = filters.get("hashes", [])
         h = q.get("hashes") or q.get("search") or next(iter(hashes), None)
         if h:
             calls["exact" if not q.get("search") else "fuzzy"] += 1
             data = [added[h]] if h in added else []
+        elif "expr" in filters:
+            if "/2/" not in path or '"/media/Orbit.mkv/" startsWith ContentPath' not in filters["expr"]:
+                raise RuntimeError("Unexpected ownership query")
+            calls["ownership"] += 1
+            data = [row for row in rows if "/media/Orbit.mkv/".startswith(row["content_path"])]
         else:
             calls["inventory"] += 1
             data = rows + ([] if "/2/" in path else list(added.values()))
@@ -123,6 +132,7 @@ async def measure(args, root, schema):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--shared", action="store_true", help="Assign two clients with the same local and remote roots.")
     parser.add_argument("--two", action="store_true", help="Assign a second client on disjoint storage.")
     parser.add_argument("--schema", type=Path, required=True)
     parser.add_argument("--latency", type=float, default=2)

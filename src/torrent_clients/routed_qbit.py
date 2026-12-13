@@ -31,9 +31,9 @@ class Target:
     def root(self) -> str:
         return torrent_endpoint(self.name)
 
-    async def inventory(self, infohash: str = "") -> list[dict[str, Any]]:
+    async def inventory(self, infohash: str = "", *, owner_path: str = "") -> list[dict[str, Any]]:
         if self.native:
-            rows = await self.native.torrents(self.root, infohash)
+            rows = await self.native.torrents(self.root, infohash, owner_path=owner_path)
         elif self.access:
             rows = await self.clients._qbit_read(
                 self.access,
@@ -85,6 +85,8 @@ class Target:
 
     async def action(self, infohash: str, *, recheck: bool = False, super_seed: bool = False) -> None:
         if self.native:
+            if super_seed:
+                raise RouteHold("Native Qui does not support super-seeding.")
             await self.native.action(self.root, infohash, "recheck" if recheck else "resume")
         elif self.access:
             try:

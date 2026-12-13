@@ -127,14 +127,7 @@ def torrent_clients():
     if not security_mod._verify_csrf_header() or not security_mod._verify_same_origin():
         return jsonify({"success": False, "error": "CSRF/Origin validation failed"}), 403
 
-    base_dir = context_mod.STATE_DIR
-    config_path = base_dir / "data" / "config.py"
-
-    user_config = config_store_mod._load_config_from_file(config_path) or {}
-
-    example_config = config_store_mod._load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
-    client_names = _configured_torrent_client_names(user_config, example_config)
-
+    client_names = config_store_mod.configured_client_names()
     return jsonify({"success": True, "clients": client_names})
 
 
@@ -296,7 +289,7 @@ def config_routing():
         path = sample.get("path", "")
         sources: list[Source] = []
         if sample.get("owner"):
-            sources.append(Source(sample["owner"], frozenset(t.strip() for t in sample.get("tags", "").split(",")), sample.get("category", "")))
+            sources.append(Source(sample["owner"], frozenset(t.strip() for t in sample.get("tags", "").split(",") if t.strip()), sample.get("category", "")))
         cross = bool(sample.get("cross"))
         name, media = route(config, sample["media"], sample.get("anime", False), path, tracker, cross, sources)
         client = options(config, name, media)

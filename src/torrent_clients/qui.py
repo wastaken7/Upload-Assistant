@@ -144,22 +144,22 @@ class Qui:
             raise RouteHold(f"Qui returned HTTP {response.status_code}. Check connectivity and /api/docs.")
         return response
 
-    async def discover(self, *, check_access: bool = False, cached: bool = False, required: set[str]|None=None) -> Discovery:
+    async def discover(self, *, check_access: bool = False, cached: bool = False, required: set[str] | None = None) -> Discovery:
         entry = _cache(ref(asyncio.get_running_loop()), self._identity)
         async with entry.lock:
             if cached and not check_access and entry.result is not None and entry.expires > monotonic():
                 return deepcopy(entry.result)
             entry.result = None
-            result, healthy = await self._discover(check_access,required)
+            result, healthy = await self._discover(check_access, required)
             # Disabled cards are stable. Retry a failed connection on the next attempt.
             if result[1] and healthy:
                 entry.result = deepcopy(result)
                 entry.expires = monotonic() + 30
             return result
 
-    async def _discover(self, check_access: bool,required:set[str]|None) -> tuple[Discovery, bool]:
+    async def _discover(self, check_access: bool, required: set[str] | None) -> tuple[Discovery, bool]:
         schema, version, instances = await asyncio.gather(*(self.request(path) for path in ("openapi.json", "version", "instances")))
-        spec = await asyncio.to_thread(_json,schema)
+        spec = await asyncio.to_thread(_json, schema)
         if not isinstance(spec, dict):
             raise RouteHold("Invalid Qui API schema.")
         check_schema(spec)
@@ -184,7 +184,7 @@ class Qui:
             if (cold and (required is None or name in required)) or (online and check_access):
                 try:
                     probe = await self.request(torrent_endpoint(name) + "?limit=1")
-                    self._page(probe)
+                    self._page(_json(probe))
                     online = True
                     check_access = False
                 except _Unavailable:
@@ -195,8 +195,7 @@ class Qui:
         return (running, found), healthy
 
     @staticmethod
-    def _page(response: httpx.Response) -> tuple[list[dict[str, Any]], int, bool | None]:
-        data = _json(response)
+    def _page(data: dict[str, Any] | list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, bool | None]:
         if not isinstance(data, dict) or data.get("exprError") or data.get("partialResults") or "torrents" not in data:
             raise RouteHold("Invalid Qui inventory.")
         total, batch, more = data.get("total"), data["torrents"], data.get("hasMore")
@@ -212,17 +211,29 @@ class Qui:
             raise RouteHold("Invalid Qui inventory.")
         return batch, total, more
 
-    async def torrents(self, root: str, infohash: str = "") -> list[dict[str, Any]]:
+    async def torrents(self, root: str, infohash: str = "", *, owner_path: str = "") -> list[dict[str, Any]]:
         query = "limit=2000&sort=added_on&order=asc"
         if infohash:
             query += "&" + urlencode({"filters": json.dumps({"hashes": [infohash.lower()]})})
+        elif owner_path.startswith("/") and not owner_path.startswith("//") and len(owner_path.encode()) <= 512:
+            # Return a superset of owners(). Keep empty or noncanonical paths for
+            # local normalization, including torrents without a content path.
+            anchor = json.dumps(owner_path.rstrip("/") + "/", ensure_ascii=False)
+            expr = (
+                f"{anchor} startsWith ContentPath"
+                + r' || ContentPath == "" || ContentPath contains "\\" || ContentPath contains "//" || ContentPath contains "/./" || ContentPath endsWith "/."'
+            )
+            query += "&" + urlencode({"filters": json.dumps({"expr": expr})})
         # New additions normally sort last. Restart once if the pages drift.
         for _ in range(2):
             rows: list[dict[str, Any]] = []
             expected = None
             page = 0
             while True:
-                batch, total, more = self._page(await self.request(f"{root}?page={page}&{query}"))
+                data = _json(await self.request(f"{root}?page={page}&{query}"))
+                if owner_path and isinstance(data, dict) and data.get("exprError") and not data.get("partialResults"):
+                    return await self.torrents(root)
+                batch, total, more = self._page(data)
                 if expected is not None and total != expected:
                     break
                 expected = total

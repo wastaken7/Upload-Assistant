@@ -260,3 +260,22 @@ async def test_access_change_invalidates_discovery_and_does_not_replay_add(conne
         assert not isinstance(exc.value, qui.AmbiguousAdd)
         assert not (await client.discover(cached=True))[1]
     assert posts == 1
+
+
+@pytest.mark.asyncio
+async def test_owner_filter_escapes_paths_and_falls_back_if_unsupported(connect):
+    requests = []
+
+    def server(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, json={"exprError": "unsupported", "torrents": [], "total": 0})
+        return httpx.Response(200, json={"torrents": [{"hash": HASH}], "total": 1})
+
+    client = connect(server)
+    path = '/media/Film "one".mkv'
+    async with client.http:
+        assert await client.torrents(ROOT, owner_path=path) == [{"hash": HASH}]
+    expr = json.loads(requests[0].url.params["filters"])["expr"]
+    assert expr.startswith(json.dumps(path + "/") + " startsWith ContentPath")
+    assert len(requests) == 2 and "filters" not in requests[1].url.params

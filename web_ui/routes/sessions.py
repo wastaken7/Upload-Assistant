@@ -15,8 +15,11 @@ import traceback
 from pathlib import Path
 from typing import cast
 
+from src.meta import Meta
+from src.torrent_clients.qui import RouteHold, torrent_endpoint
 from src.webui_events import GUI_ITEM_POSITION_ENV, GUI_RETRY_TRACKERS_ENV
 from src.webui_paths import MAX_UPLOAD_PATHS, QUEUE_ENV, QUEUE_HASH_ENV, ROOTS_ENV, InspectedDirectories
+from web_ui import config_store
 from web_ui import context as context_mod
 from web_ui import paths as paths_mod
 from web_ui import processes as processes_mod
@@ -731,8 +734,20 @@ def retry_session_trackers():
     session_id = str(data.get("session_id", "")).strip()
     item = data.get("item", 1)
     client = data.get("client")
-    if client is not None and (not isinstance(client, str) or not re.fullmatch(r"qui:[1-9][0-9]{0,17}|[A-Za-z0-9][A-Za-z0-9_-]{0,63}", client)):
-        return jsonify({"error": "Invalid retry client", "success": False}), 400
+    if client is not None:
+        names = Meta(client=client).requested_clients() if isinstance(client, str) else None
+        try:
+            if not names or any(n.startswith("-") or not n.isprintable() for n in names):
+                raise ValueError
+            named = {n for n in names if not n.startswith("qui:")}
+            if named and not named.issubset(config_store.configured_client_names()):
+                raise ValueError
+            for name in names:
+                if name.startswith("qui:"):
+                    torrent_endpoint(name)
+            client = ",".join(names)
+        except ValueError, RouteHold:
+            return jsonify({"error": "Invalid retry client", "success": False}), 400
     raw_trackers = data.get("trackers")
     if not session_id:
         return jsonify({"error": "Missing session_id", "success": False}), 400

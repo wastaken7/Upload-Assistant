@@ -901,6 +901,12 @@ def _extract_example_metadata(example_path: Path) -> tuple[dict[str, list[str]],
     return comment_map, subsection_map
 
 
+def configured_client_names() -> list[str]:
+    user = _load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+    example = _load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
+    return _configured_torrent_client_names(user, example)
+
+
 def _configured_torrent_client_names(
     user_config: Mapping[str, Any],
     example_config: Mapping[str, Any],

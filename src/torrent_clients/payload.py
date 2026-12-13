@@ -8,6 +8,7 @@ from typing import Any
 
 from torf import TorfError, Torrent
 
+from src.media_extensions import VIDEO_EXTENSIONS
 from src.meta import Meta
 from src.torrent_clients.existing_content import join_client_path, match_content_layout, select_candidates, torrent_file_entries
 from src.torrent_clients.path_utils import clean, coerce_str_list, single_file_content_path, tracker_directory
@@ -27,7 +28,10 @@ def safe_relative(name: str) -> bool:
         bool(name)
         and not PureWindowsPath(name).anchor
         and "\\" not in name
-        and all(part not in ("", ".", "..") and ":" not in part and part.rstrip(" .") == part for part in name.split("/"))
+        and "\x00" not in name
+        and all(
+            part not in ("", ".", "..") and not PureWindowsPath(part).drive and (os.name != "nt" or (":" not in part and part.rstrip(" .") == part)) for part in name.split("/")
+        )
     )
 
 
@@ -69,7 +73,9 @@ class Payload:
                     local = Path(match)
             if local in used or not local.is_file() or local.stat().st_size != size:
                 raise RouteHold("Missing or mismatched payload file. Check the source path and layout.")
-            if not local.resolve().is_relative_to(boundary) and local not in selected:
+            # UA's own multifile manifest includes subtitles and disc metadata
+            # missing from the video-only selection. Tracker paths remain untrusted.
+            if (cross or not multi or local.suffix.casefold() in VIDEO_EXTENSIONS) and not local.resolve().is_relative_to(boundary) and local not in selected:
                 raise RouteHold("External library links must be in the selected file list.")
             used.add(local)
             files.append((local, name, size))
@@ -110,7 +116,7 @@ class Payload:
     def link_directory(self, client: dict[str, Any], tracker: str, folder: str) -> Path:
         hard = client["linking"] == "hardlink"
         roots = coerce_str_list(client.get("linked_folder"))
-        base = next((Path(p) for p in roots if Path(p).is_dir() and (not hard or Path(p).stat().st_dev == self.root.stat().st_dev)), None)
+        base = next((Path(p) for p in roots if Path(p).is_dir() and (not hard or Path(p).stat().st_dev == self.files[0][0].stat().st_dev)), None)
         if not base:
             raise RouteHold("No suitable link directory. Copy fallback is disabled.")
         try:
@@ -119,7 +125,7 @@ class Payload:
             raise RouteHold("Invalid tracker link directory.") from None
 
     async def links(self, dest: Path, hard: bool) -> None:
-        plan = [(src, dest / name) for src, name, _ in self.files]
+        plan = await asyncio.to_thread(lambda: [(src.resolve(strict=True) if hard else src, dest / name) for src, name, _ in self.files])
 
         def confirmed() -> bool:
             return all(dst.exists() and dst.samefile(src) for src, dst in plan)
