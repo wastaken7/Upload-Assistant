@@ -507,6 +507,7 @@ class Meta:
     season_pack_exists: bool = False
     season_pack_id: int | str | None = None
     season_pack_incomplete: bool = False
+    season_pack_missing_episodes: list[str] = field(default_factory=list[str])
     season_pack_link: str | None = None
     season_pack_name: str = ""
     saved_ids: dict[str, str] = field(default_factory=dict[str, str])
