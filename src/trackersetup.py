@@ -78,6 +78,7 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "AITHER": "unit3d_api",
     "ALPHARATIO": "cookies",
     "AMIGOSSHARE": "other_api",
+    "ANIMECOVE": "unit3d_api",
     "ANTHELION": "other_api",
     "ASIANCINEMA": "unit3d_api",
     "AVISTAZ": "cookies",
@@ -498,7 +499,7 @@ class TrackerSetup:
         if "taoe" in group_tags:
             group_tags = "taoe"
 
-        if tracker.upper() in ("AITHER", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
+        if tracker.upper() in ("AITHER", "ANIMECOVE", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
             file_path = await self.get_banned_groups(meta, tracker)
             if file_path == "empty":
                 logger.info(f"[bold red]No banned groups found for '{tracker}'.")
@@ -1197,6 +1198,7 @@ tracker_class_map: Any = LazyTrackerDict(
         "AITHER": ("src.trackers.UNIT3D.aither", "Aither"),
         "ALPHARATIO": ("src.trackers.GAZELLE.alpharatio", "AlphaRatio"),
         "AMIGOSSHARE": ("src.trackers.amigosshare", "AmigosShare"),
+        "ANIMECOVE": ("src.trackers.UNIT3D.animecove", "AnimeCove"),
         "ANTHELION": ("src.trackers.GAZELLE.anthelion", "Anthelion"),
         "ASIANCINEMA": ("src.trackers.UNIT3D.asiancinema", "AsianCinema"),
         "AVISTAZ": ("src.trackers.AVISTAZ.avistaz", "AvistaZ"),
