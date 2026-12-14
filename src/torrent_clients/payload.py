@@ -213,7 +213,7 @@ async def existing_placement(target: Target, rows: list[dict[str, Any]], torrent
 
 async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool, verified: bool = False) -> None:
     """Never start a missing, checking, relocated or incomplete torrent."""
-    requested_check = False
+    next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
     budget = window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
     delay = 1
@@ -241,12 +241,18 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             elif state in {"stoppedDL", "pausedDL"}:
                 if saw_checking and row.get("progress", 0) < 1:
                     raise RouteHold("Client verification failed. Check the stopped torrent and payload.")
-                if not verified and not requested_check and not saw_checking:
-                    await target.action(torrent.infohash, recheck=True)
-                    requested_check = True
-                    # A queued HDD recheck can remain stopped for minutes.
-                    # Give the actual check its own size-based budget on start.
-                    budget = 15 * 60
+                if next_probe is None:
+                    if not verified and not saw_checking:
+                        await target.action(torrent.infohash, recheck=True)
+                        budget = 15 * 60
+                    # Allow Qui to catch up. A skipped check has no queue to wait for.
+                    next_probe = elapsed + 45
+                elif elapsed >= next_probe:
+                    if verified or not await target.has_active_checks():
+                        break
+                    # Keep waiting behind other HDD checks without polling the
+                    # whole queue on every exact-hash refresh.
+                    next_probe = elapsed + 60
         elif elapsed >= 60:
             break
         await asyncio.sleep(delay)

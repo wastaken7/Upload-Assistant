@@ -209,14 +209,14 @@ async def verified_source(target: Target, torrent: Torrent, save: str, layout: s
         return ""
     elif not rows:
         try:
-            rows = await target.native.torrents(target.root, owner_path=anchor, probe_only=True)
+            rows = await target.native.torrents(target.root, owner_path=anchor, probe_size=torrent.size)
         except RouteHold:
             return ""
     for row in rows:
         h = row["hash"]
         if h.lower() == torrent.infohash:
             raise RouteHold("The torrent appeared during verification. Retry to confirm its location.")
-        if not manual_placement(row, save) or not complete(row):
+        if row.get("total_size", torrent.size) != torrent.size or not manual_placement(row, save) or not complete(row):
             continue
         try:
             files = await target.source_files(h)
@@ -356,9 +356,9 @@ async def inject(
                 # cancellation. Once proven, sibling adds can proceed concurrently.
                 gate = await stack.enter_async_context(AsyncExitStack())
                 lock = release_routing_lock(meta, b"".join(proof))
-                waited = lock.locked()
+                generation = lock.generation
                 await gate.enter_async_context(lock)
-                if waited:
+                if generation != lock.generation:
                     selected, kind, rows, sources = await inspect_route()
                     if (selected, kind) != (name, media):
                         raise RouteHold("Destination changed during verification.")

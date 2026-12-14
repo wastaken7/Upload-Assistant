@@ -51,6 +51,21 @@ class Target:
             raise RouteHold("Could not verify client inventory.")
         return [row for row in cast(list[dict[str, Any]], rows) if not infohash or row["hash"].lower() == infohash.lower()]
 
+    async def has_active_checks(self) -> bool:
+        if self.native:
+            rows = await self.native.probe(self.root, 'State == "checkingDL" || State == "checkingUP" || State == "checkingResumeData"', limit=1)
+        elif self.access:
+            rows = await self.clients._qbit_read(
+                self.access,
+                "/api/v2/torrents/info",
+                {"filter": "checking", "limit": "1"},
+                lambda qbt: qbt.torrents_info(status_filter="checking", limit=1),
+                "check recheck queue",
+            )
+        else:
+            raise RouteHold("Destination unavailable.")
+        return bool(rows and rows[0].get("state") in {"checkingDL", "checkingUP", "checkingResumeData"})
+
     async def files(self, infohash: str) -> list[dict[str, Any]]:
         if not re.fullmatch(r"[\da-fA-F]{40}|[\da-fA-F]{64}", infohash):
             raise RouteHold("Invalid torrent hash in inventory.")

@@ -133,6 +133,13 @@ class Server:
         if hashes:
             rows = [r for r in rows if r["hash"].lower() in hashes]
         query = request.url.params
+        if "expr" in filters:
+            if "TotalSize ==" in filters["expr"]:
+                rows = [r for r in rows if r.get("total_size", self.torrent.size) == self.torrent.size]
+            if "checkingDL" in filters["expr"]:
+                assert query["limit"] == "1"
+                rows = [r for r in rows if r["state"].startswith("checking")]
+            rows = sorted(rows, key=lambda row: row["added_on"], reverse=query.get("order") == "desc")
         assert "search" not in query
         limit = int(query["limit"])
         start = int(query["page"]) * limit
@@ -941,11 +948,13 @@ async def test_cold_source_proof(job, server, change):
 async def test_queued_hdd_check(job, server):
     target = AsyncMock()
     stopped = [{**server.row(), "state": "stoppedDL", "progress": 0}]
+    target.has_active_checks.return_value = True
     target.inventory.side_effect = [stopped] * 18 + [[{**server.row(), "state": "checkingDL", "progress": 0.2}], [server.row()]]
     target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
     with patch("src.torrent_clients.payload.asyncio.sleep", new=AsyncMock()) as sleep:
         await verify_add(target, job[2], "/films", "Original", False, existing=False)
     assert sum(call.args[0] for call in sleep.await_args_list) >= 120
+    assert target.has_active_checks.await_count == 2
     assert [call.kwargs for call in target.action.await_args_list] == [{"recheck": True}, {"recheck": False}]
 
 
@@ -955,9 +964,13 @@ async def test_accepted_timeout_recovery(job, server, cross):
     clients, meta, torrent = job
     server.recheck = True
     key = "TEST/cross" if cross else "TEST/normal"
-    with patch.object(Qui, "action", new=AsyncMock()) as action, patch("asyncio.sleep", new=AsyncMock()) as sleep, pytest.raises(RouteHold, match="pending"):
+
+    async def queued(*_args):
+        server.rows[7].append({**server.row(), "hash": "a" * 40, "state": "checkingDL", "progress": 0.1})
+
+    with patch.object(Qui, "action", side_effect=queued) as action, patch("asyncio.sleep", new=AsyncMock()) as sleep, pytest.raises(RouteHold, match="pending"):
         await inject(clients, meta, "TEST", cross, torrent, None)
-    assert 120 <= sum(call.args[0] for call in sleep.await_args_list) <= 3600
+    assert 900 <= sum(call.args[0] for call in sleep.await_args_list) <= 910
     action.assert_awaited_once()
     assert json.loads(snapshot(meta).read_text())["intents"][key]["accepted"] is True
     server.rows[7] = [server.row()]
@@ -1074,3 +1087,102 @@ async def test_disk_change_during_source_proof_blocks_submission(job, server):
     with patch.object(Qui, "export", export), pytest.raises(RouteHold, match="Payload changed"):
         await inject(clients, meta, "TEST", False, torrent, None)
     assert not server.posts
+
+
+@pytest.mark.asyncio
+async def test_shared_folder_probe_finds_newer_matching_source(job, server):
+    clients, meta, torrent = job
+    source = variant(torrent, "source")
+    server.export_data = source.dump()
+    folder = {**server.row(), "content_path": "/films", "total_size": torrent.size + 1}
+    server.rows[7] = [{**folder, "hash": f"{n:040x}", "added_on": n} for n in range(40)]
+    server.rows[7].append({**folder, "hash": source.infohash, "added_on": 41, "total_size": torrent.size})
+    assert await inject(clients, meta, "TEST", False, torrent, None)
+    assert checks(server) == [False]
+    assert server.file_reads == [source.infohash, torrent.infohash]
+    assert server.exports == 1
+    probes = [q["expr"] for _, q in server.queries if "expr" in q]
+    assert len(probes) == 1
+    assert f"!AutoManaged && Progress == 1 && AmountLeft == 0 && TotalSize == {torrent.size}" in probes[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("state", ["stoppedDL", "pausedDL"])
+async def test_stuck_incomplete_add_on_idle_instance(job, server, verified, state):
+    from src.torrent_clients.routed_qbit import Target
+
+    clients, _, torrent = job
+    server.rows[7] = [{**server.row(), "progress": 0, "state": state}]
+    qui = Qui(clients.config["TORRENT_ROUTING"])
+    target = Target("qui:7", clients, native=qui)
+    large = MagicMock(infohash=torrent.infohash, size=37 * 1024**3)
+    async with qui.http:
+        with patch.object(qui, "action", new=AsyncMock()) as action, patch("asyncio.sleep", new=AsyncMock()) as sleep, pytest.raises(RouteHold):
+            await verify_add(target, large, "/films", "Original", False, verified=verified, existing=False)
+    assert 30 <= sum(call.args[0] for call in sleep.await_args_list) <= 60
+    assert sleep.await_count <= 10
+    assert action.await_count == int(not verified)
+    assert sum("expr" in q for _, q in server.queries) == int(not verified)
+    assert all(q for _, q in server.queries)
+
+
+@pytest.mark.asyncio
+async def test_handover_arrival_rechecks_competing_owner(job, server):
+    from src.release_locks import release_routing_lock
+
+    clients, meta, torrent = job
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    cards["qui:8"] = {"types": {"TV": {}}, "defaults": cards["qui:7"]["defaults"]}
+    server.instances.append({"id": 8, "name": "TV", "connected": True})
+    lock = release_routing_lock(meta, b"handover")
+    await lock.acquire()
+
+    async def queued_owner():
+        async with lock:
+            server.rows[8] = [{**server.row(), "hash": "a" * 40}]
+
+    queued = asyncio.create_task(queued_owner())
+    await asyncio.sleep(0)
+
+    def handover(*_args):
+        # A waiter has been woken but hasn't resumed yet. A new arrival must
+        # queue behind it even though asyncio reports an unlocked lock.
+        lock.release()
+        assert not lock.locked()
+        return lock
+
+    with patch("src.torrent_clients.injection.release_routing_lock", handover), pytest.raises(RouteHold, match="ownership"):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    await queued
+    assert not server.posts
+    assert sum(number == 8 for number, _ in server.queries) == 2
+
+
+@pytest.mark.asyncio
+async def test_wrong_size_probe_result_never_reads_files(job, server):
+    clients, meta, torrent = job
+    wrong = {**server.row(), "hash": "b" * 40, "total_size": torrent.size + 1}
+    server.rows[7] = [wrong]
+    with patch.object(Qui, "probe", return_value=[wrong]):
+        assert await inject(clients, meta, "TEST", False, torrent, None)
+    assert checks(server) == [True]
+    assert server.file_reads == [torrent.infohash]
+    assert server.exports == 0
+
+
+@pytest.mark.asyncio
+async def test_named_client_queue_probes_are_filtered_and_limited(job):
+    from src.torrent_clients.routed_qbit import Target
+
+    qbt = MagicMock()
+    qbt.torrents_info.return_value = [{"state": "checkingUP"}]
+    direct = Target("named", job[0], access=QbitAccess({}, qbt_client=qbt))
+    assert await direct.has_active_checks()
+    qbt.torrents_info.assert_called_once_with(status_filter="checking", limit=1)
+
+    proxy = AsyncMock()
+    proxy.get.return_value = httpx.Response(200, json=[])
+    proxied = Target("named", job[0], access=QbitAccess({}, "https://proxy.invalid", proxy))
+    assert not await proxied.has_active_checks()
+    proxy.get.assert_awaited_once_with("https://proxy.invalid/api/v2/torrents/info", params={"filter": "checking", "limit": "1"})

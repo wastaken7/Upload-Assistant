@@ -287,7 +287,9 @@ async def test_optional_owner_probe_never_scans_inventory(connect):
 
     def server(request):
         requests.append(request)
-        assert "expr" in json.loads(request.url.params["filters"])
+        expr = json.loads(request.url.params["filters"])["expr"]
+        assert "TotalSize == 1234 && (" in expr and expr.endswith(")")
+        assert request.url.params["order"] == "desc" and request.url.params["limit"] == "32"
         if len(requests) == 1:
             return httpx.Response(200, json={"exprError": "unsupported", "torrents": [], "total": 0})
         return httpx.Response(200, json={"torrents": [{"hash": HASH}], "total": 54000, "hasMore": True})
@@ -295,8 +297,8 @@ async def test_optional_owner_probe_never_scans_inventory(connect):
     client = connect(server)
     async with client.http:
         for path in ("", "Z:/file", "//unc/share", "/" + "a" * 512):
-            assert not await client.torrents(ROOT, owner_path=path, probe_only=True)
+            assert not await client.torrents(ROOT, owner_path=path, probe_size=1234)
         with pytest.raises(RouteHold):
-            await client.torrents(ROOT, owner_path="/media/file", probe_only=True)
-        assert await client.torrents(ROOT, owner_path="/media/file", probe_only=True) == [{"hash": HASH}]
+            await client.torrents(ROOT, owner_path="/media/file", probe_size=1234)
+        assert await client.torrents(ROOT, owner_path="/media/file", probe_size=1234) == [{"hash": HASH}]
     assert len(requests) == 2
