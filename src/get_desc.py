@@ -2016,11 +2016,14 @@ class DescriptionBuilder:
         audio_spectrogram_section = await self.get_audio_spectrogram_section(meta) if audio_spectrogram else ""
         dynamic_hdr_plot_section = await self.get_dynamic_hdr_plot_section(meta) if dynamic_hdr_plot else ""
 
-        discs_and_screenshots = screenshot_section or ""
-        if screenshots and screenshot_section is None:
-            discs_and_screenshots = await self._handle_discs_and_screenshots(
-                meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo, image_host_mapping=image_host_mapping, main_screenshots=main_screenshots
-            )
+        discs_and_screenshots = ""
+        if screenshots:
+            if screenshot_section is None:
+                discs_and_screenshots = await self._handle_discs_and_screenshots(
+                    meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo, image_host_mapping=image_host_mapping, main_screenshots=main_screenshots
+                )
+            else:
+                discs_and_screenshots = await self._merge_screenshot_section_with_discs(meta, screenshot_section, disc_bdinfo=disc_bdinfo)
         if self._get_bool_config("hide_screenshot_header_if_only_section", True, meta):
             image_sections = [
                 (menu_section, await self.menu_screenshot_header(meta) if menu_section else ""),
@@ -2164,6 +2167,79 @@ class DescriptionBuilder:
                 f"[spoiler={Path(disc['ifo']).name}][code]{disc['ifo_mi']}[/code][/spoiler]",
             ]
         return []
+
+    async def _read_bd_summary_file(self, meta: Meta, disc_index: int, playlist_index: int = 0) -> str:
+        if not meta.base_dir or not meta.uuid:
+            return ""
+        suffix = f"_{playlist_index}" if playlist_index > 0 else ""
+        summary_path = Path(meta.base_dir) / "tmp" / meta.uuid / f"BD_SUMMARY_{disc_index:02d}{suffix}.txt"
+        if not await self.common.path_exists(str(summary_path)):
+            return ""
+        async with aiofiles.open(summary_path, encoding="utf-8", errors="replace") as f:
+            return (await f.read()).strip()
+
+    async def _merge_screenshot_section_with_discs(self, meta: Meta, screenshot_section: str, *, disc_bdinfo: bool = True) -> str:
+        """Preserve disc MediaInfo/BDInfo sections when a tracker supplies its own screenshot gallery."""
+        before: list[str] = []
+        after: list[str] = []
+        discs = meta.discs or []
+
+        if len(discs) == 1:
+            each = discs[0]
+            if each.get("type") == "DVD" and each.get("vob") and each.get("vob_mi"):
+                before.append(f"[center][spoiler={Path(each['vob']).name}][code]{each['vob_mi']}[/code][/spoiler][/center]")
+            elif each.get("type") == "BDMV" and disc_bdinfo:
+                bdinfo_keys = [key for key in each if key.startswith("bdinfo")]
+                for i, key in enumerate(bdinfo_keys[1:], start=1):
+                    bdinfo: object = each[key]
+                    edition = str(cast(dict[str, Any], bdinfo).get("edition", "Unknown Edition")) if isinstance(bdinfo, dict) else "Unknown Edition"
+                    summary = str(each.get(f"summary_{i}") or "").strip() or await self._read_bd_summary_file(meta, 0, i)
+                    if summary:
+                        after.append(f"[center][spoiler={edition}][code]{summary}[/code][/spoiler][/center]")
+        elif len(discs) > 1:
+            first = discs[0]
+            if first.get("type") == "DVD" and first.get("vob") and first.get("vob_mi") and first.get("ifo") and first.get("ifo_mi"):
+                inner: list[str] = []
+                self._append_disc_mediainfo(inner, first, disc_bdinfo)
+                if block := "".join(inner).strip():
+                    before.append(f"[center]{block}[/center]")
+            for i, each in enumerate(discs[1:], start=1):
+                disc_type = each.get("type")
+                disc_entry: dict[str, Any]
+                if disc_type == "BDMV":
+                    if not disc_bdinfo:
+                        continue
+                    summary = str(each.get("summary") or "").strip() or await self._read_bd_summary_file(meta, i)
+                    if not summary:
+                        continue
+                    disc_entry = {**each, "summary": summary}
+                elif disc_type == "DVD" and each.get("vob") and each.get("vob_mi") and each.get("ifo") and each.get("ifo_mi"):
+                    disc_entry = each
+                else:
+                    continue
+                inner = []
+                self._append_disc_mediainfo(inner, disc_entry, disc_bdinfo)
+                if block := "".join(inner).strip():
+                    after.append(f"[center]{block}[/center]")
+
+        if meta.is_disc == "BDMV" and disc_bdinfo and meta.base_dir and meta.uuid:
+            tmp_dir = Path(meta.base_dir) / "tmp" / meta.uuid
+            if tmp_dir.is_dir():
+                min_index = max(1, len(discs))
+                extra_indices = sorted(
+                    int(match.group(1))
+                    for path in tmp_dir.iterdir()
+                    if path.is_file() and (match := re.fullmatch(r"BD_SUMMARY_(\d{2})\.txt", path.name)) and int(match.group(1)) >= min_index
+                )
+                for disc_idx in extra_indices:
+                    summary = await self._read_bd_summary_file(meta, disc_idx)
+                    if summary:
+                        inner = []
+                        self._append_disc_mediainfo(inner, {"type": "BDMV", "name": f"Disc {disc_idx + 1}", "summary": summary}, disc_bdinfo)
+                        if block := "".join(inner).strip():
+                            after.append(f"[center]{block}[/center]")
+
+        return "\n\n".join(part for part in (*before, screenshot_section, *after) if part.strip())
 
     def _append_disc_mediainfo(self, desc_parts: list[str], disc: dict[str, Any], bdinfo: bool = True) -> None:
         if disc["type"] == "BDMV" and not bdinfo:

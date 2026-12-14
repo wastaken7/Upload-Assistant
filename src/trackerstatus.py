@@ -62,7 +62,8 @@ class TrackerStatusManager:
         if result:
             return True
 
-        if not getattr(tracker, "strict_upload_checks", False) and is_interactive(meta) and not sys.stdin.closed:
+        allow_override = not getattr(tracker, "strict_upload_checks", False) or bool(getattr(tracker, "last_check_overridable", False))
+        if allow_override and is_interactive(meta) and not sys.stdin.closed:
             try:
                 with webui_events.prompt_context(
                     tracker=tracker_name,

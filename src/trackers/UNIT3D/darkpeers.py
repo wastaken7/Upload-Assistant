@@ -56,8 +56,8 @@ _TYPE_IDS = {
 _SCREENSHOT_COUNT = range(3, 7)
 _SCREENSHOT_WIDTH = 350
 _ARCHIVE_EXTENSIONS = {".rar", ".zip", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".tbz2", ".txz"}
-_ARCHIVE_VOLUME = re.compile(r"\.(?:[rz]\d{2,3}|(?:rar|zip|7z)\.\d+)$", re.IGNORECASE)
-_RAR_VOLUME = re.compile(r"\.(?:rar|r\d{2,3})$", re.IGNORECASE)
+_ARCHIVE_VOLUME = re.compile(r"\.(?:[r-z]\d{2,3}|(?:rar|zip|7z)\.\d+)$", re.IGNORECASE)
+_RAR_VOLUME = re.compile(r"\.(?:rar|[r-z]\d{2,3})$", re.IGNORECASE)
 _REPACK = re.compile(r"(?:^|[ ._\-])repack\d*(?=$|[ ._\-])", re.IGNORECASE)
 _SEASON = re.compile(r"(?<![a-z0-9])(?<!\baws[ ._-])(?:s|season[ ._-]*)(\d{1,2})(?=e\d|[^a-z0-9]|$)", re.IGNORECASE)
 _EPISODE_RANGE = re.compile(r"(?<![a-z0-9])(?:s\d{1,2})?e\d{1,4}(?:e\d|[._ ]*-[._ ]*e\d|(?:-|[._ ]*to[._ ]*)e?\d{1,4}(?![a-z0-9]))", re.IGNORECASE)
@@ -162,6 +162,7 @@ class DarkPeers(UNIT3D):
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config, tracker_name="DARKPEERS")
+        self.last_check_overridable = False
 
     @staticmethod
     def _category(meta: Meta) -> str:
@@ -208,6 +209,7 @@ class DarkPeers(UNIT3D):
         return "[center]" + "\n".join(screenshots) + "[/center]"
 
     async def get_additional_checks(self, meta: Meta) -> bool:
+        self.last_check_overridable = False
         category = self._category(meta)
         if meta.pre_release:
             return self._reject("does not allow prerelease content.")
@@ -238,15 +240,13 @@ class DarkPeers(UNIT3D):
                 return False
             if meta.hardcoded_subs:
                 return self._reject("does not allow Movies or TV releases with hardcoded subtitles.")
-            if not await self.validate_video_resolution(meta):
-                return False
             if not meta.is_disc and any(path.suffix.casefold() not in VIDEO_EXTENSIONS for path in files):
                 return self._reject("requires video files only. Submit subtitles and NFOs separately.")
             if meta.keep_folder and not meta.is_disc and (category == "MOVIE" or not meta.tv_pack):
                 return self._reject("does not allow an individual video file in an unnecessary folder.")
-
-        if category == "TV":
-            return await self.validate_tv_scope(meta)
+            if category == "TV" and not await self.validate_tv_scope(meta):
+                return False
+            return await self.validate_video_resolution(meta)
         if category == "BOOK":
             return await self.validate_book(meta)
         if category == "MUSIC":
@@ -374,12 +374,11 @@ class DarkPeers(UNIT3D):
         if resolution in allowed:
             return True
         if resolution == "360p":
-            return self._reject("only permits 360p when no official higher-resolution release exists.")
+            return self._confirm("only permits 360p when no official higher-resolution release exists.")
         # Odd resolutions like 540p go up as Other. 1440p maps to 1080p, so it's still rejected.
         if resolution and resolution.upper() != "OTHER" and (await self.get_resolution_id(meta))["resolution_id"] == "10":
             return True
-        logger.info(f"{self.tracker}: [bold red]does not support {resolution or 'an unknown'} video resolution. Skipping upload.")
-        return False
+        return self._reject(f"does not support {resolution or 'an unknown'} video resolution. Skipping upload.")
 
     @staticmethod
     def _is_archive(path: Path) -> bool:
@@ -439,14 +438,13 @@ class DarkPeers(UNIT3D):
         return self._reject("could not verify that the TV upload contains every episode of one season.")
 
     async def validate_book(self, meta: Meta) -> bool:
-        author = str(meta.author or meta.book_author or "").strip()
-        if not author:
-            return self._missing_required("author")
         format_name = self._book_format(meta)
         allowed = self._AUDIOBOOK_FORMATS if meta.audiobook else self._BOOK_FORMATS
         if format_name not in allowed:
-            logger.info(f"{self.tracker}: [bold red]does not support {format_name or 'an unspecified'} book format. Skipping upload.")
-            return False
+            return self._reject(f"does not support {format_name or 'an unspecified'} book format. Skipping upload.")
+        author = str(meta.author or meta.book_author or "").strip()
+        if not author:
+            return self._missing_required("author")
         identifier = self._book_identifier(meta)
         is_collection = len(meta.filelist or []) > 1 or "collection" in str(meta.name or "").casefold()
         if not identifier and not is_collection:
@@ -545,9 +543,17 @@ class DarkPeers(UNIT3D):
         return None
 
     def _missing_required(self, field: str) -> bool:
-        return self._reject(f"is missing required {field}; confirm it is present in the final description.")
+        return self._confirm(f"is missing required {field}; confirm it is present in the final description.")
+
+    def _confirm(self, message: str) -> bool:
+        """Fail a check that requires human confirmation in attended mode."""
+        self.last_check_overridable = True
+        logger.info(f"{self.tracker}: [bold yellow]{message}[/bold yellow]")
+        return False
 
     def _reject(self, message: str) -> bool:
+        """Fail a hard tracker rule that cannot be overridden in attended mode."""
+        self.last_check_overridable = False
         logger.info(f"{self.tracker}: [bold red]{message}[/bold red]")
         return False
 
@@ -637,10 +643,13 @@ class DarkPeers(UNIT3D):
         builder = DescriptionBuilder(self.tracker, self.config)
         screenshots = self._screenshots(meta, builder)
         description = data.get("description", "")
+        gallery = self._gallery(screenshots)
+        gallery_matches = re.findall(rf"(?:^|\r?\n)[ \t]*{re.escape(gallery)}[ \t]*(?=\r?\n|$)", description)
         if (
             len(screenshots) not in _SCREENSHOT_COUNT
-            or self._gallery(screenshots) not in description
-            or description.casefold().count(f"[img={_SCREENSHOT_WIDTH}]") != len(screenshots)
+            or len(gallery_matches) != 1
+            or gallery.casefold().count(f"[img={_SCREENSHOT_WIDTH}]") != len(screenshots)
+            or len(re.findall(r"\[img\b", gallery, re.IGNORECASE)) != len(screenshots)
             or any(description.count(screenshot) != 1 for screenshot in screenshots)
         ):
             return "Movies and TV uploads require 3-6 distinct screenshots at 350 px."

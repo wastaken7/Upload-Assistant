@@ -193,6 +193,7 @@ async def test_darkpeers_does_not_allow_attended_overrides(monkeypatch, tmp_path
         {"resolution": "1440p"},
         {"filelist": ["Film.mkv", "Film.srt"]},
         {"filelist": ["Film.part01.rar"]},
+        {"filelist": ["Film.s00"]},
         {"category": "BOOK", "type": "EPUB", "filelist": ["Book.zip.001"]},
     ],
 )
@@ -253,6 +254,7 @@ def test_darkpeers_book_language_is_unrestricted_but_author_is_required_unattend
     ("category", "name", "files", "scene", "allowed"),
     [
         ("GAME", "Game-Original", ["release.r00", "release.rar"], True, True),
+        ("GAME", "Game-Original", ["release.rar", "release.r00", "release.s00", "release.s01"], True, True),
         ("GAME", "Game-Original", ["release.rar", "setup.exe"], True, False),
         ("GAME", "Game-Original", ["release.rar"], False, False),
         ("GAME", "Game.REPACK-Original", ["release.rar"], True, False),
@@ -495,3 +497,144 @@ async def test_darkpeers_gallery_precedes_both_signatures(tmp_path):
     description = data["description"]
     assert description.rindex("[img=350]") < description.index("Custom footer") < description.index("UA footer")
     assert adapter.validate_upload_payload(meta, data, _torrent(tmp_path, ["Film.mkv"]).read_bytes()) is None
+
+
+@pytest.mark.asyncio
+async def test_darkpeers_multi_disc_bdmv_preserves_later_bdinfo_and_gallery(tmp_path):
+    upload_dir = tmp_path / "tmp" / "multidisc"
+    upload_dir.mkdir(parents=True)
+    summary_0 = "Disc Title: Example Film Disc 1\nPlaylist: 00800.MPLS"
+    summary_1 = "Disc Title: Example Film Disc 2\nPlaylist: 00801.MPLS"
+    (upload_dir / "BD_SUMMARY_00.txt").write_text(summary_0, encoding="utf-8")
+    (upload_dir / "BD_SUMMARY_01.txt").write_text(summary_1, encoding="utf-8")
+
+    config = {"DEFAULT": {"tmdb_api": "test-key", "multiScreens": 2}, "TRACKERS": {"DARKPEERS": {}}}
+    adapter = DarkPeers(config)
+    meta = _video(
+        base_dir=str(tmp_path),
+        uuid="multidisc",
+        type="DISC",
+        is_disc="BDMV",
+        bdinfo={"label": "DISC_1"},
+        discs=[
+            {"type": "BDMV", "name": "Film.Disc1", "summary": summary_0},
+            {"type": "BDMV", "name": "Film.Disc2", "summary": summary_1},
+        ],
+        screens=3,
+        image_list=_images(3),
+        new_images_disc_1=[{"raw_url": "https://example.org/disc2.png", "web_url": "https://example.org/view/disc2"}],
+        filelist=[],
+    )
+    data = await adapter.get_data(meta, preview=True)
+    data.update(await adapter.get_bdinfo(meta))
+    data.update(await adapter.get_description(meta))
+
+    assert data["bdinfo"] == summary_0
+    assert summary_0 not in data["description"]
+    assert "[spoiler=Film.Disc2][code]" in data["description"]
+    assert summary_1 in data["description"]
+    assert "disc2.png" not in data["description"]
+    assert data["description"].count("[img=350]") == 3
+
+    torrent = _torrent(tmp_path, ["Disc1/BDMV/index.bdmv", "Disc2/BDMV/index.bdmv"]).read_bytes()
+    assert adapter.validate_upload_payload(meta, data, torrent) is None
+
+    # Also preserves BD_SUMMARY_01.txt from disk when disc summary is not preloaded in meta.discs.
+    meta_from_disk = _video(
+        base_dir=str(tmp_path),
+        uuid="multidisc",
+        type="DISC",
+        is_disc="BDMV",
+        bdinfo={"label": "DISC_1"},
+        discs=[{"type": "BDMV", "name": "Film.Disc1"}, {"type": "BDMV", "name": "Film.Disc2"}],
+        screens=3,
+        image_list=_images(3),
+        filelist=[],
+    )
+    disk_desc = (await adapter.get_description(meta_from_disk))["description"]
+    assert summary_1 in disk_desc
+    assert "[spoiler=Film.Disc2][code]" in disk_desc
+
+
+@pytest.mark.asyncio
+async def test_darkpeers_allows_non_gallery_350px_logo_cover_and_signature(tmp_path):
+    adapter = DarkPeers(
+        _config(
+            add_logo=True,
+            logo_size=350,
+            custom_signature="[center][img=350]https://example.org/sig.png[/img][/center]",
+        )
+    )
+    meta = _video(screens=3, image_list=_images(3), logo="https://example.org/logo.png")
+    data = await adapter.get_data(meta, preview=True)
+    data.update(await adapter.get_description(meta))
+    torrent = _torrent(tmp_path, ["Film.mkv"]).read_bytes()
+
+    assert "[img=350]https://example.org/logo.png[/img]" in data["description"]
+    assert "[img=350]https://example.org/sig.png[/img]" in data["description"]
+    assert data["description"].count("[img=350]") == 5
+    assert adapter.validate_upload_payload(meta, data, torrent) is None
+
+    cover = "[url=https://example.org/poster][img=350]https://example.org/poster.png[/img][/url]"
+    assert adapter.validate_upload_payload(meta, data | {"description": cover + "\n\n" + data["description"]}, torrent) is None
+
+    # Gallery tampering must still be rejected even with non-gallery [img=350] tags present.
+    gallery_extra = data["description"].replace(
+        "https://example.org/image/2.png[/img][/url][/center]",
+        "https://example.org/image/2.png[/img][/url]\n[url=https://example.org/extra][img=350]https://example.org/extra.png[/img][/url][/center]",
+    )
+    gallery_wrong_width = data["description"].replace("https://example.org/image/1.png", "X").replace("[img=350]X", "[img=500]https://example.org/image/1.png")
+    gallery_missing = data["description"].replace("\n[url=https://example.org/view/2][img=350]https://example.org/image/2.png[/img][/url]", "")
+    for bad_desc in (gallery_extra, gallery_wrong_width, gallery_missing):
+        assert adapter.validate_upload_payload(meta, data | {"description": bad_desc}, torrent)
+
+
+@pytest.mark.asyncio
+async def test_darkpeers_allows_attended_override_for_confirmation_checks_only(monkeypatch):
+    monkeypatch.setattr("src.trackerstatus.sys.stdin", SimpleNamespace(closed=False, isatty=lambda: False))
+    config = _config()
+    adapter = DarkPeers(config)
+    manager = TrackerStatusManager(config)
+
+    # Uncertain confirmation check (_missing_required): overridable in attended mode, blocked unattended.
+    book_missing_author = Meta(
+        category="BOOK",
+        name="Example.Book.EPUB",
+        publisher="Publisher",
+        type="EPUB",
+        isbn="978-0-123456-47-2",
+        unattended=False,
+    )
+    helper = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    assert await manager._run_additional_checks("DARKPEERS", adapter, book_missing_author, helper)
+    helper.prompt_yes_no.assert_awaited_once()
+
+    helper_unattended = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    book_missing_author.unattended = True
+    assert not await manager._run_additional_checks("DARKPEERS", adapter, book_missing_author, helper_unattended)
+    helper_unattended.prompt_yes_no.assert_not_called()
+
+    # RAR'd game missing installation instructions: overridable in attended mode.
+    game_missing_instructions = Meta(
+        category="GAME",
+        name="Game-Original",
+        platform="pc",
+        scene=True,
+        scene_nfo_file=Path("release.nfo"),
+        filelist=["release.rar", "release.r00", "release.s00"],
+        description="Game overview only.",
+        unattended=False,
+    )
+    helper_game = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    assert await manager._run_additional_checks("DARKPEERS", adapter, game_missing_instructions, helper_game)
+    helper_game.prompt_yes_no.assert_awaited_once()
+
+    # Hard check on the same adapter instance right after a soft check must NOT be overridable.
+    bad_book = Meta(category="BOOK", name="Bad.Book", type="EXE", unattended=False)
+    helper_hard = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    assert not await manager._run_additional_checks("DARKPEERS", adapter, bad_book, helper_hard)
+    helper_hard.prompt_yes_no.assert_not_called()
+
+    hard_video = _video(hardcoded_subs=True, unattended=False)
+    assert not await manager._run_additional_checks("DARKPEERS", adapter, hard_video, helper_hard)
+    helper_hard.prompt_yes_no.assert_not_called()
