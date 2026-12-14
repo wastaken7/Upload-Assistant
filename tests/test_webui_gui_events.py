@@ -676,3 +676,9 @@ def test_client_badge_matches_injection(gui_env, capsys):
     webui_events.begin_item("/media/Movie.mkv", 1, 1)
     webui_events.update_item(run_options={"client": "none,NONE"})
     assert _events(capsys.readouterr().out)[-1]["run_options"]["client_disabled"] is True
+
+
+def test_routing_hold_preserves_literal_client_name(gui_env, capsys):
+    webui_events.begin_item("/media/Movie.mkv", 1, 1)
+    webui_events.routing_hold("TEST", "[red]", "Check placement")
+    assert _events(capsys.readouterr().out)[-1]["routing_hold"]["client"] == "[red]"

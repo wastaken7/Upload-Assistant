@@ -917,7 +917,9 @@ def _configured_torrent_client_names(
     example_clients = _as_dict(example_config.get("TORRENT_CLIENTS")) or {}
     example_by_name = {str(name).casefold(): _as_dict(value) or {} for name, value in example_clients.items()}
 
-    referenced: set[str] = set()
+    routing = _as_dict(user_config.get("TORRENT_ROUTING")) or {}
+    cards = _as_dict(routing.get("instances")) or {}
+    referenced = {name.casefold() for name in cards if not name.startswith("qui:")}
     default_section = _as_dict(user_config.get("DEFAULT")) or {}
     for key in ("default_torrent_client", "injecting_client_list", "searching_client_list"):
         value = default_section.get(key)

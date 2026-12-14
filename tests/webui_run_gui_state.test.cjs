@@ -1209,5 +1209,10 @@ test("routing holds survive item updates without failing a tracker", () => {
   assert.equal(state.notices[0].item, 1);
   assert.match(state.notices[0].text, /qui:7.*Check placement/);
   assert.equal(state.notices[0].level, "warning");
-  assert.deepEqual(plain(getRetryableTrackers(state, 1)), []);
+  assert.equal(state.trackers["1:TEST"].status, "success");
+  const finished = selectRunGuiView(
+    reduceRunGuiEvent(state, { type: "exit", code: 0 }),
+  );
+  assert.equal(finished.finished, true);
+  assert.deepEqual(plain(getRetryableTrackers(finished, 1)), []);
 });

@@ -601,3 +601,17 @@ def test_discovery_timeout_has_retry_message(redaction_config, monkeypatch):
     body = {"action": "discover", "url": "https://qui.invalid", "api_key": "fixture"}
     data, status = _call("/api/config_routing", config_routes.config_routing, body)
     assert status == 400 and "retry" in data["error"]
+
+
+def test_routing_card_keeps_referenced_example_client_visible(redaction_config):
+    redaction_config.write_text(f"config = {EXAMPLE!r}\n", encoding="utf-8")
+
+    def named():
+        body, status = _call("/api/config_routing", config_routes.config_routing, {"action": "load"})
+        assert status == 200
+        return body["named"]
+
+    assert named() == []
+    draft = {"enabled": True, "instances": {"qbittorrent": {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    assert named() == ["qbittorrent"]

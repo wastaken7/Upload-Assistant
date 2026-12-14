@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -207,7 +208,18 @@ async def existing_placement(target: Target, rows: list[dict[str, Any]], torrent
     return None
 
 
-async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool, verified: bool = False, start_cross_seeds: bool = False) -> None:
+async def verify_add(
+    target: Target,
+    torrent: Torrent,
+    save: str,
+    layout: str,
+    cross: bool,
+    *,
+    existing: bool,
+    verified: bool = False,
+    start_cross_seeds: bool = False,
+    check_add: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> None:
     """Never start a missing, checking, relocated or incomplete torrent."""
     next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
@@ -224,6 +236,8 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             break
         if rows:
             row = rows[0]
+            if check_add:
+                await check_add(row)
             state = row["state"]
             if state in _PROBLEM_ADD_STATES or not manual_placement(row, save):
                 raise RouteHold("Client reported a different save path, automatic management or missing data.")
@@ -234,12 +248,14 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             elif complete(row):
                 if not matches_manifest(torrent, layout, await target.files(torrent.infohash)):
                     raise RouteHold("Actual client layout differs from the verified payload.")
-                if (not cross or start_cross_seeds) and not existing and state in {"stoppedUP", "pausedUP"}:
-                    latest = await target.inventory(torrent.infohash)
-                    if not latest or not manual_placement(latest[0], save) or not complete(latest[0]):
-                        raise RouteHold("Client placement or completion changed before start.")
-                    if latest[0]["state"] in {"stoppedUP", "pausedUP"}:
-                        await target.action(torrent.infohash, recheck=False)
+                latest = await target.inventory(torrent.infohash)
+                if not latest or not manual_placement(latest[0], save) or not complete(latest[0]):
+                    raise RouteHold("Client placement or completion changed during verification.")
+                if check_add:
+                    await check_add(latest[0])
+                stopped = {"stoppedUP", "pausedUP"}
+                if (not cross or start_cross_seeds) and not existing and state in stopped and latest[0]["state"] in stopped:
+                    await target.action(torrent.infohash, recheck=False)
                 return
             elif existing:
                 raise RouteHold("This hash already exists but is not verified complete. Check it in the client.")

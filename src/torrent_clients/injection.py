@@ -423,7 +423,34 @@ async def inject(
         if existing is not None and pending is not None and pending.get("accepted") is not True:
             raise RouteHold("Cannot attribute the unconfirmed add to UA. Verify and start it manually if appropriate.")
         ours = existing is None or (pending is not None and pending.get("accepted") is True)
-        await verify_add(target, torrent, save, layout, cross, existing=not ours, verified=verified, start_cross_seeds=client.get("start_cross_seeds", False))
+        # Bind the acknowledgement to the first client observation. Never use
+        # UA's clock or adopt an unobserved torrent on a later attempt.
+        added_on = pending.get("added_on") if existing is not None and pending else None
+
+        async def check_add(row: dict[str, Any]) -> None:
+            nonlocal added_on
+            observed = row.get("added_on")
+            if type(observed) is not int or observed <= 0:
+                raise RouteHold("Cannot verify the client addition time.")
+            if existing is None and added_on is None:
+                added_on = observed
+                await asyncio.to_thread(update_snapshot, meta, policy, lambda data: data["intents"][key].update(added_on=observed))
+            elif type(added_on) is not int or added_on != observed:
+                raise RouteHold("Cannot confirm the original addition. Check the torrent in the client.")
+
+        if ours and existing is not None:
+            await check_add(existing)
+        await verify_add(
+            target,
+            torrent,
+            save,
+            layout,
+            cross,
+            existing=not ours,
+            verified=verified,
+            start_cross_seeds=client.get("start_cross_seeds", False),
+            check_add=check_add if ours else None,
+        )
         if ours:
             if not cross and tracker in (client.get("super_seed_trackers") or []):
                 await target.action(torrent.infohash, super_seed=True)

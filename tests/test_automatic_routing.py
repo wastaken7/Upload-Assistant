@@ -64,6 +64,7 @@ def job(tmp_path):
 class Server:
     def __init__(self, torrent):
         self.torrent = torrent
+        self.added_on = int(time.time())
         self.instances = [{"id": 7, "name": "Screen", "connected": True, "password": "unused"}]
         self.spec = schema()
         self.rows = {}
@@ -82,7 +83,7 @@ class Server:
         return {
             "hash": self.torrent.infohash,
             "state": "stoppedUP",
-            "added_on": int(time.time()),
+            "added_on": self.added_on,
             "save_path": "/films",
             "auto_tmm": False,
             "content_path": "/films/" + self.torrent.name,
@@ -389,7 +390,7 @@ async def test_same_length_different_cross_seed_is_held(job, server):
 @pytest.mark.asyncio
 async def test_retry_finishes_only_our_interrupted_add(job, server):
     clients, meta, torrent = job
-    with patch("src.torrent_clients.injection.verify_add", side_effect=RouteHold("pending")), pytest.raises(RouteHold):
+    with patch.object(Qui, "action", side_effect=RouteHold("resume failed")), pytest.raises(RouteHold):
         await inject(clients, meta, "TEST", False, torrent, None)
     assert len(server.posts) == 1
     assert await inject(clients, meta, "TEST", False, torrent, None)
@@ -902,12 +903,13 @@ def test_platform_specific_names(monkeypatch):
 async def test_retry_with_seedbox_skew(job, server, acknowledged):
     clients, meta, torrent = job
     if acknowledged:
-        with patch("src.torrent_clients.injection.verify_add", side_effect=RouteHold("pending")), pytest.raises(RouteHold):
+        server.added_on -= 3600
+        with patch.object(Qui, "action", side_effect=RouteHold("resume failed")), pytest.raises(RouteHold):
             await inject(clients, meta, "TEST", False, torrent, None)
     else:
         with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=httpx.ReadTimeout("lost")), pytest.raises(RouteHold):
             await inject(clients, meta, "TEST", False, torrent, None)
-    server.rows[7] = [{**server.row(), "added_on": int(time.time()) - (3600 if acknowledged else 2)}]
+        server.rows[7] = [{**server.row(), "added_on": int(time.time()) - 2}]
     if acknowledged:
         assert await inject(clients, meta, "TEST", False, torrent, None)
         assert json.loads(server.posts[-1].content)["action"] == "resume"
@@ -1383,12 +1385,15 @@ async def test_operator_add_not_resumed_after_lost_cross_response(job, server):
 
 
 @pytest.mark.asyncio
-async def test_placement_rechecked_after_manifest(job, server):
+@pytest.mark.parametrize(("existing", "cross", "state"), [(False, False, "stoppedUP"), (True, False, "stoppedUP"), (False, True, "stoppedUP"), (False, False, "stalledUP")])
+@pytest.mark.parametrize("change", [{"auto_tmm": True}, {"progress": 0.5}, {"save_path": "/moved"}])
+async def test_placement_rechecked_after_manifest(job, server, existing, cross, state, change):
     target = AsyncMock()
-    target.inventory.side_effect = [[server.row()], [{**server.row(), "auto_tmm": True}]]
+    row = {**server.row(), "state": state}
+    target.inventory.side_effect = [[row], [{**row, **change}]]
     target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
     with pytest.raises(RouteHold):
-        await verify_add(target, job[2], "/films", "Original", False, existing=False)
+        await verify_add(target, job[2], "/films", "Original", cross, existing=existing)
     target.action.assert_not_awaited()
 
 
@@ -1509,3 +1514,45 @@ async def test_legacy_proxy_add_cleanup_and_action_fallback(job, failure):
         await clients.qbittorrent(str(meta.path), torrent, "/films", "/films", config, "", meta.filelist, meta, "TEST")
     proxy.aclose.assert_awaited_once()
     assert direct.torrents_resume.call_count == int(failure == "action")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cross", [False, True])
+async def test_retry_does_not_start_replacement_after_failed_resume(job, server, cross):
+    clients, meta, torrent = job
+    clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["start_cross_seeds"] = True
+    with patch.object(Qui, "action", side_effect=RouteHold("resume failed")), pytest.raises(RouteHold, match="resume failed"):
+        await inject(clients, meta, "TEST", cross, torrent, None)
+    before = json.loads(snapshot(meta).read_text())["intents"]
+    server.rows[7][0]["added_on"] += 1
+    with pytest.raises(RouteHold, match="addition"):
+        await inject(clients, meta, "TEST", cross, torrent, None)
+    assert len(server.posts) == 1
+    assert json.loads(snapshot(meta).read_text())["intents"] == before
+
+
+@pytest.mark.asyncio
+async def test_retry_does_not_adopt_unobserved_acknowledged_hash(job, server):
+    clients, meta, torrent = job
+    with patch("src.torrent_clients.injection.verify_add", side_effect=RouteHold("interrupted")), pytest.raises(RouteHold):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    with pytest.raises(RouteHold, match="addition"):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    assert len(server.posts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [None, 0, True, "123", 123])
+async def test_client_identity_rechecked_after_manifest(job, server, replacement):
+    clients, meta, torrent = job
+    original = Target.files
+
+    async def replace_during_read(target, infohash):
+        files = await original(target, infohash)
+        server.rows[7][0]["added_on"] = replacement
+        return files
+
+    with patch.object(Target, "files", replace_during_read), pytest.raises(RouteHold, match="addition"):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    assert len(server.posts) == 1
+    assert json.loads(snapshot(meta).read_text())["intents"]["TEST/normal"]["added_on"] == server.added_on
