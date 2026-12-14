@@ -59,8 +59,8 @@ _ARCHIVE_EXTENSIONS = {".rar", ".zip", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tg
 _ARCHIVE_VOLUME = re.compile(r"\.(?:[rz]\d{2,3}|(?:rar|zip|7z)\.\d+)$", re.IGNORECASE)
 _RAR_VOLUME = re.compile(r"\.(?:rar|r\d{2,3})$", re.IGNORECASE)
 _REPACK = re.compile(r"(?:^|[ ._\-])repack\d*(?=$|[ ._\-])", re.IGNORECASE)
-_SEASON = re.compile(r"(?<![a-z0-9])s(\d{1,2})(?!\d)", re.IGNORECASE)
-_EPISODE_RANGE = re.compile(r"(?:s\d{1,2})?e\d{1,4}(?:e\d|[._ -]*(?:-|to)[._ -]*(?:e\d|\d{1,4}(?![a-z0-9])))", re.IGNORECASE)
+_SEASON = re.compile(r"(?<![a-z0-9])(?<!\baws[ ._-])(?:s|season[ ._-]*)(\d{1,2})(?=e\d|[^a-z0-9]|$)", re.IGNORECASE)
+_EPISODE_RANGE = re.compile(r"(?<![a-z0-9])(?:s\d{1,2})?e\d{1,4}(?:e\d|[._ ]*-[._ ]*e\d|(?:-|[._ ]*to[._ ]*)e?\d{1,4}(?![a-z0-9]))", re.IGNORECASE)
 _SCREENSHOT_URL = re.compile(r"https?://[^\s\[\]]+", re.IGNORECASE)
 
 
@@ -171,18 +171,19 @@ class DarkPeers(UNIT3D):
     async def get_description(self, meta: Meta) -> dict[str, str]:
         video = meta.category in _VIDEO_CATEGORIES
         builder = DescriptionBuilder(self.tracker, self.config)
+        gallery = ""
+        if video and (screenshots := self._screenshots(meta, builder)):
+            header = await builder.screenshot_header(meta)
+            gallery = "\n\n".join(part for part in (header, self._gallery(screenshots)) if part)
         description = await builder.general_description_generator(
             meta,
             audio_spectrogram=meta.category == "MUSIC",
             mediainfo=False,
             nfo=False,
             game=self._category(meta) != "SOFTWARE",
-            screenshots=not video,
+            screenshot_section=gallery if video else None,
             menu_screenshots=not video,
         )
-        if video and (screenshots := self._screenshots(meta, builder)):
-            header = await builder.screenshot_header(meta)
-            description = "\n\n".join(part for part in (description, header, self._gallery(screenshots)) if part)
         return {"description": description}
 
     async def get_additional_files(self, meta: Meta) -> dict[str, FilePart]:
@@ -217,6 +218,8 @@ class DarkPeers(UNIT3D):
             return self._reject("requires the original release name. Remove the custom name or use the original.")
 
         original_tag = await get_tag(original_name, meta, season_pack_check=True, check_filesystem=False)
+        if category == "TV" and meta.tv_pack and re.fullmatch(r"-(?:season[ ._-]*|s)\d{1,2}", original_tag or "", re.IGNORECASE):
+            original_tag = ""
         tags = {tag.strip().lstrip("-").casefold() for tag in (original_tag, meta.tag or "") if tag}
         banned = {group.casefold() for group in self.banned_groups}
         if blocked := tags & banned:
@@ -383,7 +386,15 @@ class DarkPeers(UNIT3D):
         return path.suffix.casefold() in _ARCHIVE_EXTENSIONS or bool(_ARCHIVE_VOLUME.search(path.name))
 
     async def validate_tv_scope(self, meta: Meta) -> bool:
-        release_names = (self._original_name(meta), str(meta.name or ""), Path(meta.path or "").name)
+        source = Path(meta.path or "")
+        release_names = [self._original_name(meta), str(meta.name or ""), source.name]
+        if meta.is_disc:
+            for disc in meta.discs:
+                release_names.append(str(disc.get("name") or ""))
+                # A set can contain Season 1/Disc 1/BDMV and Season 2/Disc 1/BDMV.
+                folder = Path(disc.get("path") or "").parent
+                if meta.path and folder.is_relative_to(source):
+                    release_names.extend(folder.relative_to(source).parts)
         if any(
             re.search(r"\b(?:complete[ ._-]*series|all[ ._-]*seasons?|seasons?[ ._-]*\d+[ ._-]*(?:-|to)[ ._-]*\d+|s\d{1,2}[ ._-]*-[ ._-]*s?\d{1,2})\b", name, re.IGNORECASE)
             for name in release_names
@@ -393,6 +404,11 @@ class DarkPeers(UNIT3D):
         seasons = {int(season) for name in (*release_names, *files) for season in _SEASON.findall(name)}
         if len(seasons) > 1:
             return self._reject("does not allow TV releases spanning multiple seasons.")
+        if meta.is_disc:
+            # Disc preparation leaves filelist empty. Verify the release and disc labels instead.
+            if meta.season_pack_incomplete or not seasons or (meta.season_int and meta.season_int not in seasons):
+                return self._reject("could not verify a single season for this TV disc release.")
+            return True
         if not meta.tv_pack:
             if len(files) > 1 or any(_EPISODE_RANGE.search(name) for name in (*release_names, *files)):
                 return self._reject("requires one episode or a complete season.")
@@ -404,8 +420,11 @@ class DarkPeers(UNIT3D):
         found = set(detail["found_episodes"])
         if not detail["consistent_tags"]:
             return self._reject("requires the original release group throughout the season.")
-        if {group.casefold() for group in detail["tags_found"]} & {group.casefold() for group in self.banned_groups}:
+        episode_groups = {group.casefold() for group in detail["tags_found"]}
+        if episode_groups & {group.casefold() for group in self.banned_groups}:
             return self._reject("does not allow season packs with episodes from banned groups.")
+        if meta.tag and episode_groups and meta.tag.lstrip("-").casefold() not in episode_groups:
+            return self._reject("requires the original episode release group.")
         if len({season for season, _ in found}) != 1 or detail["missing_episodes"]:
             return self._reject("could not match the TV files to one complete season.")
         if detail.get("tvdb_episode_counts") and not detail.get("tvdb_unverified_seasons"):
@@ -491,6 +510,18 @@ class DarkPeers(UNIT3D):
                 return False
         return True
 
+    @staticmethod
+    def _has_release_nfo(meta: Meta, files: Sequence[Path]) -> bool:
+        if meta.scene_nfo_file or meta.description_nfo_content.strip() or any(path.suffix.casefold() == ".nfo" for path in files):
+            return True
+        directories: list[Path] = []
+        if meta.path:
+            source = Path(meta.path)
+            directories.append(source.parent if source.is_file() else source)
+        if meta.uuid:
+            directories.append(Path(meta.base_dir) / "tmp" / meta.uuid)
+        return any(path.is_file() for directory in directories for path in directory.glob("*.nfo", case_sensitive=False))
+
     def _software_file_error(self, meta: Meta, files: Sequence[Path]) -> str | None:
         original = self._original_name(meta)
         if meta.repack or _REPACK.search(original):
@@ -508,7 +539,7 @@ class DarkPeers(UNIT3D):
             any(_RAR_VOLUME.search(path.name) for path in files)
             and all(_RAR_VOLUME.search(path.name) or path.suffix.casefold() in {".nfo", ".sfv", ".diz"} for path in files)
             and meta.scene
-            and meta.scene_nfo_file
+            and self._has_release_nfo(meta, files)
         ):
             return "requires an original RAR'd scene release with its NFO for Games and Software."
         return None
@@ -538,8 +569,8 @@ class DarkPeers(UNIT3D):
             )
         return await super().process_response_data(response_data)
 
-    @staticmethod
-    def _original_name(meta: Meta) -> str:
+    @classmethod
+    def _original_name(cls, meta: Meta) -> str:
         if meta.scene_name:
             return meta.scene_name.strip()
         if meta.path:
@@ -549,15 +580,16 @@ class DarkPeers(UNIT3D):
             if not meta.isdir and (source.suffix.casefold() in VIDEO_EXTENSIONS | {".iso", ".rar"} or source.is_file()):
                 return source.stem
             return source.name
-        return str(meta.basename_no_ext or meta.name or "").strip()
+        name = str(meta.basename_no_ext or meta.name or "").strip()
+        # Metadata-only previews and both validation stages must agree on the same title.
+        if not name and meta.category == "MUSIC" and (meta.music_release or meta.artist):
+            return cls._music_name(meta)
+        if not name and meta.category == "BOOK" and meta.title:
+            return cls._book_name(meta)
+        return name
 
     async def get_name(self, meta: Meta) -> dict[str, str]:
-        name = self._original_name(meta)
-        if not name and meta.category == "MUSIC":
-            name = self._music_name(meta)
-        elif not name and meta.category == "BOOK":
-            name = self._book_name(meta)
-        return {"name": name}
+        return {"name": self._original_name(meta)}
 
     def validate_upload_payload(self, meta: Meta, data: dict[str, str], torrent_bytes: bytes) -> str | None:
         category = self._category(meta)
@@ -607,10 +639,11 @@ class DarkPeers(UNIT3D):
         description = data.get("description", "")
         if (
             len(screenshots) not in _SCREENSHOT_COUNT
-            or not description.rstrip().endswith(self._gallery(screenshots))
+            or self._gallery(screenshots) not in description
+            or description.casefold().count(f"[img={_SCREENSHOT_WIDTH}]") != len(screenshots)
             or any(description.count(screenshot) != 1 for screenshot in screenshots)
         ):
-            return "Movies and TV uploads require 3?6 distinct screenshots at 350 px."
+            return "Movies and TV uploads require 3-6 distinct screenshots at 350 px."
         return None
 
     @classmethod

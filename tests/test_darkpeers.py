@@ -221,6 +221,7 @@ def test_darkpeers_video_language_rule(audio, subtitles, original, allowed):
         (["Show.S01E01.mkv"], False, [], True),
         (["Show.S01E01E02.mkv"], False, [], False),
         (["Show.S01E01-E02.mkv"], False, [], False),
+        (["Show.S01E01-02.mkv"], False, [], False),
         (["Show.S01E01.mkv", "Show.S01E02.mkv"], False, [], False),
         (["Show.S01E01.mkv", "Show.S02E01.mkv"], True, [1, 2], False),
         (["Show.S01E01.mkv", "Show.S01E02.mkv"], True, [1, 2, 3], False),
@@ -405,3 +406,92 @@ def test_darkpeers_rejects_360p_mislabelled_and_unknown_resolutions(resolution: 
     adapter = DarkPeers({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {"DARKPEERS": {}}})
 
     assert asyncio.run(adapter.validate_video_resolution(meta)) is False
+
+
+@pytest.mark.parametrize("disc", ["BDMV", "DVD"])
+def test_tv_disc_uses_season_labels_without_episode_files(disc):
+    meta = _video(category="TV", type="DISC", is_disc=disc, name="Show.S01.COMPLETE.BLURAY-Original", season_int=1, tv_pack=True, filelist=[])
+    meta.discs = [{"name": "Show.S01.Disc1"}, {"name": "Show.S01.Disc2"}]
+    assert _checks(meta)
+    meta.discs.append({"name": "Show.S02.Disc1"})
+    assert not _checks(meta)
+    meta.path = "Show"
+    meta.discs = [{"name": "Disc 1", "path": f"Show/Season {n}/Disc 1/BDMV"} for n in (1, 2)]
+    assert not _checks(meta)
+    meta.discs = []
+    meta.name = "Show.S01-S03.COMPLETE.BLURAY-Original"
+    assert not _checks(meta)
+    meta.name = "Show.COMPLETE.BLURAY-Original"
+    assert not _checks(meta)
+
+
+@pytest.mark.parametrize(
+    ("filename", "tag"),
+    [
+        ("Show - S01E01 - 1999.mkv", ""),
+        ("Show.S01E01.-.24.Hours.1080p-Original.mkv", "-Original"),
+        ("S1m0ne.S02E01.1080p-Original.mkv", "-Original"),
+        ("Show.S02E01.1080p-S1N.mkv", "-S1N"),
+        ("Show.S02E01.AWS.S3.1080p-Original.mkv", "-Original"),
+    ],
+)
+def test_tv_episode_titles_and_groups_are_not_ranges(filename, tag):
+    assert _checks(_video(category="TV", name=Path(filename).stem, filelist=[filename], path=filename, tag=tag))
+
+
+def test_tv_season_folder_uses_consistent_episode_tags():
+    meta = _video(
+        category="TV",
+        path="Show - Season 1",
+        name="Show.S01",
+        tag="-NTb",
+        tv_pack=True,
+        season_int=1,
+        filelist=["Show.S01E01.1080p-NTb.mkv", "Show.S01E02.1080p-NTb.mkv"],
+        tmdb_season_data={"season_number": 1, "episodes": [{"episode_number": 1}, {"episode_number": 2}]},
+    )
+    assert _checks(meta)
+    meta.tag = "-Override"
+    assert not _checks(meta)
+
+
+@pytest.mark.parametrize("category", ["GAME", "SOFTWARE"])
+@pytest.mark.parametrize("location", ["listed", "source", "tmp", "loaded"])
+def test_scene_local_nfo_without_download(tmp_path, category, location):
+    source = tmp_path / "Release-Original"
+    source.mkdir()
+    meta = Meta(
+        category=category,
+        platform="pc",
+        scene=True,
+        nfo=True,
+        scene_nfo_file=None,
+        filelist=["release.rar"],
+        description="Installation instructions: mount and install.",
+        path=str(source),
+        base_dir=str(tmp_path),
+        uuid="test",
+    )
+    assert not _checks(meta)
+    if location == "listed":
+        meta.filelist.append("release.NFO")
+    elif location == "loaded":
+        meta.description_nfo_content = "Install the release."
+    else:
+        directory = source if location == "source" else tmp_path / "tmp" / "test"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "release.NFO").write_text("Install the release.")
+    assert _checks(meta)
+    meta.scene = False
+    assert not _checks(meta)
+
+
+@pytest.mark.asyncio
+async def test_darkpeers_gallery_precedes_both_signatures(tmp_path):
+    adapter = DarkPeers(_config(custom_signature="Custom footer"))
+    meta = _video(screens=3, image_list=_images(3), ua_signature="UA footer")
+    data = await adapter.get_data(meta, preview=True)
+    data.update(await adapter.get_description(meta))
+    description = data["description"]
+    assert description.rindex("[img=350]") < description.index("Custom footer") < description.index("UA footer")
+    assert adapter.validate_upload_payload(meta, data, _torrent(tmp_path, ["Film.mkv"]).read_bytes()) is None

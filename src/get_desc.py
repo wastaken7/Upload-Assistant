@@ -1765,6 +1765,7 @@ class DescriptionBuilder:
         desc_header: str = "",
         *,
         main_screenshots: bool = True,
+        screenshot_section: str | None = None,
     ) -> str:
         apply_saved_draft(meta)
         image_list = get_tracker_image_collection(meta, self.tracker, "screenshots")
@@ -2015,13 +2016,11 @@ class DescriptionBuilder:
         audio_spectrogram_section = await self.get_audio_spectrogram_section(meta) if audio_spectrogram else ""
         dynamic_hdr_plot_section = await self.get_dynamic_hdr_plot_section(meta) if dynamic_hdr_plot else ""
 
-        discs_and_screenshots = (
-            await self._handle_discs_and_screenshots(
+        discs_and_screenshots = screenshot_section or ""
+        if screenshots and screenshot_section is None:
+            discs_and_screenshots = await self._handle_discs_and_screenshots(
                 meta, approved_hosts, images, multi_screens, disc_bdinfo=disc_bdinfo, image_host_mapping=image_host_mapping, main_screenshots=main_screenshots
             )
-            if screenshots
-            else ""
-        )
         if self._get_bool_config("hide_screenshot_header_if_only_section", True, meta):
             image_sections = [
                 (menu_section, await self.menu_screenshot_header(meta) if menu_section else ""),
