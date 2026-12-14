@@ -547,7 +547,11 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         proxy_url: str | None = None
         candidates: list[str] = []
         # Shared by the .torrent exports so a qui failure switches them all to the WebUI credentials.
-        qui_access = QbitAccess(client, str(client.get("qui_proxy_url") or "").rstrip("/"))
+        if isinstance(prefetched, tuple):
+            qui_access = prefetched[0]
+            qbt_client = qui_access.qbt_client
+        else:
+            qui_access = QbitAccess(client, str(client.get("qui_proxy_url") or "").rstrip("/"))
 
         # Exact-hash exports use httpx defaults, distinct from the configured search session.
         export_session: httpx.AsyncClient | None = None
@@ -637,7 +641,8 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     qbt_client = access.qbt_client
                     proxy_url = access.proxy_url or None
                     qbt_session = access.session
-                    found = await self.search_qbit_for_torrent(meta, client, qbt_client, qbt_session, proxy_url, collect_all=collect_all, prefetched=torrents)
+                    if qbt_client is not None or proxy_url is not None:
+                        found = await self.search_qbit_for_torrent(meta, client, qbt_client, qbt_session, proxy_url, collect_all=collect_all, prefetched=torrents)
                 else:
                     proxy_url = client.get("qui_proxy_url")
                     if proxy_url:
@@ -686,7 +691,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                             if found_hash and not qui_access.proxy_url:
                                 # Reuse or create qbt_client if needed
                                 if qbt_client is None:
-                                    qbt_client = await self.init_qbittorrent_client(client)
+                                    qbt_client = qui_access.qbt_client or await self.init_qbittorrent_client(client)
                                     if qbt_client is None:
                                         logger.info("[bold red]Failed to connect to qBittorrent for export.")
                                         found_hash = None

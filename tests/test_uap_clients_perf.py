@@ -1,3 +1,5 @@
+# ruff: noqa: S101
+
 import asyncio
 import threading
 from collections import Counter
@@ -264,7 +266,7 @@ async def test_sync_injection_offloads_rpc_and_keeps_config_order(tmp_path, monk
             raise RuntimeError("fictional RPC error")
 
     for kind in kinds:
-        monkeypatch.setattr(clients, kind, lambda *args, kind=kind: add(kind))
+        monkeypatch.setattr(clients, kind, lambda *_args, kind=kind: add(kind))
 
     await clients.add_to_client(meta, "TEST")
 
@@ -274,3 +276,125 @@ async def test_sync_injection_offloads_rpc_and_keeps_config_order(tmp_path, monk
         ("deluge", "error"),
         ("transmission", "success"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_failed_direct_prefetch_login_is_not_retried(tmp_path, monkeypatch):
+    meta = release_meta(tmp_path)
+    infohash = "c" * 40
+    init_calls = Counter()
+    online_torrent = SimpleNamespace(
+        hash=infohash,
+        name=Path(meta.path).name,
+        save_path=str(tmp_path),
+        content_path=meta.path,
+        comment="",
+    )
+    online_client = SimpleNamespace(
+        torrents_info=lambda: [online_torrent],
+        torrents_properties=lambda **_kwargs: {"comment": ""},
+        torrents_export=lambda **_kwargs: torrent_bytes(meta),
+    )
+
+    async def fake_init(client):
+        init_calls[client["name"]] += 1
+        return None if client["name"] == "offline" else online_client
+
+    names = ("offline", "online")
+    clients = Clients(
+        {
+            "DEFAULT": {"searching_client_list": list(names)},
+            "TORRENT_CLIENTS": {name: {"torrent_client": "qbit", "enable_search": True, "name": name} for name in names},
+        }
+    )
+    monkeypatch.setattr(clients, "init_qbittorrent_client", fake_init)
+    monkeypatch.setattr("src.clients.record_event_async", AsyncMock())
+
+    paths = await clients.find_existing_torrents(meta)
+
+    assert len(paths) == 1
+    assert init_calls == {"offline": 1, "online": 1}
+    assert meta.reuse_torrent_client == "online"
+
+
+@pytest.mark.asyncio
+async def test_prefetch_qui_fallback_state_is_reused_without_reprobing(tmp_path, monkeypatch):
+    meta = release_meta(tmp_path)
+    infohash = "d" * 40
+    proxy_calls = []
+    direct_exports = []
+
+    async def respond(request):
+        name = request.url.host.split(".")[0]
+        action = request.url.path.rsplit("/", 1)[1]
+        proxy_calls.append((name, action))
+        if name == "primary":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"torrents": []})
+
+    primary_torrent = SimpleNamespace(
+        hash=infohash,
+        name=Path(meta.path).name,
+        save_path=str(tmp_path),
+        content_path=meta.path,
+        comment="",
+    )
+
+    def export(*, torrent_hash):
+        direct_exports.append(torrent_hash)
+        return torrent_bytes(meta)
+
+    direct_client = SimpleNamespace(
+        torrents_info=lambda: [primary_torrent],
+        torrents_properties=lambda **_kwargs: {"comment": ""},
+        torrents_export=export,
+    )
+
+    sessions, _ = proxy_sessions(monkeypatch, respond)
+    clients = Clients(
+        {
+            "DEFAULT": {"searching_client_list": ["primary", "secondary"]},
+            "TORRENT_CLIENTS": {
+                "primary": {
+                    "torrent_client": "qbit",
+                    "enable_search": True,
+                    "qui_proxy_url": "https://primary.invalid",
+                    "qbit_url": "https://webui.invalid",
+                    "qbit_port": 443,
+                    "qbit_user": "fictional",
+                },
+                "secondary": {
+                    "torrent_client": "qbit",
+                    "enable_search": True,
+                    "qui_proxy_url": "https://secondary.invalid",
+                },
+            },
+        }
+    )
+    direct_init = AsyncMock(return_value=direct_client)
+    monkeypatch.setattr(clients, "init_qbittorrent_client", direct_init)
+    monkeypatch.setattr("src.clients.record_event_async", AsyncMock())
+
+    # Remove the staged .torrent file after search_qbit_for_torrent so _search_client_torrents
+    # also exercises its post-search export path against qui_access.
+    original_search = clients.search_qbit_for_torrent
+
+    async def search_and_clear_staging(meta_arg, client_arg, qbt_client=None, qbt_session=None, proxy_url=None, **kwargs):
+        result = await original_search(meta_arg, client_arg, qbt_client, qbt_session, proxy_url, **kwargs)
+        if client_arg.get("qui_proxy_url") == "https://primary.invalid":
+            assert qbt_client is direct_client
+            assert proxy_url is None
+            staged = Path(meta_arg.base_dir) / "tmp" / meta_arg.uuid / "torrents" / ".client" / f"{infohash}.torrent"
+            staged.unlink(missing_ok=True)
+        return result
+
+    monkeypatch.setattr(clients, "search_qbit_for_torrent", search_and_clear_staging)
+
+    paths = await clients.find_existing_torrents(meta)
+
+    assert len(paths) == 1
+    assert proxy_calls == [("primary", "search"), ("secondary", "search")]
+    assert direct_exports == [infohash, infohash]
+    direct_init.assert_awaited_once()
+    assert len(sessions) == 2 and all(session.is_closed for session in sessions)
+    assert meta.reuse_torrent_client == "primary"
