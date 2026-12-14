@@ -53,7 +53,7 @@ class Target:
 
     async def has_active_checks(self) -> bool:
         if self.native:
-            rows = await self.native.probe(self.root, 'State == "checkingDL" || State == "checkingUP" || State == "checkingResumeData"', limit=1)
+            rows = await self.native.probe(self.root, 'string(State) == "checkingDL" || string(State) == "checkingUP" || string(State) == "checkingResumeData"', limit=1)
         elif self.access:
             rows = await self.clients._qbit_read(
                 self.access,

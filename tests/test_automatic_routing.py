@@ -138,7 +138,9 @@ class Server:
                 rows = [r for r in rows if r.get("total_size", self.torrent.size) == self.torrent.size]
             if "checkingDL" in filters["expr"]:
                 assert query["limit"] == "1"
-                rows = [r for r in rows if r["state"].startswith("checking")]
+                # Qui 1.37 silently returns no matches for bare TorrentState comparisons.
+                clauses = filters["expr"].split(" || ")
+                rows = [r for r in rows if f'string(State) == "{r["state"]}"' in clauses]
             rows = sorted(rows, key=lambda row: row["added_on"], reverse=query.get("order") == "desc")
         assert "search" not in query
         limit = int(query["limit"])

@@ -4,7 +4,7 @@
 import asyncio
 import json
 import ssl
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import certifi
 import httpx
@@ -12,6 +12,7 @@ import pytest
 
 from src.torrent_clients import qui
 from src.torrent_clients.qui import Qui, RouteHold, native_url, torrent_endpoint
+from src.torrent_clients.routed_qbit import Target
 
 ROOT = torrent_endpoint("qui:3")
 HASH = "abcde123" * 5
@@ -279,6 +280,23 @@ async def test_owner_filter_escapes_paths_and_falls_back_if_unsupported(connect)
     expr = json.loads(requests[0].url.params["filters"])["expr"]
     assert expr.startswith(json.dumps(path + "/") + " startsWith ContentPath")
     assert len(requests) == 2 and "filters" not in requests[1].url.params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["checkingDL", "checkingUP", "checkingResumeData", "stalledUP"])
+async def test_active_check_probe_converts_qui_torrent_state(connect, state):
+    def server(request):
+        assert request.url.params["limit"] == "1"
+        expr = json.loads(request.url.params["filters"])["expr"]
+        # Bare State comparisons on Qui 1.37 yield an empty result without an error.
+        matches = f'string(State) == "{state}"' in expr.split(" || ")
+        rows = [{"hash": HASH, "state": state}] if matches else []
+        return httpx.Response(200, json={"torrents": rows, "total": len(rows), "exprError": None})
+
+    client = connect(server)
+    async with client.http:
+        target = Target("qui:3", MagicMock(), native=client)
+        assert await target.has_active_checks() is (state != "stalledUP")
 
 
 @pytest.mark.asyncio
