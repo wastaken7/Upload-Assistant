@@ -33,6 +33,8 @@ UA checks the local torrent manifest and compares complete client files at mappe
 
 Routed adds disable automatic torrent management and start stopped. UA requests a full check unless it just confirmed an identical payload at this destination. Reuse requires identical pieces, names, sizes and file metadata, plus fresh confirmation of the complete source and its layout. UA can reuse a proof for 10 minutes after its last successful validation. UA waits for a complete client state and the expected save path and file layout before starting a normal seed. A check that takes longer than the polling window leaves the torrent stopped for review. Check the client before retrying.
 
+If a library manager imports completed downloads by category, choose a separate category for uploads to avoid importing the same files again. Check the cross-seed category too.
+
 Cross-seeds inherit normal tags and category unless overridden. Disable them by instance or media type if desired. Renamed cross-seeds need explicit linking. UA matches names and sizes, holds ambiguous renames and checks the pieces before creating links. An external torrent needs matching piece hashes from a verified source or a local piece check. UA does not invoke Qui's cross-seed automation.
 
 ### Start verified cross-seeds
