@@ -17,98 +17,117 @@ class Luminarr(UNIT3D):
     display_name = "Luminarr"
     allows_bloated_audio = True
     base_url = "https://luminarr.me"
+    # https://luminarr.me/wikis/2
     banned_groups: tuple[str, ...] = (
         "126811",
         "24xHD",
         "41RGB",
         "4K4U",
         "AOC",
-        "AROMAaXXo",
+        "AROMA",
+        "aXXo",
         "AZAZE",
         "BARC0DE",
         "BAUCKLEY",
         "BdC",
-        "beAstBRiNK",
+        "beAst",
+        "BRiNK",
         "BTM",
         "C1NEM4",
         "C4K",
         "CDDHD",
-        "CHAOSCHD",
+        "CHAOS",
+        "CHD",
         "CHX",
         "CiNE",
         "CLEANUP",
         "COLLECTiVE",
-        "CREATiVE24CrEwSaDe",
+        "CREATiVE24",
+        "CrEwSaDe",
         "CTFOH",
         "d3g",
         "DDR",
         "DepraveD",
-        "DNLDRX",
+        "DNL",
+        "DRX",
         "E",
         "EPiC",
         "EuReKA",
         "EVO",
-        "FaNGDiNG0Feranki1980",
+        "FaNGDiNG0",
+        "Feranki1980",
         "FGT",
         "flower",
         "FMD",
         "FRDS",
-        "FSFZHD",
+        "FS",
+        "FZHD",
         "GalaxyRG",
         "GHD",
         "GHOSTS",
         "GPTHD",
-        "HDHUB4UHDS",
+        "HDHUB4U",
+        "HDS",
         "HDT",
         "HDTime",
         "HDWinG",
         "HiQVE",
-        "iNTENSOiPlanet",
+        "iNTENSO",
+        "iPlanet",
         "iVy",
         "jennaortega",
         "JFF",
         "KC",
-        "KiNGDOMKIRA",
+        "KiNGDOM",
+        "KIRA",
         "L0SERNIGHT",
         "LAMA",
         "Leffe",
         "Liber8",
-        "LiGaSLUCY",
+        "LiGaS",
+        "LUCY",
         "MarkII",
         "MeGusta",
         "Mesc",
         "mHD",
-        "mSDMTeam",
+        "mSD",
+        "MTeam",
         "MySiLU",
         "NhaNc3",
         "nHD",
         "nikt0",
-        "nSDOFT",
+        "nSD",
+        "OFT",
         "Pahe",
         "PATOMiEL",
         "PRODJi",
         "PSA",
-        "PTNKRARBG",
+        "PTNK",
+        "RARBG",
         "RBB",
         "RDN",
         "RiffTrax",
         "RU4HD",
-        "SANTiSasukeducK",
+        "SANTi",
+        "SasukeducK",
         "Scene",
         "SHD",
         "ShieldBearer",
         "STUTTERSHIT",
-        "SUNSCREENSyncUP",
+        "SUNSCREEN",
+        "SyncUP",
         "TBS",
         "TEKNO3D",
         "TG",
         "Tigole",
-        "TIKOVIDEOHOLE",
+        "TIKO",
+        "VIDEOHOLE",
         "VISIONPLUSHDR",
         "WAF",
         "WiKi",
         "worldmkv",
-        "x0rXLF",
+        "x0r",
+        "XLF",
         "YIFY",
         "YTS",
         "Zero00",
@@ -153,38 +172,35 @@ class Luminarr(UNIT3D):
         if not meta.valid_mi_settings:
             logger.info(f"{self.tracker}: [bold red]No encoding settings in mediainfo, skipping {self.tracker} upload.[/bold red]")
             return False
-        if meta.type == "ENCODE":
+        # 6.6.1. WEBRips are encodes, and the encode rules apply to them.
+        if meta.type in ("ENCODE", "WEBRIP"):
             v_codec = (meta.video_codec or "").upper()
             media = meta.mediainfo.get("media")
             tracks = media.get("track") if isinstance(media, dict) else None
-            video_track = (
-                next((track for track in tracks if isinstance(track, dict) and track.get("@type") == "Video"), None)
-                if isinstance(tracks, list)
-                else None
-            )
+            video_track = next((track for track in tracks if isinstance(track, dict) and track.get("@type") == "Video"), None) if isinstance(tracks, list) else None
             encoded_library_name = video_track.get("Encoded_Library_Name") if video_track else None
             library_name_parts = encoded_library_name.strip().upper().split(maxsplit=1) if isinstance(encoded_library_name, str) else []
-            is_svt_av1 = (
-                bool(library_name_parts) and library_name_parts[0] == "SVT-AV1"
-            )
+            is_svt_av1 = bool(library_name_parts) and library_name_parts[0] == "SVT-AV1"
             # 6.5.4. Must be encoded using x264, x265, or SVT-AV1.
             if v_codec not in ["AVC", "HEVC", "AV1"] or (v_codec == "AV1" and not is_svt_av1):
                 logger.info(f"{self.tracker}: [bold red]6.5.4. Must be encoded using x264, x265, or SVT-AV1.[/bold red]")
                 return False
 
             is_animation = meta.anime or "animation" in keywords or "animation" in genres
+            # A UHD source does not matter here: the rules follow the resolution of the encode.
+            is_live_action_1080 = not is_animation and meta.resolution in ("1080p", "1080i")
             if v_codec != "AVC":
                 # 6.5.4.1. For resolutions below 1080p, x264 must be used.
                 if meta.resolution in ["720p", "480p", "480i", "576p"]:
                     logger.info(f"{self.tracker}: [bold red]6.5.4.1. For resolutions below 1080p, x264 must be used.[/bold red]")
                     return False
                 # 6.5.4.2. For 1080p SDR live action content, x264 must be used.
-                if not is_animation and not meta.hdr and not meta.uhd and meta.resolution != "2160p" and (meta.video_height or 0) < 2160:
+                if is_live_action_1080 and not meta.hdr:
                     logger.info(f"{self.tracker}: [bold red]6.5.4.2. For 1080p SDR live action content, x264 must be used.[/bold red]")
                     return False
 
             # 6.5.4.3. For 1080p HDR (incl., e.g., DV) live action content, x265 must be used.
-            if v_codec != "HEVC" and meta.hdr and not is_animation and not meta.uhd and meta.resolution == "1080p" and (meta.video_height or 0) < 2160:
+            if v_codec != "HEVC" and is_live_action_1080 and meta.hdr:
                 logger.info(f"{self.tracker}: [bold red]6.5.4.3. For 1080p HDR (incl., e.g., DV) live action content, x265 must be used.[/bold red]")
                 return False
 
