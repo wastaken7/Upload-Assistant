@@ -182,6 +182,20 @@ def equivalent(raw: bytes, infohash: str, torrent: Torrent) -> bool:
     return True
 
 
+def manual_placement(row: dict[str, Any], save: str) -> bool:
+    path = row.get("save_path")
+    return row.get("auto_tmm") is False and isinstance(path, str) and bool(path) and clean(path) == clean(save)
+
+
+def matches_manifest(torrent: Torrent, layout: str, files: list[dict[str, Any]]) -> bool:
+    expected = torrent_file_entries(torrent)
+    return (
+        len(files) == len(expected)
+        and all(f.get("progress") == 1 and type(f.get("size")) is int and isinstance(f.get("name"), str) for f in files)
+        and match_content_layout(expected, torrent.mode == "multifile", files) == ("", layout)
+    )
+
+
 async def existing_placement(target: Target, rows: list[dict[str, Any]], torrent: Torrent) -> tuple[str, str] | None:
     expected = torrent_file_entries(torrent)
     for row in select_candidates(rows, torrent.size, str(torrent.name)):
@@ -197,29 +211,27 @@ async def existing_placement(target: Target, rows: list[dict[str, Any]], torrent
     return None
 
 
-async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool) -> None:
+async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool, verified: bool = False) -> None:
     """Never start a missing, checking, relocated or incomplete torrent."""
     requested_check = False
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
     budget = window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
     delay = 1
-    stopped = 0
+    elapsed = 0
+    saw_checking = False
     while budget > 0:
         rows = await target.inventory(torrent.infohash)
         if rows:
             row = rows[0]
             state = row["state"]
-            if state in _TRANSIENT_ADD_STATES or state == "unknown":
-                if state in {"checkingUP", "checkingDL"}:
-                    requested_check = True
-                stopped = 0
-            elif clean(row["save_path"]) != clean(save) or row.get("auto_tmm") or state in _PROBLEM_ADD_STATES:
+            if state in _PROBLEM_ADD_STATES or not manual_placement(row, save):
                 raise RouteHold("Client reported a different save path, automatic management or missing data.")
+            if state in _TRANSIENT_ADD_STATES or state == "unknown":
+                if state in {"checkingUP", "checkingDL"} and not saw_checking:
+                    saw_checking = True
+                    budget = window
             elif complete(row):
-                files = await target.files(torrent.infohash)
-                expected = torrent_file_entries(torrent)
-                multi = torrent.mode == "multifile"
-                if match_content_layout(expected, multi, files) != ("", layout) or len(files) != len(expected):
+                if not matches_manifest(torrent, layout, await target.files(torrent.infohash)):
                     raise RouteHold("Actual client layout differs from the verified payload.")
                 if not cross and not existing and state in {"stoppedUP", "pausedUP"}:
                     await target.action(torrent.infohash, recheck=False)
@@ -227,15 +239,18 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             elif existing:
                 raise RouteHold("This hash already exists but is not verified complete. Check it in the client.")
             elif state in {"stoppedDL", "pausedDL"}:
-                stopped += 1
-                if stopped >= 4:
+                if saw_checking and row.get("progress", 0) < 1:
                     raise RouteHold("Client verification failed. Check the stopped torrent and payload.")
-                if not requested_check:
+                if not verified and not requested_check and not saw_checking:
                     await target.action(torrent.infohash, recheck=True)
                     requested_check = True
-        elif window - budget >= 60:
+                    # A queued HDD recheck can remain stopped for minutes.
+                    # Give the actual check its own size-based budget on start.
+                    budget = 15 * 60
+        elif elapsed >= 60:
             break
         await asyncio.sleep(delay)
+        elapsed += delay
         budget -= delay
         delay = min(delay + 1, 10)
     raise RouteHold("Verification is still pending. Check the stopped torrent in the client.")

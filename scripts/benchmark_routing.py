@@ -81,6 +81,7 @@ async def measure(args, root, schema):
                     "name": release.name,
                     "size": torrent.size,
                     "save_path": "/media",
+                    "auto_tmm": False,
                     "content_path": "/media/" + release.name,
                     "state": "stoppedUP",
                     "progress": 1,
@@ -101,10 +102,11 @@ async def measure(args, root, schema):
             calls["exact" if not q.get("search") else "fuzzy"] += 1
             data = [added[h]] if h in added else []
         elif "expr" in filters:
-            if "/2/" not in path or '"/media/Orbit.mkv/" startsWith ContentPath' not in filters["expr"]:
+            if '"/media/Orbit.mkv/" startsWith ContentPath' not in filters["expr"]:
                 raise RuntimeError("Unexpected ownership query")
             calls["ownership"] += 1
-            data = [row for row in rows if "/media/Orbit.mkv/".startswith(row["content_path"])]
+            candidates = rows if "/2/" in path else [*rows, *added.values()]
+            data = [row for row in candidates if "/media/Orbit.mkv/".startswith(row["content_path"])]
         else:
             calls["inventory"] += 1
             data = rows + ([] if "/2/" in path else list(added.values()))

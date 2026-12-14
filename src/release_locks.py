@@ -6,17 +6,17 @@ import weakref
 from src.meta import Meta
 
 # Locks belong to one event loop, and Web UI runs each start a new one.
-_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str, str], asyncio.Lock]] = weakref.WeakKeyDictionary()
+_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.WeakValueDictionary[tuple[str, str, str], asyncio.Lock]] = weakref.WeakKeyDictionary()
 
 
 def _release_lock(meta: Meta, purpose: str) -> asyncio.Lock:
-    loop_locks = _locks.setdefault(asyncio.get_running_loop(), {})
+    loop_locks = _locks.setdefault(asyncio.get_running_loop(), weakref.WeakValueDictionary())
     return loop_locks.setdefault((purpose, str(meta.base_dir), str(meta.uuid)), asyncio.Lock())
 
 
-def release_routing_lock(meta: Meta) -> asyncio.Lock:
-    """Serialize ownership checks and adds for one payload."""
-    return _release_lock(meta, "routing")
+def release_routing_lock(meta: Meta, proof: bytes = b"") -> asyncio.Lock:
+    """Keep link creation release-wide and coordinate checks per payload proof."""
+    return _release_lock(meta, "routing" + proof.hex())
 
 
 def release_language_lock(meta: Meta) -> asyncio.Lock:

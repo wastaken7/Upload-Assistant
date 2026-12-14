@@ -211,8 +211,8 @@ class Qui:
             raise RouteHold("Invalid Qui inventory.")
         return batch, total, more
 
-    async def torrents(self, root: str, infohash: str = "", *, owner_path: str = "") -> list[dict[str, Any]]:
-        query = "limit=2000&sort=added_on&order=asc"
+    async def torrents(self, root: str, infohash: str = "", *, owner_path: str = "", probe_only: bool = False) -> list[dict[str, Any]]:
+        query = f"limit={32 if probe_only else 2000}&sort=added_on&order=asc"
         if infohash:
             query += "&" + urlencode({"filters": json.dumps({"hashes": [infohash.lower()]})})
         elif owner_path.startswith("/") and not owner_path.startswith("//") and len(owner_path.encode()) <= 512:
@@ -224,6 +224,13 @@ class Qui:
                 + r' || ContentPath == "" || ContentPath contains "\\" || ContentPath contains "//" || ContentPath contains "/./" || ContentPath endsWith "/."'
             )
             query += "&" + urlencode({"filters": json.dumps({"expr": expr})})
+        elif probe_only:
+            return []
+        # Optional reuse needs only one positive match. Never page through the
+        # inventory or retry unfiltered if expressions are unavailable.
+        if probe_only:
+            data = _json(await self.request(f"{root}?page=0&{query}"))
+            return self._page(data)[0]
         # New additions normally sort last. Restart once if the pages drift.
         for _ in range(2):
             rows: list[dict[str, Any]] = []

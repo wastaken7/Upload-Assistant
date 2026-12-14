@@ -1,6 +1,7 @@
 # ruff: noqa: S101
 """Offline routing tests. Exercise real .torrent files against a simulated Qui."""
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -69,6 +70,9 @@ class Server:
         self.visited = set()
         self.queries = []
         self.recheck = False
+        self.variants = {}
+        self.file_reads = []
+        self.source_files = {}
 
     def row(self):
         return {
@@ -76,6 +80,7 @@ class Server:
             "state": "stoppedUP",
             "added_on": int(time.time()),
             "save_path": "/films",
+            "auto_tmm": False,
             "content_path": "/films/" + self.torrent.name,
             "progress": 1,
             "tags": "import, archive",
@@ -101,7 +106,12 @@ class Server:
                 return httpx.Response(200, json={})
             assert path == f"instances/{number}/torrents"
             assert request.extensions["timeout"]["read"] >= 60
-            assert b'name="torrent";' in request.content and self.torrent.dump() in request.content
+            assert b'name="torrent";' in request.content
+            if self.variants:
+                h = next(h for h, raw in self.variants.items() if raw in request.content)
+                self.rows.setdefault(number, []).append({**self.row(), "hash": h})
+                return httpx.Response(201, json={"added": 1})
+            assert self.torrent.dump() in request.content
             for option, value in (("paused", "true"), ("autoTMM", "false"), ("useDownloadPath", "false")):
                 assert f'name="{option}"\r\n\r\n{value}\r\n'.encode() in request.content
             self.rows[number] = [{**self.row(), "progress": 0, "state": "stoppedDL"} if self.recheck else self.row()]
@@ -110,7 +120,9 @@ class Server:
             assert path.split("/")[-2] in [r["hash"] for r in self.rows[number]]
         if path.endswith("/files"):
             assert request.url.params["refresh"] == "true"
-            return httpx.Response(200, json=[{"name": self.torrent.name, "size": self.torrent.size, "progress": 1}])
+            h = path.split("/")[-2]
+            self.file_reads.append(h)
+            return httpx.Response(200, json=self.source_files.get(h, [{"name": self.torrent.name, "size": self.torrent.size, "progress": 1}]))
         if path.endswith("/export"):
             self.exports += 1
             return httpx.Response(200, content=self.export_data or self.torrent.dump())
@@ -597,7 +609,6 @@ def test_invalid_hand_edited_settings(job, field, value):
 
 @pytest.mark.asyncio
 async def test_concurrent_snapshot_transactions(job):
-    import asyncio
 
     from src.torrent_clients.injection import update_snapshot
 
@@ -694,10 +705,10 @@ def test_startup_rejects_bad_section():
 @pytest.mark.asyncio
 async def test_stopped_after_check_fails_promptly(job, server):
     target = AsyncMock()
-    target.inventory.return_value = [{**server.row(), "state": "stoppedDL", "progress": 0}]
+    target.inventory.side_effect = [[{**server.row(), "state": state, "progress": 0.1}] for state in ("stoppedDL", "checkingDL", "stoppedDL")]
     with patch("src.torrent_clients.payload.asyncio.sleep", new=AsyncMock()), pytest.raises(RouteHold, match="failed"):
         await verify_add(target, job[2], "/films", "Original", False, existing=False)
-    assert target.inventory.await_count == 4
+    assert target.inventory.await_count == 3
     target.action.assert_awaited_once_with(job[2].infohash, recheck=True)
 
 
@@ -811,7 +822,9 @@ async def test_shared_root_rechecks_owner_and_competitor(job, server, change):
         assert f'name="skip_checking"\r\n\r\n{skip}\r\n'.encode() in server.posts[-2].content
     rivals = [filters for number, filters in server.queries if number == 8]
     assert len(rivals) == 2 and all('"/films/Lunar Current.mkv/" startsWith ContentPath' in query["expr"] for query in rivals)
-    assert all("hashes" in query for number, query in server.queries if number == 7)
+    destination = [query for number, query in server.queries if number == 7]
+    assert sum("expr" in query for query in destination) == 1
+    assert all("hashes" in query or "expr" in query for query in destination)
 
 
 @pytest.mark.asyncio
@@ -827,3 +840,237 @@ async def test_filter_rechecks_source_labels(job, server):
     with pytest.raises(RouteHold, match="No matching"):
         await inject(clients, meta, "NEXT", False, torrent, None)
     assert len(server.posts) == 2
+
+
+def variant(torrent, tracker):
+    other = torrent.copy()
+    other.metainfo["info"]["source"] = tracker
+    return other
+
+
+def larger_pieces(meta, torrent):
+    other = Torrent(path=Path(meta.path), piece_size=torrent.piece_size * 2, private=True)
+    other.generate(threads=1)
+    return other
+
+
+def checks(server):
+    return [b'name="skip_checking"\r\n\r\nfalse\r\n' in r.content for r in server.posts if r.url.path.endswith("/torrents")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seeded", [False, True])
+async def test_concurrent_hdd_batch(job, server, seeded):
+    from src.torrent_clients import injection
+
+    clients, meta, source = job
+    batch = [variant(source, str(n)) for n in range(14)]
+    server.variants = {item.infohash: item.dump() for item in batch}
+    if seeded:
+        server.rows[7] = [{**server.row(), "state": "stalledUP"}]
+
+    # Hold the first check until every tracker has performed its initial lookup.
+    ready = asyncio.Event()
+    seen = set()
+    inspect = injection.inspect_targets
+
+    async def lookup(targets, config, payload, torrent, *args):
+        result = await inspect(targets, config, payload, torrent, *args)
+        seen.add(torrent.infohash)
+        if len(seen) == len(batch):
+            ready.set()
+        return result
+
+    async def slow_check(*args, **kwargs):
+        await asyncio.wait_for(ready.wait(), 10)
+        if not kwargs.get("verified"):
+            clock.monotonic.return_value += 90
+        await verify_add(*args, **kwargs)
+
+    with patch.object(injection, "inspect_targets", lookup), patch.object(injection, "verify_add", slow_check), patch.object(injection, "time", wraps=time) as clock:
+        clock.monotonic.return_value = 1000
+        assert all(await asyncio.gather(*(inject(clients, meta, str(n), False, item, None) for n, item in enumerate(batch))))
+    assert len(checks(server)) == len(batch)
+    assert sum(checks(server)) == (0 if seeded else 1)
+    assert server.exports == int(seeded)
+    assert len(server.file_reads) == 2 * len(batch) - int(not seeded)
+    assert sum("expr" in query for _, query in server.queries) == 1
+    assert all(query for _, query in server.queries)
+    assert len(server.posts) == 2 * len(batch)
+    assert json.loads(snapshot(meta).read_text())["intents"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "pieces", "piece_size", "export", "progress", "auto", "unknown", "path", "layout", "size", "partial", "extra"])
+async def test_cold_source_proof(job, server, change):
+    clients, meta, torrent = job
+    source = variant(torrent, "source")
+    if change == "pieces":
+        source.metainfo["info"]["pieces"] = b"x" * len(source.metainfo["info"]["pieces"])
+    elif change == "piece_size":
+        source = larger_pieces(meta, torrent)
+    row = {**server.row(), "hash": source.infohash, "save_path": "/films/"}
+    if change == "progress":
+        row["progress"] = 0.5
+    elif change == "auto":
+        row["auto_tmm"] = True
+    elif change == "unknown":
+        del row["auto_tmm"]
+    elif change == "path":
+        row["save_path"] = "/other"
+    files = [{"name": torrent.name, "size": torrent.size, "progress": 1}]
+    if change == "layout":
+        files[0]["name"] = "elsewhere/" + torrent.name
+    elif change == "size":
+        files[0]["size"] += 1
+    elif change == "partial":
+        files[0]["progress"] = 0.5
+    elif change == "extra":
+        files.append({"name": "extra", "size": 1, "progress": 1})
+    server.source_files[source.infohash] = files
+    server.export_data = torrent.dump() if change == "export" else source.dump()
+    server.rows[7] = [row]
+    assert await inject(clients, meta, "TEST", False, torrent, None)
+    assert checks(server) == [change != "none"]
+    assert all(query for _, query in server.queries)
+    if change in ("none", "pieces", "piece_size", "export"):
+        assert server.exports == 1
+
+
+@pytest.mark.asyncio
+async def test_queued_hdd_check(job, server):
+    target = AsyncMock()
+    stopped = [{**server.row(), "state": "stoppedDL", "progress": 0}]
+    target.inventory.side_effect = [stopped] * 18 + [[{**server.row(), "state": "checkingDL", "progress": 0.2}], [server.row()]]
+    target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
+    with patch("src.torrent_clients.payload.asyncio.sleep", new=AsyncMock()) as sleep:
+        await verify_add(target, job[2], "/films", "Original", False, existing=False)
+    assert sum(call.args[0] for call in sleep.await_args_list) >= 120
+    assert [call.kwargs for call in target.action.await_args_list] == [{"recheck": True}, {"recheck": False}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cross", [True, False])
+async def test_accepted_timeout_recovery(job, server, cross):
+    clients, meta, torrent = job
+    server.recheck = True
+    key = "TEST/cross" if cross else "TEST/normal"
+    with patch.object(Qui, "action", new=AsyncMock()) as action, patch("asyncio.sleep", new=AsyncMock()) as sleep, pytest.raises(RouteHold, match="pending"):
+        await inject(clients, meta, "TEST", cross, torrent, None)
+    assert 120 <= sum(call.args[0] for call in sleep.await_args_list) <= 3600
+    action.assert_awaited_once()
+    assert json.loads(snapshot(meta).read_text())["intents"][key]["accepted"] is True
+    server.rows[7] = [server.row()]
+    server.source_files[torrent.infohash] = [{"name": "wrong", "size": torrent.size, "progress": 1}]
+    with pytest.raises(RouteHold, match="layout"):
+        await inject(clients, meta, "TEST", cross, torrent, None)
+    assert len(server.posts) == 1
+    server.source_files.clear()
+    if not cross:
+        with patch.object(Qui, "action", side_effect=RouteHold("resume failed")), pytest.raises(RouteHold, match="resume failed"):
+            await inject(clients, meta, "TEST", cross, torrent, None)
+        assert json.loads(snapshot(meta).read_text())["intents"][key]["accepted"] is True
+    assert await inject(clients, meta, "TEST", cross, torrent, None)
+    assert not await inject(clients, meta, "TEST", cross, torrent, None)
+    assert checks(server) == [True]
+    assert [json.loads(r.content)["action"] for r in server.posts[1:]] == ([] if cross else ["resume"])
+    assert json.loads(snapshot(meta).read_text())["intents"] == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_verification_does_not_authorize_waiters(job, server):
+    from src.torrent_clients import injection
+
+    clients, meta, source = job
+    batch = [variant(source, str(n)) for n in range(3)]
+    server.variants = {item.infohash: item.dump() for item in batch}
+
+    async def fail_first(target, torrent, *args, **kwargs):
+        if len(checks(server)) == 1:
+            server.rows[7][0].update(state="error", progress=0)
+            raise RouteHold("failed check")
+        await verify_add(target, torrent, *args, **kwargs)
+
+    with patch.object(injection, "verify_add", fail_first):
+        results = await asyncio.wait_for(asyncio.gather(*(inject(clients, meta, str(n), False, item, None) for n, item in enumerate(batch)), return_exceptions=True), 10)
+    assert results.count(True) == 2
+    assert sum(isinstance(result, RouteHold) for result in results) == 1
+    assert checks(server) == [True, True, False]
+    assert len(json.loads(snapshot(meta).read_text())["intents"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "path", "managed", "file", "disk"])
+async def test_revalidate_proof_after_long_check(job, server, change):
+    clients, meta, first = job
+    second = variant(first, "next")
+    server.variants = {item.infohash: item.dump() for item in (first, second)}
+    with patch("src.torrent_clients.injection.time", wraps=time) as clock:
+        clock.monotonic.return_value = 10
+        await inject(clients, meta, "TEST", False, first, None)
+        clock.monotonic.return_value += 125
+        if change == "path":
+            server.rows[7][0]["save_path"] = "/wrong"
+        elif change == "managed":
+            server.rows[7][0]["auto_tmm"] = True
+        elif change == "file":
+            server.source_files[first.infohash] = [{"name": first.name, "size": first.size, "progress": 0}]
+        elif change == "disk":
+            Path(meta.path).write_bytes(b"other" * 4000)
+        await inject(clients, meta, "NEXT", False, second, None)
+    assert checks(server) == [True, change != "none"]
+    assert server.exports == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", [{"state": "error"}, {"state": "missingFiles"}, {"auto_tmm": True}, {"save_path": "/wrong"}])
+async def test_queued_check_stops_on_drift_or_error(job, server, problem):
+    target = AsyncMock()
+    stopped = {**server.row(), "state": "stoppedDL", "progress": 0}
+    target.inventory.side_effect = [[stopped], [{**stopped, "state": "checkingUP", **problem}]]
+    with patch("asyncio.sleep", new=AsyncMock()), pytest.raises(RouteHold, match="missing data"):
+        await verify_add(target, job[2], "/films", "Original", False, existing=False)
+    target.action.assert_awaited_once_with(job[2].infohash, recheck=True)
+
+
+@pytest.mark.asyncio
+async def test_skipped_check_waits_for_qui_sync_without_rechecking(job, server):
+    target = AsyncMock()
+    target.inventory.side_effect = [[{**server.row(), "state": "stoppedDL", "progress": 0}], [server.row()]]
+    target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
+    with patch("asyncio.sleep", new=AsyncMock()):
+        await verify_add(target, job[2], "/films", "Original", False, existing=False, verified=True)
+    target.action.assert_awaited_once_with(job[2].infohash, recheck=False)
+
+
+@pytest.mark.asyncio
+async def test_distinct_piece_sizes_verify_independently(job, server):
+    clients, meta, first = job
+    second = larger_pieces(meta, first)
+    batch = [variant(item, tag) for item in (first, second) for tag in ("a", "b")]
+    server.variants = {item.infohash: item.dump() for item in batch}
+    both_checking = asyncio.Barrier(2)
+
+    async def check(*args, **kwargs):
+        if not kwargs["verified"]:
+            await asyncio.wait_for(both_checking.wait(), 5)
+        await verify_add(*args, **kwargs)
+
+    with patch("src.torrent_clients.injection.verify_add", check):
+        assert all(await asyncio.gather(*(inject(clients, meta, str(n), False, item, None) for n, item in enumerate(batch))))
+    assert sum(checks(server)) == 2
+
+
+@pytest.mark.asyncio
+async def test_disk_change_during_source_proof_blocks_submission(job, server):
+    clients, meta, torrent = job
+    source = variant(torrent, "source")
+    server.rows[7] = [{**server.row(), "hash": source.infohash}]
+
+    async def export(*_args):
+        Path(meta.path).write_bytes(b"other" * 4000)
+        return source.dump()
+
+    with patch.object(Qui, "export", export), pytest.raises(RouteHold, match="Payload changed"):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    assert not server.posts

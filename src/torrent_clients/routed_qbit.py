@@ -32,6 +32,9 @@ class Target:
         return torrent_endpoint(self.name)
 
     async def inventory(self, infohash: str = "", *, owner_path: str = "") -> list[dict[str, Any]]:
+        # A new inventory starts a new ownership decision, including after
+        # waiting for another tracker to finish its check.
+        self._sources.clear()
         if self.native:
             rows = await self.native.torrents(self.root, infohash, owner_path=owner_path)
         elif self.access:
