@@ -315,6 +315,18 @@ class UNIT3D:
                 return seconds
         return None
 
+    @staticmethod
+    def _rate_limit_remaining(response: Any) -> int | None:
+        """Remaining requests advertised by X-RateLimit-Remaining, or None when absent or unreadable."""
+        response_headers = getattr(response, "headers", None) or {}
+        raw = response_headers.get("X-RateLimit-Remaining")
+        if raw is None:
+            return None
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            return None
+
     @classmethod
     def _detail_request_delay(cls, response: Any) -> float:
         """Spacing before the next detail request, adapted to the tracker's rate-limit headers."""
@@ -323,9 +335,8 @@ class UNIT3D:
         capped_backoff = cls.DETAIL_FALLBACK_BACKOFF if backoff is None else min(backoff, cls.DETAIL_MAX_BACKOFF)
         if getattr(response, "status_code", None) == 429 or response_headers.get("Retry-After") is not None:
             return capped_backoff
-        try:
-            remaining = int(str(response_headers.get("X-RateLimit-Remaining")).strip())
-        except ValueError:
+        remaining = cls._rate_limit_remaining(response)
+        if remaining is None:
             return cls.DETAIL_REQUEST_SPACING  # header absent or unreadable: keep the conservative spacing
         if remaining >= cls.DETAIL_RATE_LIMIT_HEADROOM:
             return 0.0
@@ -361,8 +372,9 @@ class UNIT3D:
             return
         if len(entries) > MAX_TORRENT_DETAIL_REQUESTS:
             logger.debug(f"{self.tracker}: fetching details for the first {MAX_TORRENT_DETAIL_REQUESTS} of {len(entries)} results")
+        detail_entries = entries[:MAX_TORRENT_DETAIL_REQUESTS]
         delay = self.DETAIL_REQUEST_SPACING
-        for index, entry in enumerate(entries[:MAX_TORRENT_DETAIL_REQUESTS]):
+        for index, entry in enumerate(detail_entries):
             if index and delay > 0:
                 # Sequential; spacing adapts to X-RateLimit-Remaining / Retry-After when the tracker sends them.
                 await asyncio.sleep(delay)
@@ -377,21 +389,29 @@ class UNIT3D:
                     error = e if retried is None else retried
                     logger.debug(f"{self.tracker}: could not fetch details for torrent {entry['id']}: {error}")
                     failed = error.response if isinstance(error, httpx.HTTPStatusError) else None
-                    if failed is not None and failed.status_code == 429 and (self._requested_wait(failed) or 0.0) > self.DETAIL_MAX_BACKOFF:
-                        logger.debug(f"{self.tracker}: rate limited for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
-                        break
+                    if failed is not None and failed.status_code == 429:
+                        if (self._requested_wait(failed) or 0.0) > self.DETAIL_MAX_BACKOFF:
+                            logger.debug(f"{self.tracker}: rate limited for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                            break
+                        if retried is not None:
+                            logger.debug(f"{self.tracker}: still rate limited after retry, skipping remaining detail requests")
+                            break
                     delay = self.DETAIL_REQUEST_SPACING if failed is None else self._detail_request_delay(failed)
                     continue
                 response, data = retried
+            if isinstance(data, dict):
+                payload = cast(dict[str, Any], data)
+                nested = cast(dict[str, Any], payload.get("data") or {})
+                attributes = cast(dict[str, Any], payload.get("attributes") or nested.get("attributes") or {})
+                for key in ("media_info", "bd_info", "description"):
+                    if key in entry and key in attributes:
+                        entry[key] = attributes.get(key)
+            if index + 1 < len(detail_entries):
+                remaining = self._rate_limit_remaining(response)
+                if remaining is not None and remaining <= 0 and (self._requested_wait(response) or 0.0) > self.DETAIL_MAX_BACKOFF:
+                    logger.debug(f"{self.tracker}: rate limit exhausted for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                    break
             delay = self._detail_request_delay(response)
-            if not isinstance(data, dict):
-                continue
-            payload = cast(dict[str, Any], data)
-            nested = cast(dict[str, Any], payload.get("data") or {})
-            attributes = cast(dict[str, Any], payload.get("attributes") or nested.get("attributes") or {})
-            for key in ("media_info", "bd_info", "description"):
-                if key in entry and key in attributes:
-                    entry[key] = attributes.get(key)
 
     async def get_name(self, meta: Meta) -> dict[str, str]:
         if meta.manual_name is not None:

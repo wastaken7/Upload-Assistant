@@ -3,8 +3,8 @@
 import asyncio
 import time
 from collections.abc import Callable
-from email.utils import format_datetime
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import httpx
@@ -21,7 +21,10 @@ def detail_payload(torrent_id: str) -> dict[str, Any]:
 
 
 def entries(count: int) -> list[dict[str, Any]]:
-    return [{"id": str(index), "name": f"Fictional Picture 2031 1080p WEB-DL H.264-NOGRP{index}", "media_info": None, "bd_info": None, "description": None} for index in range(1, count + 1)]
+    return [
+        {"id": str(index), "name": f"Fictional Picture 2031 1080p WEB-DL H.264-NOGRP{index}", "media_info": None, "bd_info": None, "description": None}
+        for index in range(1, count + 1)
+    ]
 
 
 def make_tracker() -> Samaritano:
@@ -93,10 +96,29 @@ def test_threshold_is_inclusive(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sleeps == [0.5, 0.5]  # noqa: S101
 
 
-def test_exhausted_remaining_waits_for_reset_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exhausted_remaining_with_long_reset_skips_remaining_without_sleeping(monkeypatch: pytest.MonkeyPatch) -> None:
     reset = str(int(time.time()) + 3600)
-    sleeps, _calls = run_fill(monkeypatch, ok({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}), entries(2))
-    assert sleeps == [UNIT3D.DETAIL_MAX_BACKOFF]  # noqa: S101
+    items = entries(4)
+    sleeps, calls = run_fill(monkeypatch, ok({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}), items)
+    assert calls == ["1"]  # noqa: S101
+    assert sleeps == []  # noqa: S101
+    assert items[0]["media_info"] == "Video\nFormat : AVC (1)"  # noqa: S101
+    assert all(item["media_info"] is None for item in items[1:])  # noqa: S101
+
+
+def test_exhausted_remaining_with_short_reset_waits_and_continues(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        if torrent_id == "1":
+            return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "4"})
+        return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "50"})
+
+    items = entries(2)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "2"]  # noqa: S101
+    assert sleeps == [4.0]  # noqa: S101
+    assert items[0]["media_info"] == "Video\nFormat : AVC (1)"  # noqa: S101
+    assert items[1]["media_info"] == "Video\nFormat : AVC (2)"  # noqa: S101
 
 
 def test_429_with_short_retry_after_backs_off_and_retries_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,20 +158,19 @@ def test_429_retry_after_http_date_is_honoured(monkeypatch: pytest.MonkeyPatch) 
     assert items[0]["media_info"] == "Video\nFormat : AVC (1)"  # noqa: S101
 
 
-def test_429_retry_failure_backs_off_before_next_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repeated_429_without_retry_after_stops_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         torrent_id = request.url.path.rsplit("/", 1)[1]
         if torrent_id == "1":
             return httpx.Response(429)
         return httpx.Response(200, json=detail_payload(torrent_id))
 
-    items = entries(2)
+    items = entries(4)
     sleeps, calls = run_fill(monkeypatch, handler, items)
-    # No Retry-After: fallback backoff before the retry, then again before the next torrent.
-    assert calls == ["1", "1", "2"]  # noqa: S101
-    assert sleeps == [UNIT3D.DETAIL_FALLBACK_BACKOFF, UNIT3D.DETAIL_FALLBACK_BACKOFF]  # noqa: S101
-    assert items[0]["media_info"] is None  # noqa: S101
-    assert items[1]["media_info"] == "Video\nFormat : AVC (2)"  # noqa: S101
+    # No Retry-After: fallback backoff before the single retry, then stop without hammering later entries.
+    assert calls == ["1", "1"]  # noqa: S101
+    assert sleeps == [UNIT3D.DETAIL_FALLBACK_BACKOFF]  # noqa: S101
+    assert all(item["media_info"] is None for item in items)  # noqa: S101
 
 
 def test_429_with_long_retry_after_stops_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,7 +204,7 @@ def test_429_retry_with_long_retry_after_stops_detail_requests(monkeypatch: pyte
     assert all(item["media_info"] is None for item in items)  # noqa: S101
 
 
-def test_429_retry_uses_retry_response_wait_before_next_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repeated_429_with_short_retry_after_stops_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -195,10 +216,30 @@ def test_429_retry_uses_retry_response_wait_before_next_request(monkeypatch: pyt
             return httpx.Response(429, headers={"Retry-After": "2"})
         return httpx.Response(200, json=detail_payload(torrent_id))
 
+    items = entries(4)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "1"]  # noqa: S101
+    assert sleeps == [5.0]  # noqa: S101
+    assert all(item["media_info"] is None for item in items)  # noqa: S101
+
+
+def test_429_retry_non_429_error_uses_retry_response_wait_before_next_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        attempts.append(torrent_id)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "5"})
+        if len(attempts) == 2:
+            return httpx.Response(503, headers={"Retry-After": "2"})
+        return httpx.Response(200, json=detail_payload(torrent_id))
+
     items = entries(2)
     sleeps, calls = run_fill(monkeypatch, handler, items)
     assert calls == ["1", "1", "2"]  # noqa: S101
     assert sleeps == [5.0, 2.0]  # noqa: S101
+    assert items[0]["media_info"] is None  # noqa: S101
     assert items[1]["media_info"] == "Video\nFormat : AVC (2)"  # noqa: S101
 
 
