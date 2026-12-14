@@ -211,3 +211,79 @@ def test_dynamic_hdr_cleans_temp_artifacts_on_error(tmp_path: Path, monkeypatch)
     assert generated == []  # noqa: S101
     metadata_dir = tmp_path / "tmp" / "error-hdr-test" / "dynamic_hdr_plots" / ".metadata"
     assert list(metadata_dir.glob("*")) == []  # noqa: S101
+
+
+@pytest.mark.parametrize("failure_mode", ["none", "exception"])
+def test_dynamic_hdr_skips_hevc_extract_when_no_tools_resolve(tmp_path: Path, monkeypatch, failure_mode: str) -> None:  # type: ignore[no-untyped-def]
+    from src.dynamic_hdr_plot import process_dynamic_hdr_plots
+
+    source = tmp_path / "large_remux.m2ts"
+    source.write_bytes(b"m2ts")
+    extract_called = False
+
+    async def fake_extract_hevc(*_args, **_kwargs) -> Path:
+        nonlocal extract_called
+        extract_called = True
+        raise AssertionError("_extract_hevc must not be called when no tools are available")
+
+    async def fake_get_tool(_base_dir: str, kind: str) -> str | None:
+        if failure_mode == "exception":
+            raise RuntimeError(f"{kind} download failed")
+        return None
+
+    monkeypatch.setattr("src.dynamic_hdr_plot._extract_hevc", fake_extract_hevc)
+    monkeypatch.setattr("src.dynamic_hdr_plot.get_tool", fake_get_tool)
+    monkeypatch.setattr("src.dynamic_hdr_plot.configured_binary", lambda *_args, **_kwargs: None)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid=f"missing-tools-{failure_mode}",
+        hdr="DV HDR10+",
+        filelist=[str(source)],
+        skip_imghost_upload=True,
+    )
+    config = {"DEFAULT": {"dynamic_hdr_plot_max_files": 1}}
+
+    generated = asyncio.run(process_dynamic_hdr_plots(meta, config))
+
+    assert generated == []  # noqa: S101
+    assert not extract_called  # noqa: S101
+
+
+def test_dynamic_hdr_only_runs_resolved_tools_on_partial_resolution(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from src.dynamic_hdr_plot import process_dynamic_hdr_plots
+
+    source = tmp_path / "partial.mp4"
+    source.write_bytes(b"mp4")
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str]) -> None:
+        commands.append(command)
+        out = Path(command[-1])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"data")
+
+    async def fake_get_tool(_base_dir: str, kind: str) -> str:
+        if kind == "hdr10plus":
+            raise RuntimeError("hdr10plus_tool unavailable")
+        return "fake_dovi_tool"
+
+    monkeypatch.setattr("src.dynamic_hdr_plot._run", fake_run)
+    monkeypatch.setattr("src.dynamic_hdr_plot.get_tool", fake_get_tool)
+    monkeypatch.setattr("src.dynamic_hdr_plot.configured_binary", lambda *_args, **_kwargs: None)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="partial-tools-test",
+        hdr="DV HDR10+",
+        filelist=[str(source)],
+        skip_imghost_upload=True,
+    )
+    config = {"DEFAULT": {"dynamic_hdr_plot_max_files": 1}}
+
+    generated = asyncio.run(process_dynamic_hdr_plots(meta, config))
+
+    assert len(generated) == 1  # noqa: S101
+    assert "dynamic_hdr_dovi_" in Path(generated[0]).name  # noqa: S101
+    assert sum(1 for cmd in commands if "-f" in cmd and "hevc" in cmd) == 1  # noqa: S101
+    assert all("hdr10plus" not in cmd[0] for cmd in commands)  # noqa: S101

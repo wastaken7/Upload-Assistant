@@ -96,6 +96,16 @@ async def _extract_hevc(source: Path, work_dir: Path, ffmpeg_binary: str) -> Pat
     return hevc_path
 
 
+async def _resolve_tool(base_dir: str, kind: str, config: dict[str, Any]) -> tuple[str, str | None, Exception | None]:
+    try:
+        binary = configured_binary(f"{TOOLS[kind]['command']}_path", config) or await get_tool(base_dir, kind)
+        if not binary:
+            return kind, None, RuntimeError(f"{TOOLS[kind]['command']} binary is unavailable")
+        return kind, binary, None
+    except Exception as error:
+        return kind, None, error
+
+
 async def _generate_plot(
     binary: str,
     kind: str,
@@ -188,68 +198,90 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
     logger.info("[yellow]Generating dynamic HDR plots reads each selected video file in full; this may take a while for large releases.[/yellow]")
     progress_id = f"dynamic-hdr-plot-{meta.uuid}"
     publish_progress(progress_id, "Generating dynamic HDR plots", current=0, total=len(jobs), detail="Preparing metadata tools", group="dynamic_hdr", unit="plots")
-    tools: dict[str, str] = {}
     ffmpeg_binary = configured_binary("ffmpeg_path", config) or "ffmpeg"
     work_dir = output_dir / ".metadata"
     generated: list[str] = []
     generated_by_kind = dict.fromkeys(formats, 0)
     completed_jobs = 0
 
-    for source in sources:
-        extracted_hevc: Path | None = None
-        planned_hevc = work_dir / f"{_artifact_name(source)}.hevc" if source.suffix.lower() in NEEDS_HEVC_EXTRACT else None
-        try:
-            if planned_hevc is not None:
-                try:
-                    extracted_hevc = await _extract_hevc(source, work_dir, ffmpeg_binary)
-                except Exception as error:
-                    for kind in formats:
-                        completed_jobs += 1
-                        detail = f"{kind} plot failed for {source.name}: {error!s}"
+    resolved_tools: list[tuple[str, str]] = []
+    for kind, binary, error in await asyncio.gather(*(_resolve_tool(meta.base_dir, kind, config) for kind in formats)):
+        if binary is not None:
+            resolved_tools.append((kind, binary))
+            continue
+        error_detail = str(error) if error is not None else f"{TOOLS[kind]['command']} binary is unavailable"
+        for source in sources:
+            completed_jobs += 1
+            detail = f"{kind} plot failed for {source.name}: {error_detail}"
+            logger.warning(f"[yellow]{detail}[/yellow]")
+            publish_progress(
+                progress_id,
+                "Generating dynamic HDR plots",
+                current=completed_jobs,
+                total=len(jobs),
+                detail=detail,
+                group="dynamic_hdr",
+                unit="plots",
+            )
+
+    if resolved_tools:
+        for source in sources:
+            extracted_hevc: Path | None = None
+            planned_hevc = work_dir / f"{_artifact_name(source)}.hevc" if source.suffix.lower() in NEEDS_HEVC_EXTRACT else None
+            try:
+                if planned_hevc is not None:
+                    try:
+                        extracted_hevc = await _extract_hevc(source, work_dir, ffmpeg_binary)
+                    except Exception as error:
+                        for kind, _ in resolved_tools:
+                            completed_jobs += 1
+                            detail = f"{kind} plot failed for {source.name}: {error!s}"
+                            logger.warning(f"[yellow]{detail}[/yellow]")
+                            publish_progress(
+                                progress_id,
+                                "Generating dynamic HDR plots",
+                                current=completed_jobs,
+                                total=len(jobs),
+                                detail=detail,
+                                group="dynamic_hdr",
+                                unit="plots",
+                            )
+                        continue
+
+                async def _run_kind_job(
+                    kind: str,
+                    binary: str,
+                    current_source: Path = source,
+                    shared_hevc: Path | None = extracted_hevc,
+                ) -> tuple[str, Path | None]:
+                    nonlocal completed_jobs
+                    try:
+                        plot = await _generate_plot(binary, kind, current_source, output_dir, ffmpeg_binary, extracted_hevc=shared_hevc)
+                        detail = f"Generated {kind} plot for {current_source.name}"
+                        result_plot: Path | None = plot
+                    except Exception as error:
+                        detail = f"{kind} plot failed for {current_source.name}: {error!s}"
                         logger.warning(f"[yellow]{detail}[/yellow]")
-                        publish_progress(
-                            progress_id,
-                            "Generating dynamic HDR plots",
-                            current=completed_jobs,
-                            total=len(jobs),
-                            detail=detail,
-                            group="dynamic_hdr",
-                            unit="plots",
-                        )
-                    continue
+                        result_plot = None
+                    completed_jobs += 1
+                    publish_progress(
+                        progress_id,
+                        "Generating dynamic HDR plots",
+                        current=completed_jobs,
+                        total=len(jobs),
+                        detail=detail,
+                        group="dynamic_hdr",
+                        unit="plots",
+                    )
+                    return kind, result_plot
 
-            async def _run_kind_job(kind: str, current_source: Path = source, shared_hevc: Path | None = extracted_hevc) -> tuple[str, Path | None]:
-                nonlocal completed_jobs
-                try:
-                    if kind not in tools:
-                        tools[kind] = configured_binary(f"{TOOLS[kind]['command']}_path", config) or await get_tool(meta.base_dir, kind)
-                    binary = tools[kind]
-                    plot = await _generate_plot(binary, kind, current_source, output_dir, ffmpeg_binary, extracted_hevc=shared_hevc)
-                    detail = f"Generated {kind} plot for {current_source.name}"
-                    result_plot: Path | None = plot
-                except Exception as error:
-                    detail = f"{kind} plot failed for {current_source.name}: {error!s}"
-                    logger.warning(f"[yellow]{detail}[/yellow]")
-                    result_plot = None
-                completed_jobs += 1
-                publish_progress(
-                    progress_id,
-                    "Generating dynamic HDR plots",
-                    current=completed_jobs,
-                    total=len(jobs),
-                    detail=detail,
-                    group="dynamic_hdr",
-                    unit="plots",
-                )
-                return kind, result_plot
-
-            results = await asyncio.gather(*(_run_kind_job(kind) for kind in formats))
-            for kind, plot in results:
-                if plot is not None:
-                    generated.append(str(plot))
-                    generated_by_kind[kind] += 1
-        finally:
-            _unlink_quietly(planned_hevc)
+                results = await asyncio.gather(*(_run_kind_job(kind, binary) for kind, binary in resolved_tools))
+                for kind, plot in results:
+                    if plot is not None:
+                        generated.append(str(plot))
+                        generated_by_kind[kind] += 1
+            finally:
+                _unlink_quietly(planned_hevc)
 
     for kind, count in generated_by_kind.items():
         await record_event_async("artifact", service="screenshot", operation="created", category=f"{kind}_plot", count=count)

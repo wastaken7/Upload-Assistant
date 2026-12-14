@@ -81,3 +81,34 @@ def test_optimize_images_single_path_and_error_isolation(tmp_path: Path, monkeyp
     optimized.clear()
     module.optimize_images([good], {"optimize_images": False})
     assert optimized == []  # noqa: S101
+
+
+def test_optimize_images_deduplicates_paths(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    first = tmp_path / "01a.png"
+    second = tmp_path / "02a.png"
+    first.write_bytes(b"png")
+    second.write_bytes(b"png")
+
+    calls: list[Path] = []
+    lock = threading.Lock()
+
+    def fake_optimize(path: Path, level: int = 3) -> None:
+        _ = level
+        with lock:
+            calls.append(Path(path))
+
+    module = _load_vs_module(monkeypatch, SimpleNamespace(optimize=fake_optimize))
+
+    module.optimize_images(
+        [first, str(first), tmp_path / "." / "01a.png", second, first, str(second)],
+        {"optimize_images": True},
+    )
+
+    assert len(calls) == 2  # noqa: S101
+    assert {p.resolve() for p in calls} == {first.resolve(), second.resolve()}  # noqa: S101
+
+    # All-duplicate input resolves to a single unique optimize call
+    calls.clear()
+    module.optimize_images([first, str(first), tmp_path / "." / "01a.png"], {"optimize_images": True})
+    assert len(calls) == 1  # noqa: S101
+    assert calls[0].resolve() == first.resolve()  # noqa: S101

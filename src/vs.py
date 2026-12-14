@@ -71,7 +71,16 @@ def optimize_images(image: str | Path | Iterable[str | Path], config: dict[str, 
         return
 
     raw_paths = [image] if isinstance(image, (str, Path)) else list(image)
-    existing_paths = [path for p in raw_paths if (path := Path(p)).exists()]
+    existing_paths: list[Path] = []
+    seen_paths: set[str] = set()
+    for raw_path in raw_paths:
+        path = Path(raw_path)
+        if not path.exists():
+            continue
+        key = os.path.normcase(str(path.resolve()))
+        if key not in seen_paths:
+            seen_paths.add(key)
+            existing_paths.append(path)
     if not existing_paths:
         return
 
