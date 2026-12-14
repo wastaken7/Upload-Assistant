@@ -222,6 +222,56 @@ test("normalizes blank path lines and validates priority before preview or save"
   });
 });
 
+test("verified cross-seeds default to stopped and support inherited and explicit choices", async () => {
+  const { root, calls, model } = await render();
+  const label = "Start verified cross-seeds";
+  const defaults = expand(root, "Instance defaults");
+  const movies = expand(root, "Movies overrides");
+  assert.equal(control(defaults, label).props.value, "false");
+  assert.equal(control(movies, label).props.value, "");
+  change(control(defaults, label), "true");
+  change(control(movies, label), "false");
+  await act(async () => model().save());
+  const saved = calls.at(-1).instances;
+  assert.equal(saved["qui:1"].defaults.start_cross_seeds, true);
+  assert.equal(saved["qui:1"].types.MOVIE.start_cross_seeds, false);
+
+  const reload = await render({ instances: saved });
+  const rule = expand(reload.root, "Movies overrides");
+  assert.equal(
+    control(expand(reload.root, "Instance defaults"), label).props.value,
+    "true",
+  );
+  assert.equal(control(rule, label).props.value, "false");
+  change(control(rule, label), "");
+  change(control(rule, "Cross-seeding"), "false");
+  assert.doesNotMatch(text(rule), /Start verified cross-seeds/);
+  change(control(rule, "Cross-seeding"), "");
+  await act(async () => reload.model().save());
+  const card = reload.calls.at(-1).instances["qui:1"];
+  assert.equal(card.defaults.start_cross_seeds, true);
+  assert.deepEqual(card.types.MOVIE, {});
+});
+
+test("cross-seed preview shows the effective start policy", async () => {
+  const reply = {};
+  const { root } = await render({}, reply);
+  change(control(root, "Cross-seed"), true);
+  for (const start of [true, false]) {
+    reply.preview = Response.json({
+      success: true,
+      media: "MOVIE",
+      client: "qui:1",
+      start_cross_seeds: start,
+    });
+    await click(root, "Preview route");
+    assert.match(
+      text(root),
+      start ? /Start after verification/ : /Keep stopped/,
+    );
+  }
+});
+
 test("changing Qui servers never reuses saved credentials or numeric assignments", async () => {
   const { root, calls, model } = await render();
   change(control(root, "Qui server URL"), "  https://example.invalid/// ");

@@ -433,7 +433,12 @@ def test_automatic_routing_editor_keeps_native_credentials_server_side(redaction
         "enabled": True,
         "url": "https://qui.invalid/base",
         "api_key": "fictional-native",
-        "instances": {"qui:9": {"types": {"TV": {"qbit_tag": "series"}, "ANIME": {"qbit_cross_cat": "Ani"}}}},
+        "instances": {
+            "qui:9": {
+                "defaults": {"start_cross_seeds": True},
+                "types": {"TV": {"qbit_tag": "series"}, "ANIME": {"qbit_cross_cat": "Ani", "start_cross_seeds": False}},
+            },
+        },
     }
 
     def save(body):
@@ -449,6 +454,9 @@ def test_automatic_routing_editor_keeps_native_credentials_server_side(redaction
     assert "fictional-native" not in json.dumps(loaded)
     result, status = request({**loaded, "action": "preview", "sample": {"media": "TV", "anime": True, "cross": True}})
     assert status == 200 and result["client"] == "qui:9" and result["category"] == "Ani"
+    assert result["start_cross_seeds"] is False
+    result, status = request({**loaded, "action": "preview", "sample": {"media": "TV", "cross": True}})
+    assert status == 200 and result["start_cross_seeds"] is True
     assert save({**loaded, "enabled": False})[1] == 200
     before = redaction_config.read_bytes()
     assert b"fictional-native" in before

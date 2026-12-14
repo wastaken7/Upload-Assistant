@@ -20,6 +20,7 @@ OPTIONS = {
     "linking",
     "linked_folder",
     "cross_seed",
+    "start_cross_seeds",
     "match_existing_content",
     "use_tracker_as_tag",
     "super_seed_trackers",
@@ -74,7 +75,7 @@ def validate_settings(settings: dict[str, Any]) -> None:
                     raise RouteHold("Invalid content layout.")
                 elif key == "path" and value and (not isinstance(value, str) or not absolute(value)):
                     raise RouteHold("Use an absolute path filter.")
-                elif key in ("cross_seed", "use_tracker_as_tag"):
+                elif key in ("cross_seed", "start_cross_seeds", "use_tracker_as_tag"):
                     if type(value) is not bool:
                         raise RouteHold("Invalid cross-seed setting.")
                 elif key in ("local_path", "remote_path", "linked_folder"):
@@ -102,7 +103,12 @@ def absolute(path: str) -> bool:
 def options(config: dict[str, Any], name: str, media: str) -> dict[str, Any]:
     card = config["TORRENT_ROUTING"]["instances"].get(name, {})
     base: dict[str, Any] = {} if name.startswith("qui:") else config.get("TORRENT_CLIENTS", {}).get(name, {})
-    return {**base, **card.get("defaults", {}), **card.get("types", {}).get(media, {})}
+    # Only validated routing rules may opt into starting a cross-seed.
+    client = base.copy()
+    client.pop("start_cross_seeds", None)
+    client.update(card.get("defaults", {}))
+    client.update(card.get("types", {}).get(media, {}))
+    return client
 
 
 class OutsideMapping(RouteHold):

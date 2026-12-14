@@ -294,7 +294,10 @@ def config_routing():
         name, media = route(config, sample["media"], sample.get("anime", False), path, tracker, cross, sources)
         client = options(config, name, media)
         category, tags = qbit_labels(client, Meta(), tracker, cross)
-        return jsonify({"success": True, "client": name, "media": media, "path": mapped(Path(path), client) if path else "", "category": category, "tags": tags})
+        preview: dict[str, Any] = {"success": True, "client": name, "media": media, "path": mapped(Path(path), client) if path else "", "category": category, "tags": tags}
+        if cross:
+            preview["start_cross_seeds"] = client.get("start_cross_seeds", False)
+        return jsonify(preview)
     except RouteHold as error:
         return jsonify({"success": False, "error": str(error)}), 400
     except ValueError, KeyError, TypeError, AttributeError:

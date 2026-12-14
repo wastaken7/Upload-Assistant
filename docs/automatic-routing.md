@@ -31,9 +31,15 @@ With shared storage, UA checks the selected client by hash when rules identify a
 
 UA checks the local torrent manifest and compares complete client files at mapped paths. It can seed a pack in place even when the root directory has a different name. Optional hardlinks or symlinks need an existing link directory visible through the mapping. Hardlinks require the same filesystem. UA accepts linked subtitles and other non-video files in its own multifile manifests. External cross-seed links still require explicit source selection. No copy fallback runs. An incompatible layout, missing file or conflicting link holds the add.
 
-Routed adds disable automatic torrent management and start stopped. UA requests a full check unless it just confirmed an identical payload at this destination. Reuse requires identical pieces, names, sizes and file metadata, plus fresh confirmation of the complete source and its layout. The proof expires after 60 seconds. UA waits for a complete client state and the expected save path and file layout before starting a normal seed. A check that takes longer than the polling window leaves the torrent stopped for review. Check the client before retrying.
+Routed adds disable automatic torrent management and start stopped. UA requests a full check unless it just confirmed an identical payload at this destination. Reuse requires identical pieces, names, sizes and file metadata, plus fresh confirmation of the complete source and its layout. UA can reuse a proof for 10 minutes after its last successful validation. UA waits for a complete client state and the expected save path and file layout before starting a normal seed. A check that takes longer than the polling window leaves the torrent stopped for review. Check the client before retrying.
 
-Cross-seeds inherit normal tags and category unless overridden. Disable them by instance or media type if desired. Renamed cross-seeds need explicit linking. UA matches names and sizes, holds ambiguous renames and checks the pieces before creating links. An external torrent needs matching piece hashes from a verified source or a local piece check. Cross-seeds remain stopped. UA does not invoke Qui's cross-seed automation.
+Cross-seeds inherit normal tags and category unless overridden. Disable them by instance or media type if desired. Renamed cross-seeds need explicit linking. UA matches names and sizes, holds ambiguous renames and checks the pieces before creating links. An external torrent needs matching piece hashes from a verified source or a local piece check. UA does not invoke Qui's cross-seed automation.
+
+### Start verified cross-seeds
+
+Cross-seeds stay stopped by default. To start them automatically, open **Instance defaults**, set **Start verified cross-seeds** to **Yes** and save the configuration. Each media type can **Inherit** that setting or override it with **Yes** or **No**. Preview a cross-seed to see which setting applies. Disabling cross-seeding still blocks the add.
+
+UA always adds the torrent stopped. It starts only its own verified additions after checking completion, manual management, the exact save path, and the file layout and sizes. A failed start keeps the pending entry so a retry can verify and resume the same torrent without adding it again. Existing torrents without a matching pending entry are left alone. This setting does not change normal uploads or clients used with routing disabled.
 
 ## Configuration example
 
@@ -55,7 +61,11 @@ This optional section goes inside the existing `config` dictionary. Replace the 
             "types": {"MOVIE": {"qbit_cat": "Movies", "qbit_cross_cat": "Movie seeds"}},
         },
         "qui:12": {
-            "types": {"TV": {"qbit_cat": "Shows"}, "ANIME": {"qbit_cat": "Anime"}},
+            "defaults": {"start_cross_seeds": True},
+            "types": {
+                "TV": {"qbit_cat": "Shows"},
+                "ANIME": {"qbit_cat": "Anime", "start_cross_seeds": False},
+            },
         },
         "music_box": {
             "types": {"MUSIC": {"cross_seed": False, "priority": 10, "path": "/audio"}},

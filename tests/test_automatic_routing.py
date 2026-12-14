@@ -207,6 +207,55 @@ async def test_native_add_and_retry(job, server, cross):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("default", "override", "resume"),
+    [(None, None, False), (False, None, False), (True, None, True), (True, False, False), (False, True, True)],
+)
+async def test_start_cross_seeds_inherits_and_overrides(job, server, default, override, resume):
+    clients, meta, torrent = job
+    card = clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]
+    if default is not None:
+        card["defaults"]["start_cross_seeds"] = default
+    if override is not None:
+        meta.anime = True
+        card["types"]["ANIME"] = {"start_cross_seeds": override}
+    assert await inject(clients, meta, "TEST", True, torrent, None)
+    assert json.loads(snapshot(meta).read_text())["intents"] == {}
+    assert not await inject(clients, meta, "TEST", True, torrent, None)
+    assert checks(server) == [True]
+    assert [json.loads(req.content) for req in server.posts[1:]] == ([{"action": "resume", "hashes": [torrent.infohash]}] if resume else [])
+
+
+@pytest.mark.asyncio
+async def test_start_cross_seeds_leaves_unrelated_stopped_hash_alone(job, server):
+    clients, meta, torrent = job
+    clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["start_cross_seeds"] = True
+    server.rows[7] = [server.row()]
+    assert not await inject(clients, meta, "TEST", True, torrent, None)
+    assert not server.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["incomplete", "layout", "path", "managed"])
+async def test_start_cross_seeds_requires_verified_payload(job, server, problem):
+    torrent = job[2]
+    target = AsyncMock()
+    row = server.row()
+    target.files.return_value = [{"name": "wrong.mkv" if problem == "layout" else torrent.name, "size": torrent.size, "progress": 1}]
+    if problem == "path":
+        row["save_path"] = "/other"
+    elif problem == "managed":
+        row["auto_tmm"] = True
+    if problem == "incomplete":
+        target.inventory.side_effect = [[{**row, "state": state, "progress": 0.9}] for state in ("checkingDL", "stoppedDL")]
+    else:
+        target.inventory.return_value = [row]
+    with patch("asyncio.sleep", new=AsyncMock()), pytest.raises(RouteHold):
+        await verify_add(target, torrent, "/films", "Original", True, existing=False, start_cross_seeds=True)
+    target.action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_stopped_recheck_before_resume(job, server):
     server.recheck = True
     with patch("src.torrent_clients.payload.asyncio.sleep", new=AsyncMock()):
@@ -447,6 +496,25 @@ async def test_named_existing_seed_and_super_seed(job, server, tmp_path, mode):
     qbt.torrents_set_super_seeding.assert_called_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opt_in", [False, True])
+async def test_named_cross_seed_requires_routing_opt_in(job, server, opt_in):
+    clients, meta, torrent = job
+    clients.config["TORRENT_CLIENTS"] = {"named": {"torrent_client": "qbit", "start_cross_seeds": True, "super_seed_trackers": ["TEST"]}}
+    card = clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]
+    clients.config["TORRENT_ROUTING"]["instances"] = {"named": card}
+    if opt_in:
+        card["defaults"]["start_cross_seeds"] = True
+    qbt = MagicMock()
+    qbt.torrents_info.side_effect = [[], [], [server.row()]]
+    qbt.torrents_files.return_value = [{"name": torrent.name, "size": torrent.size, "progress": 1}]
+    with patch.object(clients, "_open_qbit_access", return_value=QbitAccess({}, qbt_client=qbt)):
+        assert await inject(clients, meta, "TEST", True, torrent, None)
+    assert qbt.torrents_add.call_args.kwargs["is_stopped"] is True
+    assert qbt.torrents_resume.call_count == int(opt_in)
+    qbt.torrents_set_super_seeding.assert_not_called()
+
+
 @pytest.mark.parametrize("multi", [True, False])
 def test_renamed_cross_files(job, multi):
     _, meta, torrent = job
@@ -597,6 +665,9 @@ async def test_disc_and_conflicting_link(tmp_path):
         ("path", "relative"),
         ("linking", "copy"),
         ("cross_seed", 0),
+        ("start_cross_seeds", "false"),
+        ("start_cross_seeds", 1),
+        ("start_cross_seeds", None),
         ("priority", 1.5),
         ("local_path", ["/no-remote"]),
         ("linked_folder", [None]),
@@ -961,9 +1032,11 @@ async def test_queued_hdd_check(job, server):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cross", [True, False])
-async def test_accepted_timeout_recovery(job, server, cross):
+@pytest.mark.parametrize(("cross", "start"), [(False, False), (True, False), (True, True)])
+async def test_accepted_timeout_recovery(job, server, cross, start):
     clients, meta, torrent = job
+    if start:
+        clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["start_cross_seeds"] = True
     server.recheck = True
     key = "TEST/cross" if cross else "TEST/normal"
 
@@ -981,14 +1054,16 @@ async def test_accepted_timeout_recovery(job, server, cross):
         await inject(clients, meta, "TEST", cross, torrent, None)
     assert len(server.posts) == 1
     server.source_files.clear()
-    if not cross:
+    if start:
+        server.rows[7][0]["state"] = "pausedUP"
+    if not cross or start:
         with patch.object(Qui, "action", side_effect=RouteHold("resume failed")), pytest.raises(RouteHold, match="resume failed"):
             await inject(clients, meta, "TEST", cross, torrent, None)
         assert json.loads(snapshot(meta).read_text())["intents"][key]["accepted"] is True
     assert await inject(clients, meta, "TEST", cross, torrent, None)
     assert not await inject(clients, meta, "TEST", cross, torrent, None)
     assert checks(server) == [True]
-    assert [json.loads(r.content)["action"] for r in server.posts[1:]] == ([] if cross else ["resume"])
+    assert [json.loads(r.content)["action"] for r in server.posts[1:]] == (["resume"] if not cross or start else [])
     assert json.loads(snapshot(meta).read_text())["intents"] == {}
 
 

@@ -414,7 +414,7 @@ async def inject(
             if type(added) is not int or not pending["at"] - 30 <= added <= pending["at"] + 180:
                 raise RouteHold("Could not attribute this stopped torrent to the interrupted add.")
         ours = existing is None or bool(pending)
-        await verify_add(target, torrent, save, layout, cross, existing=not ours, verified=verified)
+        await verify_add(target, torrent, save, layout, cross, existing=not ours, verified=verified, start_cross_seeds=client.get("start_cross_seeds", False))
         if ours:
             if not cross and tracker in (client.get("super_seed_trackers") or []):
                 await target.action(torrent.infohash, super_seed=True)

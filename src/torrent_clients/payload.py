@@ -211,7 +211,7 @@ async def existing_placement(target: Target, rows: list[dict[str, Any]], torrent
     return None
 
 
-async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool, verified: bool = False) -> None:
+async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, cross: bool, *, existing: bool, verified: bool = False, start_cross_seeds: bool = False) -> None:
     """Never start a missing, checking, relocated or incomplete torrent."""
     next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
@@ -233,7 +233,7 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             elif complete(row):
                 if not matches_manifest(torrent, layout, await target.files(torrent.infohash)):
                     raise RouteHold("Actual client layout differs from the verified payload.")
-                if not cross and not existing and state in {"stoppedUP", "pausedUP"}:
+                if (not cross or start_cross_seeds) and not existing and state in {"stoppedUP", "pausedUP"}:
                     await target.action(torrent.infohash, recheck=False)
                 return
             elif existing:

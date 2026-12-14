@@ -273,7 +273,7 @@
         </label>
       );
     }
-    function choice(key, label, choices) {
+    function choice(key, label, choices, inherit = true) {
       let selected = values[key];
       if (key === "match_existing_content" && selected !== undefined) {
         selected = selected === true ? "prefer" : selected || "off";
@@ -283,7 +283,7 @@
           {label}
           <select
             className={select}
-            value={String(selected ?? "")}
+            value={String(selected ?? (inherit ? "" : false))}
             onChange={(e) => {
               const value = e.target.value;
               change(
@@ -294,7 +294,7 @@
               );
             }}
           >
-            <option value="">Inherit</option>
+            {inherit && <option value="">Inherit</option>}
             {Object.entries(choices).map(([value, title]) => (
               <option key={value} value={value}>
                 {title}
@@ -326,10 +326,19 @@
               })}
               {textField("linked_folder", "Link directories")}
             </div>
-            {choice("cross_seed", "Cross-seeding", {
-              true: "Allow stopped adds",
-              false: "Disable",
-            })}
+            <div className={grid}>
+              {choice("cross_seed", "Cross-seeding", {
+                true: "Allow",
+                false: "Disable",
+              })}
+              {values.cross_seed !== false &&
+                choice(
+                  "start_cross_seeds",
+                  "Start verified cross-seeds",
+                  { true: "Yes", false: "No" },
+                  Boolean(type),
+                )}
+            </div>
             {values.cross_seed !== false && (
               <div className={grid}>
                 {textField("qbit_cross_tag", "Cross-seed tags")}
@@ -526,6 +535,10 @@
         data.path,
         data.category && "Category " + data.category,
         data.tags && "Tags " + data.tags,
+        data.start_cross_seeds !== undefined &&
+          (data.start_cross_seeds
+            ? "Start after verification"
+            : "Keep stopped"),
       ]
         .filter(Boolean)
         .join(" · ");
