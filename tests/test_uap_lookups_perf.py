@@ -85,6 +85,71 @@ def test_sonarr_without_keys_returns_none() -> None:
     assert asyncio.run(SonarrManager({"DEFAULT": {}}).get_sonarr_data(tvdb_id=1)) is None
 
 
+def test_sonarr_cache_isolates_nested_genres_mutations(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=_series_payload())
+
+    _patch_async_client(monkeypatch, handler, [])
+    manager = SonarrManager(_sonarr_config())
+
+    first = asyncio.run(manager.get_sonarr_data(tvdb_id=111))
+    assert first is not None and first["genres"] == ["Drama"]
+    first["genres"].append("Mutated")
+    first["title"] = "Changed"
+
+    second = asyncio.run(manager.get_sonarr_data(tvdb_id=111))
+    assert second is not None
+    assert second["genres"] == ["Drama"]
+    assert second["title"] == "Fictional Show"
+    assert second["genres"] is not first["genres"]
+    second["genres"].clear()
+
+    third = asyncio.run(manager.get_sonarr_data(tvdb_id=111))
+    assert third is not None and third["genres"] == ["Drama"]
+    assert calls == 1
+
+
+def test_sonarr_cache_evicts_lru_entries_past_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tvdb_id = int(request.url.params["tvdbId"])
+        requested.append(tvdb_id)
+        payload = _series_payload()
+        payload[0]["tvdbId"] = tvdb_id
+        return httpx.Response(200, json=payload)
+
+    _patch_async_client(monkeypatch, handler, [])
+    monkeypatch.setattr(SonarrManager, "_LOOKUP_CACHE_MAXSIZE", 2)
+    manager = SonarrManager(_sonarr_config())
+
+    assert asyncio.run(manager.get_sonarr_data(tvdb_id=1)) is not None
+    assert asyncio.run(manager.get_sonarr_data(tvdb_id=2)) is not None
+    assert requested == [1, 2]
+
+    # Touch key 1 so key 2 becomes the least recently used entry.
+    assert asyncio.run(manager.get_sonarr_data(tvdb_id=1)) is not None
+    assert requested == [1, 2]
+
+    # Inserting key 3 evicts key 2 while keeping cache size within bound.
+    assert asyncio.run(manager.get_sonarr_data(tvdb_id=3)) is not None
+    assert requested == [1, 2, 3]
+    assert len(manager._lookup_cache) == 2
+    assert list(manager._lookup_cache) == [(1, None, None), (3, None, None)]
+
+    # Key 1 is still cached; key 2 must be fetched again and evicts key 3.
+    assert asyncio.run(manager.get_sonarr_data(tvdb_id=1)) is not None
+    assert requested == [1, 2, 3]
+    assert asyncio.run(manager.get_sonarr_data(tvdb_id=2)) is not None
+    assert requested == [1, 2, 3, 2]
+    assert len(manager._lookup_cache) == 2
+    assert list(manager._lookup_cache) == [(1, None, None), (2, None, None)]
+
+
 def _prowlarr_transport(delay: float = 0.0, status_code: int = 200) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         if delay:

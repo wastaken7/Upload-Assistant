@@ -1,4 +1,6 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
+import copy
+from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -10,11 +12,13 @@ ShowInfo = dict[str, Any]
 
 
 class SonarrManager:
+    _LOOKUP_CACHE_MAXSIZE: int = 128
+
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
         self.default_config = cast(dict[str, Any], config.get("DEFAULT", {}))
-        # Per-manager memo of lookups so repeated calls for the same item skip the network.
-        self._lookup_cache: dict[tuple[int | None, str | None, str | None], ShowInfo] = {}
+        # Bounded per-manager LRU cache of lookups so repeated calls for the same item skip the network.
+        self._lookup_cache: OrderedDict[tuple[int | None, str | None, str | None], ShowInfo] = OrderedDict()
 
     async def get_sonarr_data(
         self,
@@ -28,15 +32,21 @@ class SonarrManager:
 
         cache_key = (tvdb_id, filename, title)
         if cache_key in self._lookup_cache:
-            return dict(self._lookup_cache[cache_key])
+            self._lookup_cache.move_to_end(cache_key)
+            return copy.deepcopy(self._lookup_cache[cache_key])
 
         # One client (and connection pool) is reused across all configured instances
         async with httpx.AsyncClient() as client:
             result = await self._query_instances(client, tvdb_id, filename, title)
         if result:
             # Only successes are memoized so a transient failure is retried next time.
-            self._lookup_cache[cache_key] = result
-        return dict(result) if result else result
+            if self._LOOKUP_CACHE_MAXSIZE > 0:
+                self._lookup_cache[cache_key] = copy.deepcopy(result)
+                self._lookup_cache.move_to_end(cache_key)
+                while len(self._lookup_cache) > self._LOOKUP_CACHE_MAXSIZE:
+                    self._lookup_cache.popitem(last=False)
+            return copy.deepcopy(result)
+        return result
 
     async def _query_instances(
         self,
