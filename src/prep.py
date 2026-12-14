@@ -17,20 +17,32 @@ from src.metadata_cache import set_run_disabled
 from src.release_inventory import InventoryCache
 from src.screenshot_manifest import files as manifest_files
 from src.stats import stats_collection_enabled
+from src.temp_paths import release_temp_dir
 
 console: Any = None
 
 _FRAME_OVERLAY_FORBIDDEN_TRACKERS = frozenset({"AVISTAZ", "CINEMAZ", "PRIVATEHD"})
 
-# Meta fields prepare_artwork() reads besides the ones it writes itself
-# (artwork_url, artwork_path, artwork_banner_path). finalize_metadata() never
+# Meta fields prepare_artwork() reads or writes. finalize_metadata() never
 # assigns any of them; only a user-args.json override (--poster, --banner,
 # --category) can, which is why override runs keep the sequential order.
-_ARTWORK_INPUT_FIELDS = ("explicit_poster", "explicit_banner", "artwork_download_url", "artwork_banner_url", "category", "path", "uuid", "base_dir")
+_SHARED_ARTWORK_INPUT_FIELDS = ("path", "uuid", "base_dir")
+_POSTER_ARTWORK_INPUT_FIELDS = ("explicit_poster", "artwork_url", "artwork_download_url", "artwork_path", "category")
+_BANNER_ARTWORK_INPUT_FIELDS = ("explicit_banner", "artwork_banner_url", "artwork_banner_path")
+_ARTWORK_INPUT_FIELDS = _SHARED_ARTWORK_INPUT_FIELDS + _POSTER_ARTWORK_INPUT_FIELDS + _BANNER_ARTWORK_INPUT_FIELDS
 
 
-def _artwork_inputs(meta: Meta) -> tuple[Any, ...]:
-    return tuple(getattr(meta, name, None) for name in _ARTWORK_INPUT_FIELDS)
+def _artwork_fields(meta: Meta, names: tuple[str, ...]) -> tuple[Any, ...]:
+    return tuple(getattr(meta, name, None) for name in names)
+
+
+def _discard_stale_artwork_file(stale_path: str | None, *, keep_paths: set[str], expected_dir: Path) -> None:
+    if not stale_path or stale_path in keep_paths:
+        return
+    candidate = Path(stale_path)
+    if candidate.parent == expected_dir:
+        with contextlib.suppress(OSError):
+            candidate.unlink(missing_ok=True)
 
 
 try:
@@ -300,8 +312,17 @@ class Prep:
             await prepare_artwork(meta)
             return
 
-        inputs = _artwork_inputs(meta)
-        artwork_task = asyncio.create_task(prepare_artwork(meta))
+        shared_inputs = _artwork_fields(meta, _SHARED_ARTWORK_INPUT_FIELDS)
+        poster_inputs = _artwork_fields(meta, _POSTER_ARTWORK_INPUT_FIELDS)
+        banner_inputs = _artwork_fields(meta, _BANNER_ARTWORK_INPUT_FIELDS)
+        initial_artwork_path = meta.artwork_path
+        initial_artwork_banner_path = meta.artwork_banner_path
+        # Run the speculative artwork pass on a snapshot so prepare_artwork()
+        # and finalize_metadata() never race on meta.artwork_path /
+        # meta.artwork_banner_path / meta.artwork_url, and stale first-pass
+        # output paths never mask changed download URLs on retry.
+        artwork_meta = Meta({name: getattr(meta, name, None) for name in _ARTWORK_INPUT_FIELDS})
+        artwork_task = asyncio.create_task(prepare_artwork(artwork_meta))
         try:
             await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
         except BaseException:
@@ -310,9 +331,30 @@ class Prep:
                 await artwork_task
             raise
         await artwork_task
-        if _artwork_inputs(meta) != inputs:
+
+        shared_changed = _artwork_fields(meta, _SHARED_ARTWORK_INPUT_FIELDS) != shared_inputs
+        poster_changed = shared_changed or _artwork_fields(meta, _POSTER_ARTWORK_INPUT_FIELDS) != poster_inputs
+        banner_changed = shared_changed or _artwork_fields(meta, _BANNER_ARTWORK_INPUT_FIELDS) != banner_inputs
+
+        if not poster_changed:
+            meta.artwork_path = artwork_meta.artwork_path
+            meta.artwork_url = artwork_meta.artwork_url
+        if not banner_changed:
+            meta.artwork_banner_path = artwork_meta.artwork_banner_path
+
+        if poster_changed or banner_changed:
             # Not expected (see _ARTWORK_INPUT_FIELDS), but never keep artwork
-            # prepared from inputs that changed underneath it.
+            # prepared from inputs that changed underneath it. Only unchanged
+            # poster/banner outputs were applied above, so changed kinds keep
+            # their pre-overlap or finalize_metadata()-assigned paths rather
+            # than reusing a stale first-pass file.
+            expected_dir = release_temp_dir(artwork_meta.base_dir, artwork_meta.uuid) / "artwork"
+            if poster_changed:
+                keep_poster = {str(p) for p in (initial_artwork_path, meta.artwork_path, meta.explicit_poster) if p}
+                _discard_stale_artwork_file(artwork_meta.artwork_path, keep_paths=keep_poster, expected_dir=expected_dir)
+            if banner_changed:
+                keep_banner = {str(p) for p in (initial_artwork_banner_path, meta.artwork_banner_path, meta.explicit_banner) if p}
+                _discard_stale_artwork_file(artwork_meta.artwork_banner_path, keep_paths=keep_banner, expected_dir=expected_dir)
             logger.debug("[yellow]Artwork inputs changed during metadata finalization; preparing artwork again.[/yellow]")
             await prepare_artwork(meta)
 
