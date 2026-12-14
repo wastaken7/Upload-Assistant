@@ -16,7 +16,7 @@ from src import webui_events
 from src.bbcode import BBCODE
 from src.btnid import BtnIdManager
 from src.console import buffer_console_logs, logger
-from src.http_client import is_mocked_async_client, stateless_async_client
+from src.http_client import request_timeout_kwargs, stateless_async_client
 from src.meta import Meta
 from src.temp_paths import screenshots_dir
 from src.tracker_descriptions import DescriptionCandidate, add_candidate, description_fingerprint, resolve_description_mode, score_release_name
@@ -218,10 +218,7 @@ async def _fetch_verified_image(url: str, timeout: httpx.Timeout | None = None) 
     try:
         async with stateless_async_client(timeout=timeout) as session:
             try:
-                if is_mocked_async_client():
-                    response = await session.get(url)
-                else:
-                    response = await session.get(url, timeout=timeout)
+                response = await session.get(url, **request_timeout_kwargs(timeout))
                 if response.status_code == 200:
                     content_type = response.headers.get("Content-Type", "").lower()
                     if "image" in content_type:

@@ -1,7 +1,10 @@
 # ruff: noqa: S101
 
 import asyncio
+import gc
 import io
+import logging
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +12,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from src import http_client, trackermeta, uploadscreens
+from src import http_client, rehostimages, trackermeta, uploadscreens
 from src.meta import Meta
 
 
@@ -29,11 +32,18 @@ def test_shared_client_reuses_within_loop_and_isolates_options() -> None:
             c_no_env = http_client.get_shared_async_client(trust_env=False)
             c_no_verify = http_client.get_shared_async_client(verify=False)
 
-            async with http_client.stateless_async_client(timeout=10.0) as slow:
-                assert slow.timeout.read == 10.0
-                assert slow is not c1
-                assert slow is http_client.get_shared_async_client(timeout=httpx.Timeout(10.0))
-            assert c1.timeout.read == 5.0
+            async with http_client.stateless_async_client(timeout=10.0) as slow, http_client.stateless_async_client(timeout=40.0) as slower:
+                assert slow is c1
+                assert slower is c1
+            async with (
+                http_client.stateless_async_client(timeout=10.0, follow_redirects=True) as redir_10,
+                http_client.stateless_async_client(timeout=40.0, follow_redirects=True) as redir_40,
+            ):
+                assert redir_10 is c_redir
+                assert redir_40 is c_redir
+            assert c1.timeout == http_client.DEFAULT_TIMEOUT
+            assert http_client.request_timeout_kwargs(10.0) == {"timeout": 10.0}
+            assert http_client.request_timeout_kwargs(None) == {}
             assert c1 is c2
             assert c1 is not c_redir
             assert c1 is not c_no_env
@@ -259,7 +269,7 @@ def test_fetch_verified_image_uses_tls_verification(monkeypatch: pytest.MonkeyPa
 
     async def exercise() -> tuple[bytes, int, int] | None:
         try:
-            return await trackermeta._fetch_verified_image("https://iili.io/screen.png")  # noqa: SLF001
+            return await trackermeta._fetch_verified_image("https://iili.io/screen.png")
         finally:
             await http_client.close_shared_async_clients()
 
@@ -267,3 +277,153 @@ def test_fetch_verified_image_uses_tls_verification(monkeypatch: pytest.MonkeyPa
     assert result is not None
     assert result[1:] == (64, 64)
     assert verify_values == [True]
+
+
+def test_closed_loop_clients_are_pruned_and_sockets_closed() -> None:
+    loop_ref: weakref.ReferenceType[asyncio.AbstractEventLoop] | None = None
+    leaked_sock: Any = None
+
+    async def run_without_cleanup() -> None:
+        nonlocal loop_ref, leaked_sock
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                await reader.read(1024)
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            loop = asyncio.get_running_loop()
+            loop_ref = weakref.ref(loop)
+            client = http_client.get_shared_async_client()
+            response = await client.get(f"http://127.0.0.1:{port}/", **http_client.request_timeout_kwargs(5.0))
+            assert response.status_code == 200
+            pool = client._transport._pool  # type: ignore[union-attr]
+            assert len(pool._connections) == 1
+            conn = pool._connections[0]
+            stream = conn._connection._network_stream._stream  # type: ignore[union-attr]
+            leaked_sock = stream._transport._sock
+            assert leaked_sock is not None
+            assert leaked_sock.fileno() != -1
+        finally:
+            server.close()
+
+    async def trigger_prune() -> None:
+        try:
+            client = http_client.get_shared_async_client()
+            assert not client.is_closed
+        finally:
+            await http_client.close_shared_async_clients()
+
+    asyncio.run(run_without_cleanup())
+    gc.collect()
+    assert loop_ref is not None
+    assert leaked_sock is not None
+
+    asyncio.run(trigger_prune())
+    gc.collect()
+
+    assert leaked_sock.fileno() == -1
+    assert loop_ref() is None
+    assert len(http_client._LOOP_CLIENTS) == 0
+
+
+def test_close_shared_async_clients_closes_remaining_when_one_raises(caplog: pytest.LogCaptureFixture) -> None:
+    async def exercise() -> tuple[httpx.AsyncClient, httpx.AsyncClient]:
+        failing = http_client.get_shared_async_client(follow_redirects=False)
+        healthy = http_client.get_shared_async_client(follow_redirects=True)
+        orig_aclose = failing.aclose
+
+        async def broken_aclose() -> None:
+            await orig_aclose()
+            raise RuntimeError("aclose failed")
+
+        failing.aclose = broken_aclose  # type: ignore[method-assign]
+        await http_client.close_shared_async_clients()
+        return failing, healthy
+
+    with caplog.at_level(logging.WARNING, logger="src.http_client"):
+        failing, healthy = asyncio.run(exercise())
+
+    assert failing.is_closed
+    assert healthy.is_closed
+    assert len(http_client._LOOP_CLIENTS) == 0
+    assert any("Failed to close 1 shared async HTTP client(s)" in record.message for record in caplog.records)
+
+
+def test_rehostimages_download_respects_mocked_async_client_without_timeout_arg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    png_bytes = _make_png(64, 64)
+    created_kwargs: list[dict[str, Any]] = []
+    requested_urls: list[str] = []
+
+    class FakeResponse:
+        is_redirect = False
+        content = png_bytes
+
+        def raise_for_status(self) -> None:
+            pass
+
+    class MinimalFakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            created_kwargs.append(kwargs)
+
+        async def __aenter__(self) -> MinimalFakeClient:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            pass
+
+        async def get(self, url: str) -> FakeResponse:
+            requested_urls.append(url)
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: MinimalFakeClient(**kwargs))
+    monkeypatch.setattr(rehostimages, "is_public_http_url", lambda _url: True)
+
+    meta = Meta(base_dir=str(tmp_path), uuid="rehost-mock")
+    result = asyncio.run(rehostimages._download_image_for_rehost(meta, "screenshots", "https://example.test/screen.png"))
+
+    assert result is not None
+    assert result.read_bytes() == png_bytes
+    assert requested_urls == ["https://example.test/screen.png"]
+    assert created_kwargs == [{"timeout": 60.0, "trust_env": False}]
+    assert http_client.request_timeout_kwargs(60.0) == {}
+
+
+def test_pooled_requests_share_client_with_distinct_per_request_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    orig_client = httpx.AsyncClient
+    clients_created = 0
+    seen_read_timeouts: list[float | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeout_ext = request.extensions.get("timeout", {})
+        seen_read_timeouts.append(timeout_ext.get("read"))
+        return httpx.Response(200, content=b"ok", request=request)
+
+    class CountingAsyncClient(orig_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            nonlocal clients_created
+            clients_created += 1
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", CountingAsyncClient)
+
+    async def exercise() -> None:
+        try:
+            async with http_client.stateless_async_client(timeout=10.0, follow_redirects=True) as c1:
+                await c1.get("https://tracker.test/api/search", **http_client.request_timeout_kwargs(10.0))
+            async with http_client.stateless_async_client(timeout=40.0, follow_redirects=True) as c2:
+                assert c2 is c1
+                await c2.post("https://tracker.test/api/upload", **http_client.request_timeout_kwargs(40.0))
+        finally:
+            await http_client.close_shared_async_clients()
+
+    asyncio.run(exercise())
+    assert clients_created == 1
+    assert seen_read_timeouts == [10.0, 40.0]

@@ -13,7 +13,7 @@ import httpx
 
 from src.artwork import is_public_http_url, is_valid_image_bytes
 from src.console import logger
-from src.http_client import stateless_async_client
+from src.http_client import request_timeout_kwargs, stateless_async_client
 from src.meta import Meta
 from src.release_locks import release_image_lock
 from src.screenshot_manifest import files as manifest_files
@@ -306,7 +306,7 @@ async def _download_image_for_rehost(meta: Meta, collection_name: str, raw_url: 
                     logger.warning(f"[yellow]Cannot download {collection_name} image: redirect target {current_url} is not a public HTTP(S) URL[/yellow]")
                     return None
 
-                response = await client.get(current_url, timeout=60.0)
+                response = await client.get(current_url, **request_timeout_kwargs(60.0))
                 if response.is_redirect:
                     location = response.headers.get("Location")
                     if not location:
