@@ -18,6 +18,11 @@ _UNSUPPORTED_STATUSES = frozenset({404, 405, 501})
 _unsupported_slot_urls: set[str] = set()
 
 
+def reset_unsupported_slot_urls() -> None:
+    """Clear the session cache of slot endpoints known to be unsupported."""
+    _unsupported_slot_urls.clear()
+
+
 def supports_native_slot(tracker: object) -> bool:
     """True when the tracker declares ``slot_url`` and it has not answered 404/405/501 this session."""
     slot_url = getattr(tracker, "slot_url", "")
@@ -65,7 +70,7 @@ async def gather_with_slot[T](search: Awaitable[T], slot: Awaitable[Any]) -> tup
     if isinstance(search_result, BaseException):
         raise search_result
     if isinstance(slot_result, BaseException):
-        if isinstance(slot_result, asyncio.CancelledError):
+        if not isinstance(slot_result, Exception):
             raise slot_result
         logger.info(f"Slot check raised {type(slot_result).__name__}; using the basic dupe check.")
         slot_result = None

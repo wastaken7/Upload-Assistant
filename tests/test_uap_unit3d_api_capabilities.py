@@ -2,7 +2,6 @@
 """UNIT3D native slot-check helpers (mocked HTTP, fictional titles)."""
 
 import asyncio
-import time
 from typing import Any
 
 import httpx
@@ -10,8 +9,8 @@ import pytest
 
 from src.meta import Meta
 from src.slot_rules.trackers.seedcore import SLOT_DECISION_KEY
-from src.trackers.UNIT3D import UNIT3D, api_helpers
-from src.trackers.UNIT3D.api_helpers import fetch_native_slot, gather_with_slot, parse_slot_answer, supports_native_slot
+from src.trackers.UNIT3D import UNIT3D
+from src.trackers.UNIT3D.api_helpers import fetch_native_slot, gather_with_slot, parse_slot_answer, reset_unsupported_slot_urls, supports_native_slot
 from src.trackers.UNIT3D.seedcore import SeedCore
 
 SLOT = "https://example.invalid/api/torrents/check-slot"
@@ -32,8 +31,8 @@ class Resp:
 
 
 class Client:
-    def __init__(self, resp: Any, log: list[str], delay: float = 0.0) -> None:
-        self.resp, self.log, self.delay = resp, log, delay
+    def __init__(self, resp: Any, log: list[str]) -> None:
+        self.resp, self.log = resp, log
 
     async def __aenter__(self) -> Client:
         return self
@@ -43,7 +42,6 @@ class Client:
 
     async def get(self, url: str = "", **_kw: Any) -> Resp:
         self.log.append(url)
-        await asyncio.sleep(self.delay)
         if isinstance(self.resp, Exception):
             raise self.resp
         if url.endswith("/check-slot"):
@@ -53,12 +51,12 @@ class Client:
 
 @pytest.fixture(autouse=True)
 def _reset() -> None:
-    api_helpers._unsupported_slot_urls.clear()  # pyright: ignore[reportPrivateUsage]
+    reset_unsupported_slot_urls()
 
 
-def patch(monkeypatch: pytest.MonkeyPatch, resp: Any, delay: float = 0.0) -> list[str]:
+def patch(monkeypatch: pytest.MonkeyPatch, resp: Any) -> list[str]:
     log: list[str] = []
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: Client(resp, log, delay))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: Client(resp, log))
     return log
 
 
@@ -137,6 +135,32 @@ def test_gather_propagates_search_failure() -> None:
         asyncio.run(gather_with_slot(boom(), ok()))
 
 
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_gather_reraises_base_exception_from_slot_future(exc_type: type[BaseException]) -> None:
+    async def ok() -> str:
+        return "dupes"
+
+    async def run() -> tuple[str, Any]:
+        slot: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        slot.set_exception(exc_type())
+        return await gather_with_slot(ok(), slot)
+
+    with pytest.raises(exc_type):
+        asyncio.run(run())
+
+
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_gather_reraises_base_exception_from_slot_coroutine(exc_type: type[BaseException]) -> None:
+    async def ok() -> str:
+        return "dupes"
+
+    async def abort() -> None:
+        raise exc_type()
+
+    with pytest.raises(exc_type):
+        asyncio.run(gather_with_slot(ok(), abort()))
+
+
 def _seedcore() -> SeedCore:
     return SeedCore({"DEFAULT": {}, "TRACKERS": {"SEEDCORE": {"api_key": "test-key"}}})
 
@@ -156,12 +180,42 @@ def _meta() -> Meta:
 
 
 def test_seedcore_runs_search_and_slot_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
-    log = patch(monkeypatch, Resp(200, {"available": True}), delay=0.2)
-    meta = _meta()
-    start = time.perf_counter()
-    asyncio.run(_seedcore().search_existing(meta))
-    elapsed = time.perf_counter() - start
-    assert elapsed < 0.35  # sequential would be >= 0.4
+    log: list[str] = []
+    in_flight = 0
+    max_in_flight = 0
+
+    async def run() -> Meta:
+        both_in_flight = asyncio.Event()
+
+        class BarrierClient:
+            async def __aenter__(self) -> BarrierClient:
+                return self
+
+            async def __aexit__(self, *_a: Any) -> None:
+                pass
+
+            async def get(self, url: str = "", **_kw: Any) -> Resp:
+                nonlocal in_flight, max_in_flight
+                log.append(url)
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                if in_flight == 2:
+                    both_in_flight.set()
+                try:
+                    await asyncio.wait_for(both_in_flight.wait(), timeout=1.0)
+                finally:
+                    in_flight -= 1
+                if url.endswith("/check-slot"):
+                    return Resp(200, {"available": True})
+                return Resp(200, {"data": []})
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: BarrierClient())
+        meta = _meta()
+        await _seedcore().search_existing(meta)
+        return meta
+
+    meta = asyncio.run(run())
+    assert max_in_flight == 2
     assert any(u.endswith("/check-slot") for u in log)
     assert meta[SLOT_DECISION_KEY] is not None
 
