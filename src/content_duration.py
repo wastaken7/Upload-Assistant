@@ -77,7 +77,7 @@ def _mediainfo_matched_index(meta: Any, files: list[str]) -> int | None:
     media = _mapping(mediainfo.get("media", {}))
     ref = str(media.get("@ref") or "").strip()
     if not ref:
-        return 0 if files else None
+        return None
     ref_path = Path(ref)
     for idx, file_path in enumerate(files):
         candidate = Path(file_path)

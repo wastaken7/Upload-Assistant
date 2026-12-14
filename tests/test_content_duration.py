@@ -1,3 +1,5 @@
+# ruff: noqa: S101
+
 from __future__ import annotations
 
 import pytest
@@ -145,4 +147,33 @@ async def test_video_pack_probes_all_files_when_mediainfo_ref_mismatches(monkeyp
     result = await content_duration.populate_content_duration(meta, {"DEFAULT": {}})
 
     assert result == 1_800.0
+    assert sorted(probed) == sorted(files)
+
+
+@pytest.mark.asyncio
+async def test_video_pack_probes_all_files_when_mediainfo_ref_is_missing(monkeypatch, tmp_path):
+    files = []
+    for index in range(2):
+        path = tmp_path / f"Fictional.Show.S01E{index + 1:02}.mkv"
+        path.write_bytes(b"fictional video")
+        files.append(str(path))
+    durations_by_path = {files[0]: 800.0, files[1]: 1_200.0}
+    probed = []
+
+    def fake_probe(path, _executable):
+        probed.append(path)
+        return durations_by_path[path]
+
+    monkeypatch.setattr(content_duration, "_probe_video_duration", fake_probe)
+    meta = Meta(
+        category="TV",
+        filelist=files,
+        sorted_filelist=True,
+        mediainfo={"media": {"track": [{"@type": "General", "Duration": "1200.0"}]}},
+    )
+
+    result = await content_duration.populate_content_duration(meta, {"DEFAULT": {}})
+
+    assert result == 2_000.0
+    assert meta.content_duration_seconds == 2_000.0
     assert sorted(probed) == sorted(files)

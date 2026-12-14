@@ -1421,6 +1421,8 @@ async def search_metadata(
                     untouched_filename=untouched_filename,
                     duration=duration,
                     unattended=unattended,
+                    base_dir=meta.base_dir,
+                    config=prep_instance.config,
                 )
             )
             tmdb_result, imdb_result = await asyncio.gather(tmdb_task, imdb_task)
@@ -1505,6 +1507,8 @@ async def search_metadata(
                 duration=duration,
                 unattended=unattended,
                 on_manual_selection=lambda selected_id: setattr(meta, "imdb_manual", selected_id),
+                base_dir=meta.base_dir,
+                config=prep_instance.config,
             )
         except Exception as e:
             logger.error(f"[red]Error searching IMDb: {e}[/red]")

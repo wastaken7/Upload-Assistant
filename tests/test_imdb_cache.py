@@ -1,9 +1,12 @@
 # ruff: noqa: S101
 
 import asyncio
+from types import SimpleNamespace
 
 from src.imdb import imdb_manager
+from src.meta import Meta
 from src.metadata_cache import cache_for, is_cache_miss
+from src.prep_helpers import search_metadata
 
 
 class _Response:
@@ -154,5 +157,77 @@ def test_search_imdb_does_not_negative_cache_graphql_errors(monkeypatch, tmp_pat
         assert first == 0
         assert second == 0
         assert clients_created == 2
+
+    asyncio.run(run())
+
+
+def test_prep_helpers_passes_cache_args_to_search_imdb(monkeypatch, tmp_path):
+    async def run():
+        calls: list[dict] = []
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        async def fake_get_type(*_args, **_kwargs):
+            return "WEBDL"
+
+        async def fake_get_video_duration(*_args, **_kwargs):
+            return 100
+
+        async def fake_get_tmdb_imdb_from_mediainfo(*_args, **_kwargs):
+            return ("MOVIE", 0, 0, 0)
+
+        async def fake_get_tmdb_id(*_args, **_kwargs):
+            return (42, "MOVIE")
+
+        async def fake_set_tmdb_metadata(meta, *_args, **_kwargs):
+            meta.title = "Starlight Horizon"
+
+        async def fake_search_imdb(*_args, **kwargs):
+            calls.append(dict(kwargs))
+            return 0 if kwargs.get("quickie") else 1234567
+
+        async def fake_get_imdb_info_api(*_args, **_kwargs):
+            return {"title": "Starlight Horizon", "year": 2024, "type": "movie"}
+
+        monkeypatch.setattr("src.prep_helpers.video_manager.get_type", fake_get_type)
+        monkeypatch.setattr("src.prep_helpers.video_manager.get_video_duration", fake_get_video_duration)
+        monkeypatch.setattr("src.prep_helpers.imdb_manager.search_imdb", fake_search_imdb)
+        monkeypatch.setattr("src.prep_helpers.imdb_manager.get_imdb_info_api", fake_get_imdb_info_api)
+
+        prep_instance = SimpleNamespace(
+            config=config,
+            tmdb_manager=SimpleNamespace(
+                get_tmdb_imdb_from_mediainfo=fake_get_tmdb_imdb_from_mediainfo,
+                get_tmdb_id=fake_get_tmdb_id,
+                set_tmdb_metadata=fake_set_tmdb_metadata,
+            ),
+        )
+        meta = Meta(
+            category="MOVIE",
+            base_dir=str(tmp_path),
+            year=2024,
+            skip_trackers=True,
+            unattended=True,
+        )
+
+        await search_metadata(
+            prep_instance,
+            meta,
+            "Starlight Horizon",
+            "Starlight.Horizon.2024.1080p.WEB-DL.mkv",
+            str(tmp_path / "Starlight.Horizon.2024.1080p.WEB-DL.mkv"),
+            "Starlight Horizon",
+            "Starlight Horizon",
+            False,
+            False,
+            True,
+            SimpleNamespace(),
+            {},
+            {},
+        )
+
+        assert len(calls) == 2
+        assert [call["quickie"] for call in calls] == [True, False]
+        assert all(call["base_dir"] == str(tmp_path) for call in calls)
+        assert all(call["config"] is config for call in calls)
 
     asyncio.run(run())
