@@ -1190,3 +1190,24 @@ test("an earlier attempt's errors move under the item once it is retried", () =>
   assert.equal(repeated.errors[0].count, 1);
   assert.equal(repeated.itemNotes[1].problems.length, 1);
 });
+
+test("routing holds survive item updates without failing a tracker", () => {
+  const item = { kind: "item", index: 1, total: 1, name: "Film" };
+  const state = run(
+    gui(item),
+    gui({ kind: "tracker", item: 1, tracker: "TEST", status: "success" }),
+    gui({
+      ...item,
+      routing_hold: {
+        tracker: "TEST",
+        client: "qui:7",
+        reason: "Check placement",
+      },
+    }),
+    gui(item),
+  );
+  assert.equal(state.notices[0].item, 1);
+  assert.match(state.notices[0].text, /qui:7.*Check placement/);
+  assert.equal(state.notices[0].level, "warning");
+  assert.deepEqual(plain(getRetryableTrackers(state, 1)), []);
+});

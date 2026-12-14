@@ -338,7 +338,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         """Collect and register reusable variants from every configured search client."""
         if meta.get("skip_auto_torrent", False):
             return []
-        requested = meta.requested_clients()
+        requested = meta.requested_clients(search=True)
         if requested:
             client_names = requested
         else:
@@ -433,7 +433,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         default_torrent_client = cast(str, self.config["DEFAULT"]["default_torrent_client"])
 
         clients_to_search: list[str]
-        requested_clients = meta.requested_clients()
+        requested_clients = meta.requested_clients(search=True)
         if requested_clients:
             clients_to_search = requested_clients
             logger.debug(f"[cyan]DEBUG: Using client from meta: {clients_to_search}[/cyan]")

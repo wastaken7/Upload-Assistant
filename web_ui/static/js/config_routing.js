@@ -182,7 +182,7 @@
           (patch.url !== undefined && urlOf(patch) !== url) ||
           (patch.ca_file !== undefined && patch.ca_file.trim() !== ca_file);
         if (differentTarget || "api_key" in patch) setFound(null);
-        update(found && differentTarget ? { ...patch, api_key: "" } : patch);
+        update(differentTarget ? { ...patch, api_key: "" } : patch);
       },
       async run(action, sample, describe) {
         setBusy(true);

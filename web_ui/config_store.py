@@ -288,11 +288,12 @@ def _replace_config_value_in_source(source: str, key_path: list[str], new_value:
     if lineno is None or end_lineno is None:
         raise ValueError("Unable to locate config value position")
 
-    lines = source.splitlines(keepends=True)
+    raw = source.encode("utf-8")  # AST column offsets count UTF-8 bytes.
+    lines = raw.splitlines(keepends=True)
     start = sum(len(line) for line in lines[: lineno - 1]) + col_offset
     end = sum(len(line) for line in lines[: end_lineno - 1]) + end_col_offset
 
-    updated_source = f"{source[:start]}{new_value}{source[end:]}"
+    updated_source = (raw[:start] + new_value.encode("utf-8") + raw[end:]).decode("utf-8")
 
     # Reformat the entire config to ensure consistent styling
     updated_tree = ast.parse(updated_source)

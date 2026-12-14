@@ -64,7 +64,9 @@ class Target:
             )
         else:
             raise RouteHold("Destination unavailable.")
-        return bool(rows and rows[0].get("state") in {"checkingDL", "checkingUP", "checkingResumeData"})
+        if not isinstance(rows, list) or (rows and (not isinstance(rows[0], dict) or rows[0].get("state") not in {"checkingDL", "checkingUP", "checkingResumeData"})):
+            raise RouteHold("Could not verify the client recheck queue.")
+        return bool(rows)
 
     async def files(self, infohash: str) -> list[dict[str, Any]]:
         if not re.fullmatch(r"[\da-fA-F]{40}|[\da-fA-F]{64}", infohash):

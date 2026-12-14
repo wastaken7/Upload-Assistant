@@ -1,12 +1,12 @@
 """Pure policy shared by the WebUI preview and automatic injection."""
 
-import os
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypeIs, cast
 
 from src.args import CATEGORY_CHOICES
-from src.torrent_clients.path_utils import clean, coerce_str_list, is_path_under
+from src.torrent_clients.path_utils import clean, client_path, coerce_str_list, is_path_under
 from src.torrent_clients.qui import RouteHold, native_url, torrent_endpoint
 
 MEDIA_TYPES = [category.upper() for category in CATEGORY_CHOICES] + ["ANIME"]
@@ -115,11 +115,11 @@ class OutsideMapping(RouteHold):
     """The client maps a different disk."""
 
 
-def mapped(path: Path, client: dict[str, Any]) -> str:
+def mapped(path: str | Path, client: dict[str, Any]) -> str:
     local = coerce_str_list(client.get("local_path"))
     remote = coerce_str_list(client.get("remote_path"))
     if not local and not remote:
-        return str(path).replace("\\", "/")
+        return client_path(str(path))
     if len(local) != len(remote) or not all(absolute(p) for p in local + remote):
         raise RouteHold("Invalid client path mapping.")
     matches = [(root, dest) for root, dest in zip(local, remote, strict=True) if is_path_under(path, root, client_path=True)]
@@ -128,9 +128,9 @@ def mapped(path: Path, client: dict[str, Any]) -> str:
     root, destination = max(matches, key=lambda pair: len(PurePosixPath(clean(pair[0])).parts))
     if any(clean(other) == clean(root) and clean(dest) != clean(destination) for other, dest in matches):
         raise RouteHold("Conflicting storage paths.")
-    normalized = PurePosixPath(os.path.normpath(str(path)).replace("\\", "/"))
+    normalized = PurePosixPath(posixpath.normpath(client_path(str(path))))
     suffix = normalized.parts[len(PurePosixPath(clean(root)).parts) :]
-    return PurePosixPath(destination.replace("\\", "/"), *suffix).as_posix()
+    return PurePosixPath(client_path(destination), *suffix).as_posix()
 
 
 @dataclass(frozen=True)
@@ -149,11 +149,16 @@ def media_type(config: dict[str, Any], category: str, anime: bool) -> str:
     return category.upper()
 
 
+def sample_path(path: str) -> str:
+    if path and not PurePosixPath(path).is_absolute() and not PureWindowsPath(path).is_absolute():
+        return str(Path(path).absolute())
+    return path
+
+
 def route(config: dict[str, Any], category: str, anime: bool, path: str, tracker: str, cross: bool, sources: list[Source]) -> tuple[str, str]:
     """Prefer anime to a broad category. Ties never depend on instance order."""
     cards = config["TORRENT_ROUTING"]["instances"]
-    if path and not PurePosixPath(path).is_absolute() and not PureWindowsPath(path).is_absolute():
-        path = str(Path(path).absolute())
+    path = sample_path(path)
     matches: list[tuple[int, str]] = []
     media = category.upper()
     for media in dict.fromkeys([media_type(config, category, anime), category.upper()]):

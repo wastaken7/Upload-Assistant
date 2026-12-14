@@ -25,11 +25,16 @@ def coerce_str_list(value: object) -> list[str]:
     return [str(value)] if value is not None else []
 
 
+def client_path(path: str) -> str:
+    """Preserve literal backslashes in absolute POSIX paths."""
+    if PureWindowsPath(path).drive or path.startswith("\\"):
+        return PureWindowsPath(path).as_posix()
+    return PurePosixPath(path).as_posix()
+
+
 def clean(path: str) -> str:
-    """Normalize client paths independently of the machine running UA."""
-    if PureWindowsPath(path).drive:
-        return PureWindowsPath(path).as_posix().casefold()
-    return PurePosixPath(path.replace("\\", "/")).as_posix()
+    normalized = client_path(path)
+    return normalized.casefold() if PureWindowsPath(path).drive else normalized
 
 
 def is_path_under(path: str | Path, root: str | Path, *, client_path: bool = False) -> bool:

@@ -147,11 +147,11 @@ test("preview sends metadata and rules only, with a single anime control", async
   ]);
   assert.equal(preview.sample.media, "TV");
 });
-test("editing an address preserves an explicitly typed key and clearing it retires native IDs", async () => {
+test("editing a populated address clears a typed key and retiring it removes native IDs", async () => {
   const { root, calls, model } = await render();
   change(control(root, "Native API key"), "mock");
   change(control(root, "Qui server URL"), "https://new.invalid");
-  assert.equal(control(root, "Native API key").props.value, "mock");
+  assert.equal(control(root, "Native API key").props.value, "");
   change(control(root, "Qui server URL"), "");
   assert.doesNotMatch(text(root), /qui:1/);
   await act(async () => model().save());
@@ -474,4 +474,19 @@ test("a committed rename refreshes the cards even when a later update fails", as
   assert.equal(messages.at(-1), "mock write failed");
   assert.match(text(root), /renamed/);
   assert.doesNotMatch(text(root), /direct Named client/);
+});
+
+test("a failed discovery cannot carry a typed key to a new CA", async () => {
+  const { root, calls } = await render(
+    {},
+    {
+      discover: Response.json({ success: false, error: "offline" }),
+    },
+  );
+  change(control(root, "Native API key"), "mock");
+  await click(root, "Refresh instances");
+  change(control(root, "CA certificate file"), "/new.pem");
+  assert.equal(control(root, "Native API key").props.value, "");
+  await click(root, "Refresh instances");
+  assert.equal(calls.length, 2);
 });

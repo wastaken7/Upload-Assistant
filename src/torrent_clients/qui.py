@@ -279,7 +279,8 @@ class Qui:
     async def action(self, root: str, infohash: str, action: str) -> None:
         result = await self.request(root + "/bulk-action", json={"hashes": [infohash], "action": action})
         body = _json(result)
-        if not isinstance(body, dict) or body.get("error") or body.get("success") is False:
+        # Qui 1.37 acknowledges bulk actions with a message, not a boolean.
+        if not isinstance(body, dict) or body.get("error") or body.get("success", body.get("message") == "Bulk action completed successfully") is not True:
             raise RouteHold("Qui did not confirm the torrent action.")
 
 

@@ -13,7 +13,7 @@ from src.config_sync import ConfigSyncError, ConfigWriteConflictError, config_wr
 from src.meta import Meta
 from src.torrent_clients.qbittorrent import qbit_labels
 from src.torrent_clients.qui import Qui, RouteHold
-from src.torrent_clients.routing import MEDIA_TYPES, Source, mapped, options, route, validate_settings
+from src.torrent_clients.routing import MEDIA_TYPES, Source, mapped, options, route, sample_path, validate_settings
 from web_ui import config_store as config_store_mod
 from web_ui import context as context_mod
 from web_ui import flask_compat as flask_compat_mod
@@ -230,7 +230,11 @@ def _routing_draft(data: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any
 async def _discover_qui(draft: dict[str, Any]) -> dict[str, Any]:
     qui = Qui(draft)
     async with qui.http:
-        version, instances = await qui.discover(check_access=True)
+        try:
+            async with asyncio.timeout(30):
+                version, instances = await qui.discover(check_access=True)
+        except TimeoutError:
+            raise RouteHold("Qui discovery timed out. Check the connection and retry.") from None
         return {"version": version, "instances": instances}
 
 
@@ -286,7 +290,7 @@ def config_routing():
         if sample.get("media") not in MEDIA_TYPES or sample["media"] == "ANIME":
             raise RouteHold("Choose the base media type and use the Anime option.")
         tracker = sample.get("tracker", "").upper()
-        path = sample.get("path", "")
+        path = sample_path(sample.get("path", ""))
         sources: list[Source] = []
         if sample.get("owner"):
             sources.append(Source(sample["owner"], frozenset(t.strip() for t in sample.get("tags", "").split(",") if t.strip()), sample.get("category", "")))
@@ -294,7 +298,7 @@ def config_routing():
         name, media = route(config, sample["media"], sample.get("anime", False), path, tracker, cross, sources)
         client = options(config, name, media)
         category, tags = qbit_labels(client, Meta(), tracker, cross)
-        preview: dict[str, Any] = {"success": True, "client": name, "media": media, "path": mapped(Path(path), client) if path else "", "category": category, "tags": tags}
+        preview: dict[str, Any] = {"success": True, "client": name, "media": media, "path": mapped(path, client) if path else "", "category": category, "tags": tags}
         if cross:
             preview["start_cross_seeds"] = client.get("start_cross_seeds", False)
         return jsonify(preview)
@@ -302,6 +306,24 @@ def config_routing():
         return jsonify({"success": False, "error": str(error)}), 400
     except ValueError, KeyError, TypeError, AttributeError:
         return jsonify({"success": False, "error": "Check the routing settings and Qui URL."}), 400
+
+
+def _check_routing_clients(before: dict[str, Any], after: dict[str, Any]) -> None:
+    def cards(config: dict[str, Any]) -> dict[str, Any]:
+        routing = _as_dict(config.get("TORRENT_ROUTING")) or {}
+        return _as_dict(routing.get("instances")) or {}
+
+    def is_qbit(config: dict[str, Any], name: str) -> bool:
+        clients = _as_dict(config.get("TORRENT_CLIENTS")) or {}
+        return (_as_dict(clients.get(name)) or {}).get("torrent_client") == "qbit"
+
+    previous = cards(before)
+    for name, card in cards(after).items():
+        if name.startswith("qui:") or is_qbit(after, name):
+            continue
+        # An unchanged orphan must not prevent other edits or its own removal.
+        if previous.get(name) != card or is_qbit(before, name):
+            raise RouteHold("A routing destination is missing or is no longer a qBittorrent client. Reload or remove its card.")
 
 
 @bp.route("/api/config_routing_save", methods=["POST"])
@@ -313,8 +335,12 @@ def config_routing_save():
         source = original.decode("utf-8")
         config = _parse_config_source(source)
         saved = _as_dict(config.get("TORRENT_ROUTING")) or {}
-        draft = _routing_draft(_request_json_dict(), saved)
+        data = _request_json_dict()
+        if "enabled" not in data or "instances" not in data:
+            raise RouteHold("Provide routing status and instance assignments.")
+        draft = _routing_draft(data, saved)
         validate_settings(draft)
+        _check_routing_clients(config, dict(config, TORRENT_ROUTING=draft))
         updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
     except RouteHold as error:
         return jsonify({"success": False, "error": str(error)}), 400
@@ -425,9 +451,11 @@ def config_update():
         if any(record["path"][0] == "TRACKERS" and (len(record["path"]) <= 2 or record["path"][2] == "cli_alias") for record in records):
             # Validate the final batch, so two aliases can be swapped together.
             tracker_cli_aliases(_parse_config_source(source))
+        if any(record["path"][0] == "TORRENT_CLIENTS" for record in records):
+            _check_routing_clients(_parse_config_source(original_bytes.decode("utf-8")), _parse_config_source(source))
         # A bad edit anywhere in the batch leaves the original file untouched.
         replace_config_source(config_path, source, original_bytes)
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, RouteHold) as error:
         return jsonify({"success": False, "error": str(error)}), 400
     except ConfigSyncError as error:
         _audit_config_updates(records, False, str(error))
@@ -467,17 +495,16 @@ def config_remove_subsection():
     try:
         if path[0] == "TORRENT_ROUTING":
             return jsonify({"success": False, "error": "Use the automatic routing editor."}), 400
-        if path[0] == "TORRENT_CLIENTS":
-            routing = _as_dict(_parse_config_source(source).get("TORRENT_ROUTING")) or {}
-            cards = _as_dict(routing.get("instances")) or {}
-            if (len(path) == 1 and any(not name.startswith("qui:") for name in cards)) or (len(path) == 2 and path[1] in cards):
-                return jsonify({"success": False, "error": "Remove the routing card before deleting this client."}), 409
         updated = _remove_config_key_in_source(source, path)
         if updated == source:
             # Nothing changed
             return jsonify({"success": True, "value": None})
+        if path[0] == "TORRENT_CLIENTS":
+            _check_routing_clients(_parse_config_source(source), _parse_config_source(updated))
         replace_config_source(config_path, updated, original_bytes)
         return jsonify({"success": True})
+    except RouteHold as error:
+        return jsonify({"success": False, "error": str(error)}), 409
     except ConfigSyncError:
         raise
     except Exception:

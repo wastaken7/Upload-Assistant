@@ -125,12 +125,8 @@ class Payload:
             raise RouteHold("Invalid tracker link directory.") from None
 
     async def links(self, dest: Path, hard: bool) -> None:
-        plan = await asyncio.to_thread(lambda: [(src.resolve(strict=True) if hard else src, dest / name) for src, name, _ in self.files])
-
-        def confirmed() -> bool:
-            return all(dst.exists() and dst.samefile(src) for src, dst in plan)
-
-        if not await link_files(plan, dest.parent, hard) or not await asyncio.to_thread(confirmed):
+        plan = [(src, dest / name) for src, name, _ in self.files]
+        if not await link_files(plan, dest.parent, hard):
             raise RouteHold("Could not link the verified payload. Check for conflicting links.")
 
 
@@ -215,12 +211,17 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
     """Never start a missing, checking, relocated or incomplete torrent."""
     next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
-    budget = window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
     delay = 1
     elapsed = 0
     saw_checking = False
-    while budget > 0:
+    while elapsed < deadline:
         rows = await target.inventory(torrent.infohash)
+        elapsed = max(elapsed, int(loop.time() - started))
+        if elapsed >= deadline:
+            break
         if rows:
             row = rows[0]
             state = row["state"]
@@ -229,12 +230,16 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             if state in _TRANSIENT_ADD_STATES or state == "unknown":
                 if state in {"checkingUP", "checkingDL"} and not saw_checking:
                     saw_checking = True
-                    budget = window
+                    deadline = elapsed + window
             elif complete(row):
                 if not matches_manifest(torrent, layout, await target.files(torrent.infohash)):
                     raise RouteHold("Actual client layout differs from the verified payload.")
                 if (not cross or start_cross_seeds) and not existing and state in {"stoppedUP", "pausedUP"}:
-                    await target.action(torrent.infohash, recheck=False)
+                    latest = await target.inventory(torrent.infohash)
+                    if not latest or not manual_placement(latest[0], save) or not complete(latest[0]):
+                        raise RouteHold("Client placement or completion changed before start.")
+                    if latest[0]["state"] in {"stoppedUP", "pausedUP"}:
+                        await target.action(torrent.infohash, recheck=False)
                 return
             elif existing:
                 raise RouteHold("This hash already exists but is not verified complete. Check it in the client.")
@@ -244,7 +249,7 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
                 if next_probe is None:
                     if not verified and not saw_checking:
                         await target.action(torrent.infohash, recheck=True)
-                        budget = 15 * 60
+                        deadline = elapsed + 15 * 60
                     # Allow Qui to catch up. A skipped check has no queue to wait for.
                     next_probe = elapsed + 45
                 elif elapsed >= next_probe:
@@ -259,6 +264,5 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
             break
         await asyncio.sleep(delay)
         elapsed += delay
-        budget -= delay
         delay = min(delay + 1, 10)
     raise RouteHold("Verification is still pending. Check the stopped torrent in the client.")

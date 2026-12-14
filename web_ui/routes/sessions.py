@@ -742,9 +742,14 @@ def retry_session_trackers():
             named = {n for n in names if not n.startswith("qui:")}
             if named and not named.issubset(config_store.configured_client_names()):
                 raise ValueError
-            for name in names:
-                if name.startswith("qui:"):
-                    torrent_endpoint(name)
+            if len(named) != len(names):
+                config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+                routing = config.get("TORRENT_ROUTING")
+                if not isinstance(routing, dict) or routing.get("enabled") is not True:
+                    raise ValueError
+                for name in names:
+                    if name.startswith("qui:"):
+                        torrent_endpoint(name)
             client = ",".join(names)
         except ValueError, RouteHold:
             return jsonify({"error": "Invalid retry client", "success": False}), 400

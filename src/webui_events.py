@@ -28,10 +28,9 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Literal, TypeIs, cast
+from typing import Any, Literal, TypeIs, cast
 
-if TYPE_CHECKING:
-    from src.meta import Meta
+from src.meta import Meta, client_disabled
 
 GUI_EVENT_STDOUT_PREFIX = "UA_GUI_EVENT_JSON:"
 GUI_EVENTS_ENV = "UA_WEBUI_GUI_EVENTS"
@@ -252,7 +251,7 @@ def update_item(*, personal_release: bool | None = None, run_options: Mapping[st
         _current_item["personal_release"] = bool(personal_release)
     if run_options is not None:
         options: dict[str, Any] = {key: run_options.get(key) is True for key in ("debug", "no_seed", "skip_imghost_upload", "nohash", "ffdebug", "anon")}
-        options["client_disabled"] = run_options.get("client") == "none"
+        options["client_disabled"] = client_disabled(run_options.get("client"))
         options["category"] = plain_text(run_options.get("category", ""), 20, markup=False)
         base_dir, folder = run_options.get("base_dir"), run_options.get("uuid")
         options["prep_directory"] = plain_text(Path(str(base_dir)) / "tmp" / str(folder), markup=False) if base_dir and folder else ""

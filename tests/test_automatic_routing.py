@@ -3,8 +3,9 @@
 
 import asyncio
 import json
+import os
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -106,7 +107,7 @@ class Server:
             if path.endswith("/bulk-action"):
                 if json.loads(request.content)["action"] == "recheck":
                     self.rows[number] = [self.row()]
-                return httpx.Response(200, json={})
+                return httpx.Response(200, json={"success": True})
             assert path == f"instances/{number}/torrents"
             assert request.extensions["timeout"]["read"] >= 60
             assert b'name="torrent";' in request.content
@@ -356,7 +357,7 @@ async def test_direct_manual_override_and_hardlinks(job, server, tmp_path):
     clients.config["TORRENT_CLIENTS"] = {"manual": {"torrent_client": "qbit", "linking": "hardlink", "linked_folder": str(folder), "qbit_cat": "Films"}}
     qbt = MagicMock()
     qbt._session.post.return_value = httpx.Response(200, text="Ok.")
-    qbt.torrents_info.side_effect = [[], [{**server.row(), "save_path": str(folder / "TEST")}]]
+    qbt.torrents_info.side_effect = [[]] + [[{**server.row(), "save_path": str(folder / "TEST")}]] * 2
     qbt.torrents_files.return_value = [{"name": torrent.name, "size": torrent.size, "progress": 1}]
     with patch.object(clients, "_open_qbit_access", return_value=QbitAccess({}, qbt_client=qbt)):
         await inject(clients, meta, "TEST", False, torrent, "manual")
@@ -447,6 +448,7 @@ async def test_proxy_route_and_manual_multi_client(job, server):
         httpx.Response(200, json=[]),
         httpx.Response(200, json=[server.row()]),
         httpx.Response(200, json=[{"name": torrent.name, "size": torrent.size, "progress": 1}]),
+        httpx.Response(200, json=[server.row()]),
     ]
     proxy.post.return_value = httpx.Response(200, request=httpx.Request("POST", "https://proxy.invalid"))
     with patch.object(clients, "_open_qbit_access", return_value=QbitAccess({}, "https://proxy.invalid", proxy)):
@@ -495,7 +497,7 @@ async def test_named_existing_seed_and_super_seed(job, server, tmp_path, mode):
     row = {**server.row(), "save_path": original, "content_path": original + "/" + torrent.name, "size": torrent.size}
     qbt = MagicMock()
     qbt._session.post.return_value = httpx.Response(200, text="Ok.")
-    qbt.torrents_info.side_effect = [[{**row, "hash": "a" * 40}], [{**row, "save_path": dest}]]
+    qbt.torrents_info.side_effect = [[{**row, "hash": "a" * 40}]] + [[{**row, "save_path": dest}]] * 2
     qbt.torrents_files.return_value = [{"name": torrent.name, "size": torrent.size, "progress": 1}]
     with patch.object(clients, "_open_qbit_access", return_value=QbitAccess({}, qbt_client=qbt)):
         await inject(clients, meta, "TEST", False, torrent, "named")
@@ -515,7 +517,7 @@ async def test_named_cross_seed_requires_routing_opt_in(job, server, opt_in):
         card["defaults"]["start_cross_seeds"] = True
     qbt = MagicMock()
     qbt._session.post.return_value = httpx.Response(200, text="Ok.")
-    qbt.torrents_info.side_effect = [[], [], [server.row()]]
+    qbt.torrents_info.side_effect = [[], [], [server.row()], [server.row()]]
     qbt.torrents_files.return_value = [{"name": torrent.name, "size": torrent.size, "progress": 1}]
     with patch.object(clients, "_open_qbit_access", return_value=QbitAccess({}, qbt_client=qbt)):
         assert await inject(clients, meta, "TEST", True, torrent, None)
@@ -557,14 +559,15 @@ async def test_uncertain_submission_retry(job, server, requested):
     with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=lost), pytest.raises((httpx.ReadTimeout, RouteHold)):
         await inject(clients, meta, "TEST", False, torrent, requested)
     server.rows[7] = [server.row()]
-    assert await inject(clients, meta, "TEST", False, torrent, requested)
-    assert [json.loads(r.content)["action"] for r in server.posts] == ["resume"]
+    with pytest.raises(RouteHold, match="attribute"):
+        await inject(clients, meta, "TEST", False, torrent, requested)
+    assert not server.posts
 
 
 @pytest.mark.asyncio
 async def test_transient_states(job, server):
     target = AsyncMock()
-    target.inventory.side_effect = [[{**server.row(), "state": state}] for state in ("unknown", "metaDL", "moving", "checkingDL", "stoppedUP")]
+    target.inventory.side_effect = [[{**server.row(), "state": state}] for state in ("unknown", "metaDL", "moving", "checkingDL", "stoppedUP", "stoppedUP")]
     target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
     with patch("src.torrent_clients.payload.asyncio.sleep", new=AsyncMock()):
         await verify_add(target, job[2], "/films", "Original", False, existing=False)
@@ -624,13 +627,9 @@ async def test_lost_response_exact_reconciliation(job, server, old):
         raise httpx.ReadTimeout("timeout")
 
     with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=lost):
-        if old:
-            with pytest.raises(RouteHold, match="attribute"):
-                await inject(clients, meta, "TEST", False, torrent, None)
-            assert not server.posts
-        else:
-            assert await inject(clients, meta, "TEST", False, torrent, None)
-            assert [json.loads(r.content)["action"] for r in server.posts] == ["resume"]
+        with pytest.raises(RouteHold, match="attribute"):
+            await inject(clients, meta, "TEST", False, torrent, None)
+        assert not server.posts
 
 
 @pytest.mark.asyncio
@@ -758,21 +757,10 @@ async def test_named_timeout_preserves_intent_until_attributed(job, server, stal
         session.post.assert_awaited_once()
         row = {**server.row(), "added_on": intent["at"] - (300 if stale else 0)}
         session.get.return_value = httpx.Response(200, json=[row])
-        if stale:
-            with pytest.raises(RouteHold, match="attribute"):
-                await inject(clients, meta, "TEST", False, torrent, None)
-            assert json.loads(snapshot(meta).read_text())["intents"]["TEST/normal"] == intent
-            session.post.assert_awaited_once()
-        else:
-            session.get.side_effect = [
-                session.get.return_value,
-                session.get.return_value,
-                httpx.Response(200, json=[{"name": torrent.name, "size": torrent.size, "progress": 1}]),
-            ]
-            session.post.side_effect = [httpx.Response(200)]
+        with pytest.raises(RouteHold, match="attribute"):
             await inject(clients, meta, "TEST", False, torrent, None)
-            assert not json.loads(snapshot(meta).read_text())["intents"]
-            assert [call.args[0].split("/")[-1] for call in session.post.await_args_list] == ["add", "start"]
+        assert json.loads(snapshot(meta).read_text())["intents"]["TEST/normal"] == intent
+        session.post.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -920,8 +908,13 @@ async def test_retry_with_seedbox_skew(job, server, acknowledged):
         with patch("src.torrent_clients.routed_qbit.Target.add", side_effect=httpx.ReadTimeout("lost")), pytest.raises(RouteHold):
             await inject(clients, meta, "TEST", False, torrent, None)
     server.rows[7] = [{**server.row(), "added_on": int(time.time()) - (3600 if acknowledged else 2)}]
-    assert await inject(clients, meta, "TEST", False, torrent, None)
-    assert json.loads(server.posts[-1].content)["action"] == "resume"
+    if acknowledged:
+        assert await inject(clients, meta, "TEST", False, torrent, None)
+        assert json.loads(server.posts[-1].content)["action"] == "resume"
+    else:
+        with pytest.raises(RouteHold, match="attribute"):
+            await inject(clients, meta, "TEST", False, torrent, None)
+        assert not server.posts
 
 
 def test_unlisted_subtitle_junction(tmp_path):
@@ -1108,7 +1101,7 @@ async def test_queued_hdd_check(job, server):
     target = AsyncMock()
     stopped = [{**server.row(), "state": "stoppedDL", "progress": 0}]
     target.has_active_checks.return_value = True
-    target.inventory.side_effect = [stopped] * 18 + [[{**server.row(), "state": "checkingDL", "progress": 0.2}], [server.row()]]
+    target.inventory.side_effect = [stopped] * 18 + [[{**server.row(), "state": "checkingDL", "progress": 0.2}], [server.row()], [server.row()]]
     target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
     with patch("src.torrent_clients.payload.asyncio.sleep", new=AsyncMock()) as sleep:
         await verify_add(target, job[2], "/films", "Original", False, existing=False)
@@ -1212,7 +1205,7 @@ async def test_queued_check_stops_on_drift_or_error(job, server, problem):
 @pytest.mark.asyncio
 async def test_skipped_check_waits_for_qui_sync_without_rechecking(job, server):
     target = AsyncMock()
-    target.inventory.side_effect = [[{**server.row(), "state": "stoppedDL", "progress": 0}], [server.row()]]
+    target.inventory.side_effect = [[{**server.row(), "state": "stoppedDL", "progress": 0}], [server.row()], [server.row()]]
     target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
     with patch("asyncio.sleep", new=AsyncMock()):
         await verify_add(target, job[2], "/films", "Original", False, existing=False, verified=True)
@@ -1345,3 +1338,174 @@ async def test_named_client_queue_probes_are_filtered_and_limited(job):
     proxied = Target("named", job[0], access=QbitAccess({}, "https://proxy.invalid", proxy))
     assert not await proxied.has_active_checks()
     proxy.get.assert_awaited_once_with("https://proxy.invalid/api/v2/torrents/info", params={"filter": "checking", "limit": "1"})
+
+
+@pytest.mark.asyncio
+async def test_concurrent_automatic_routes_reserve_release_before_submission(job, server):
+    clients, meta, source = job
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    server.instances.append({"id": 8, "name": "Other", "connected": True})
+    cards["qui:7"]["types"] = {"MOVIE": {"tracker": "A"}}
+    cards["qui:8"] = {**cards["qui:7"], "types": {"MOVIE": {"tracker": "B"}}}
+    started, release = asyncio.Event(), asyncio.Event()
+    original = Target.add
+
+    async def delayed(target, *args, **kwargs):
+        if target.name == "qui:7":
+            started.set()
+            await release.wait()
+        return await original(target, *args, **kwargs)
+
+    other = variant(source, "B")
+    server.variants = {v.infohash: v.dump() for v in (source, other)}
+    with patch.object(Target, "add", delayed):
+        first = asyncio.create_task(inject(clients, meta, "A", False, source, None))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            with pytest.raises(RouteHold, match="reserved"):
+                await inject(clients, meta, "B", False, other, None)
+        finally:
+            release.set()
+            await first
+    assert set(server.rows) == {7}
+
+
+@pytest.mark.asyncio
+async def test_operator_add_not_resumed_after_lost_cross_response(job, server):
+    clients, meta, torrent = job
+    clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["start_cross_seeds"] = True
+    with patch.object(Target, "add", side_effect=AmbiguousAdd("lost")), pytest.raises(RouteHold):
+        await inject(clients, meta, "TEST", True, torrent, None)
+    server.rows[7] = [server.row()]
+    with pytest.raises(RouteHold, match="attribute"):
+        await inject(clients, meta, "TEST", True, torrent, None)
+    assert not server.posts
+
+
+@pytest.mark.asyncio
+async def test_placement_rechecked_after_manifest(job, server):
+    target = AsyncMock()
+    target.inventory.side_effect = [[server.row()], [{**server.row(), "auto_tmm": True}]]
+    target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
+    with pytest.raises(RouteHold):
+        await verify_add(target, job[2], "/films", "Original", False, existing=False)
+    target.action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_queue_read_is_not_idle(job):
+    proxy = AsyncMock()
+    proxy.get.return_value = httpx.Response(503)
+    target = Target("named", job[0], access=QbitAccess({}, "https://proxy.invalid", proxy))
+    with pytest.raises(RouteHold):
+        await target.has_active_checks()
+
+
+@pytest.mark.asyncio
+async def test_file_link_plan_rolls_back_only_new_links(tmp_path):
+    from src.torrent_clients.qbittorrent import link_files
+
+    source = tmp_path / "source"
+    source.write_bytes(b"payload")
+    kept, first, second = (tmp_path / name for name in ("kept", "first", "second"))
+    kept.hardlink_to(source)
+    create = os.link
+
+    def fail_second(src, dst, **kwargs):
+        if Path(dst) == second:
+            raise OSError("full")
+        create(src, dst, **kwargs)
+
+    with patch("os.link", fail_second):
+        assert not await link_files([(source, x) for x in (kept, first, second)], tmp_path, True)
+    assert kept.samefile(source) and not first.exists()
+    assert not await link_files([(tmp_path / "missing", second)], tmp_path, True)
+    assert not second.exists()
+
+
+def test_none_tokens_disable_injection_and_posix_mapping_is_literal():
+    assert Meta(client="none,NONE").client_disabled()
+    assert not Meta(client="none,Movies").client_disabled()
+    assert mapped(PurePosixPath(r"/library/Season\One"), {"local_path": "/library", "remote_path": "/data"}) == r"/data/Season\One"
+
+
+@pytest.mark.asyncio
+async def test_removed_acknowledged_add_requires_explicit_retry(job, server):
+    clients, meta, torrent = job
+    with patch("src.torrent_clients.injection.verify_add", side_effect=RouteHold("interrupted")), pytest.raises(RouteHold):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    server.rows[7].clear()
+    with pytest.raises(RouteHold, match="unconfirmed"):
+        await inject(clients, meta, "TEST", False, torrent, "qui:7")
+    state = json.loads(snapshot(meta).read_text())
+    state["intents"]["TEST/normal"]["at"] -= 150
+    snapshot(meta).write_text(json.dumps(state))
+    with pytest.raises(RouteHold, match="explicitly"):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    assert len(server.posts) == 1
+    assert await inject(clients, meta, "TEST", False, torrent, "qui:7")
+    saved = json.loads(snapshot(meta).read_text())
+    assert not saved["intents"] and list(saved["routes"]) == ["TEST/normal"]
+    assert len(server.posts) == 3
+
+
+@pytest.mark.asyncio
+async def test_client_request_time_counts_toward_missing_deadline(job):
+    target = AsyncMock()
+    target.inventory.return_value = []
+    clock = MagicMock()
+    clock.time.side_effect = [0, 20, 41, 63]
+    with patch("src.torrent_clients.payload.asyncio.get_running_loop", return_value=clock), patch("asyncio.sleep"), pytest.raises(RouteHold, match="pending"):
+        await verify_add(target, job[2], "/films", "Original", False, existing=False)
+    assert target.inventory.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_native_override_leaves_named_search_intact(job):
+    clients, meta, _ = job
+    meta.client = "qui:7"
+    clients.config["DEFAULT"]["searching_client_list"] = ["library"]
+    clients.config["TORRENT_CLIENTS"] = {"library": {"torrent_client": "qbit"}}
+    with patch.object(clients, "_search_single_client_for_torrent", return_value=[]) as search:
+        await clients.find_existing_torrents(meta)
+    assert search.await_args.args[1] == "library"
+    assert meta.requested_clients() == ["qui:7"]
+    meta.client = "library,qui:7"
+    assert meta.requested_clients(search=True) == ["library"]
+
+
+@pytest.mark.asyncio
+async def test_hardlink_policy_rejects_existing_symlink(job, tmp_path):
+    from src.torrent_clients.qbittorrent import link_files
+
+    src = Path(job[1].path)
+    dst = tmp_path / "existing"
+    try:
+        dst.symlink_to(src)
+    except OSError:
+        pytest.skip("Symlink privilege unavailable")
+    assert not await link_files([(src, dst)], tmp_path, True)
+    assert dst.is_symlink() and dst.samefile(src)
+    assert await link_files([(src, dst)], tmp_path, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["action", "serialization"])
+async def test_legacy_proxy_add_cleanup_and_action_fallback(job, failure):
+    clients, meta, torrent = job
+    proxy = AsyncMock()
+    proxy.get.return_value = httpx.Response(200, json=[{"hash": torrent.infohash}])
+    direct = MagicMock()
+    config = {"qui_proxy_url": "https://proxy.invalid", "qbit_url": "http://example.invalid", "qbit_port": 8080, "qbit_user": "test", "qbit_pass": "fixture"}
+    with (
+        patch.object(clients, "_open_qbit_access", return_value=QbitAccess(config, config["qui_proxy_url"], proxy)),
+        patch.object(clients, "init_qbittorrent_client", return_value=direct),
+        patch.object(clients, "_add_torrent_via_proxy"),
+        patch.object(clients, "_report_added_torrent_state"),
+        patch.object(Torrent, "dump", side_effect=ValueError if failure == "serialization" else None, return_value=b"data"),
+        patch("asyncio.sleep"),
+    ):
+        proxy.post.return_value = httpx.Response(503)
+        await clients.qbittorrent(str(meta.path), torrent, "/films", "/films", config, "", meta.filelist, meta, "TEST")
+    proxy.aclose.assert_awaited_once()
+    assert direct.torrents_resume.call_count == int(failure == "action")

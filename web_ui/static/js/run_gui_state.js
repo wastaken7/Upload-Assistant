@@ -183,7 +183,22 @@
           artwork: artworkUrl(data.artwork),
         });
         items.sort((a, b) => a.index - b.index);
-        return { ...state, items, currentItem: data.index };
+        const next = { ...state, items, currentItem: data.index };
+        const hold = data.routing_hold;
+        if (!hold?.reason) return next;
+        return addNotice(
+          next,
+          {
+            level: "warning",
+            tracker: hold.tracker,
+            text:
+              "Torrent injection held for " +
+              text(hold.client) +
+              ". " +
+              text(hold.reason),
+          },
+          data.index,
+        );
       }
       case "stage": {
         const key = text(data.key);

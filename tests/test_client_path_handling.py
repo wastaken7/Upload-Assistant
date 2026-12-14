@@ -195,6 +195,7 @@ async def test_qbittorrent_destination_matches_torrent_layout(tmp_path, layout, 
         patch.object(client, "create_ssl_context_for_client", return_value=None),
         patch("src.torrent_clients.qbittorrent.httpx.AsyncClient", return_value=session),
         patch("src.torrent_clients.qbittorrent.async_link_directory", link) if linking == "symlink" else nullcontext(),
+        patch("src.torrent_clients.qbittorrent.link_files", link) if linking == "symlink" else nullcontext(),
     ):
         await client.qbittorrent(
             str(input_path),
@@ -226,7 +227,10 @@ async def test_qbittorrent_destination_matches_torrent_layout(tmp_path, layout, 
     if layout != "singlefile" and content_layout == "NoSubfolder":
         expected = link_base / torrent.name if linking else release
     assert save_path == expected
-    if linking == "symlink":
+    if linking == "symlink" and not cross and layout != "singlefile":
+        plan = [(release / Path(str(file)).relative_to(torrent.name), link_base / str(file)) for file in torrent.files]
+        link.assert_awaited_once_with(plan, link_base, False)
+    elif linking == "symlink":
         assert link.await_count == len(torrent.files)
         for file in torrent.files:
             source = release / Path(str(file)).relative_to(torrent.name) if layout != "singlefile" else video

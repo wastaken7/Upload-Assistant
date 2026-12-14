@@ -509,6 +509,9 @@ def test_retry_replace_client_still_requires_failed_tracker(harness, monkeypatch
     def submit(name, client):
         return app.post("/api/session_retry", json={"session_id": "routing", "trackers": [name], "client": client})
 
+    monkeypatch.setattr("web_ui.config_store._load_config_from_file", lambda _: {"TORRENT_ROUTING": {"enabled": False}})
+    assert submit("FAKE", selection).status_code == 400
+    monkeypatch.setattr("web_ui.config_store._load_config_from_file", lambda _: {"TORRENT_ROUTING": {"enabled": True}})
     assert submit("OTHER", "qui:7").status_code == 400
     assert submit("FAKE", "--debug").status_code == 400
     assert submit("FAKE", "missing").status_code == 400

@@ -670,3 +670,9 @@ def test_dupe_links_keep_the_release_id_only(gui_env, capsys) -> None:
     with_id, without_id = event["entries"]
     assert with_id["link"] == f"https://fictional.example/details?id={FICTIONAL_HASH_ID}"
     assert without_id["link"] == "https://fictional.example/getnzb/[REDACTED].nzb"
+
+
+def test_client_badge_matches_injection(gui_env, capsys):
+    webui_events.begin_item("/media/Movie.mkv", 1, 1)
+    webui_events.update_item(run_options={"client": "none,NONE"})
+    assert _events(capsys.readouterr().out)[-1]["run_options"]["client_disabled"] is True

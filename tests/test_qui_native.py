@@ -94,7 +94,7 @@ async def test_files_refresh_export_and_bulk_action(connect):
     def server(request):
         if request.url.path.endswith("bulk-action"):
             assert request.method == "POST" and json.loads(request.content) == {"hashes": [HASH], "action": "recheck"}
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json={"message": "Bulk action completed successfully"})
         assert request.method == "GET"
         if request.url.path.endswith("/files"):
             assert request.url.params["refresh"] == "true"
@@ -222,6 +222,8 @@ async def test_cold_active_instance_probed_but_disabled_never_contacted(connect,
         ("files", 200, b"[null]"),
         ("files", 200, b"not JSON"),
         ("action", 200, b'{"error":"sensitive details"}'),
+        ("action", 200, b"{}"),
+        ("action", 200, b'{"success":false,"message":"Bulk action completed successfully"}'),
         ("export", 403, b"sensitive details"),
         ("export", 302, b"sensitive details"),
     ],

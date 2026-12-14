@@ -333,9 +333,11 @@ async def inject(
         else:
             save, layout = payload.placement(client)
         key = f"{tracker}/{'cross' if cross else 'normal'}"
-        if requested:
-            key += f"/{name}"
         decision = {"client": name, "endpoint": endpoint_id(config, name), "media": media, "path": save, "layout": layout, "hash": torrent.infohash}
+        # An explicit retry of the very same automatic submission must reconcile
+        # its journal entry, not create a second one under the manual client key.
+        if requested and not (state["routes"].get(key) == decision and key in state.get("intents", {})):
+            key += f"/{name}"
         previous = state["routes"].get(key)
         if previous and previous != decision:
             raise RouteHold("Saved destination or payload changed. Select a client explicitly.")
@@ -343,14 +345,19 @@ async def inject(
         if pending and previous != decision:
             raise RouteHold("Cannot verify the saved add destination.")
 
-        def finish(data: dict[str, Any]) -> None:
+        def finish(data: dict[str, Any], *, rejected: bool = False) -> None:
             data["intents"].pop(key, None)
+            if rejected and previous is None:
+                data["routes"].pop(key)
 
         proof = None
         verified = False
         if existing is None:
-            if pending and (pending.get("accepted") or time.time() - pending["at"] < 120):
-                raise RouteHold("A previous add remains unconfirmed. Check the client before retrying.")
+            if pending:
+                if time.time() - pending["at"] < 120:
+                    raise RouteHold("A previous add remains unconfirmed. Check the client before retrying.")
+                if pending.get("accepted") and (not requested or await target.inventory(torrent.infohash)):
+                    raise RouteHold("Accepted add is missing. Confirm removal and explicitly retry with the same client.")
             if not dest and not placement:
                 proof = await asyncio.to_thread(proof_key, meta, target, payload, torrent, save, layout)
                 # Hold the gate through a cold verification, including failures and
@@ -381,14 +388,15 @@ async def inject(
                     await asyncio.to_thread(payload.verify_cross, torrent)
                 if await target.inventory(torrent.infohash):
                     raise RouteHold("The torrent appeared during verification. Retry to confirm its location.")
-            if dest:
-                async with release_routing_lock(meta):
-                    await payload.links(dest, client["linking"] == "hardlink")
             if proof and proof[1] != await asyncio.to_thread(file_fingerprint, payload):
                 raise RouteHold("Payload changed during verification.")
             await asyncio.to_thread(check_policy, config, meta, tracker, requested)
 
             def begin(data: dict[str, Any]) -> None:
+                # One journal per release. Reserve its automatic destination in
+                # the same transaction as the intent, even across tracker hashes.
+                if not requested and any(k.count("/") == 1 and v["client"] != name for k, v in data["routes"].items()):
+                    raise RouteHold("This release is reserved for a different automatic destination.")
                 if data["routes"].setdefault(key, decision) != decision:
                     raise RouteHold("Saved destination changed during this job.")
                 data.setdefault("intents", {})[key] = {"at": int(time.time())}
@@ -396,6 +404,9 @@ async def inject(
             state = await asyncio.to_thread(update_snapshot, meta, policy, begin)
             label, tags = qbit_labels(client, meta, tracker, cross)
             try:
+                if dest:
+                    async with release_routing_lock(meta):
+                        await payload.links(dest, client["linking"] == "hardlink")
                 await target.add(torrent, save, layout, label, tags, verified=verified)
             except AmbiguousAdd, httpx.HTTPError, TimeoutError:
                 found = await target.inventory(torrent.infohash)
@@ -404,17 +415,14 @@ async def inject(
                 existing = found[0]
                 pending = state["intents"][key]
             except RouteHold:
-                await asyncio.to_thread(update_snapshot, meta, policy, finish)
+                await asyncio.to_thread(update_snapshot, meta, policy, lambda data: finish(data, rejected=True))
                 raise
             else:
                 await asyncio.to_thread(update_snapshot, meta, policy, lambda data: data["intents"][key].update(accepted=True))
-        # Acknowledgement is stronger evidence than comparing two machines'
-        # clocks. A lost response still needs a plausible client addition time.
-        if existing and pending and not pending.get("accepted"):
-            added = existing.get("added_on")
-            if type(added) is not int or not pending["at"] - 30 <= added <= pending["at"] + 180:
-                raise RouteHold("Could not attribute this stopped torrent to the interrupted add.")
-        ours = existing is None or bool(pending)
+        # Neither an exact hash nor a recent added_on proves who submitted it.
+        if existing is not None and pending is not None and pending.get("accepted") is not True:
+            raise RouteHold("Cannot attribute the unconfirmed add to UA. Verify and start it manually if appropriate.")
+        ours = existing is None or (pending is not None and pending.get("accepted") is True)
         await verify_add(target, torrent, save, layout, cross, existing=not ours, verified=verified, start_cross_seeds=client.get("start_cross_seeds", False))
         if ours:
             if not cross and tracker in (client.get("super_seed_trackers") or []):

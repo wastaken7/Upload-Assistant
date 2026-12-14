@@ -525,6 +525,7 @@ def test_only_referenced_client_deletions_are_blocked(redaction_config, native):
     def remove(*parts):
         return _call("/api/config_remove_subsection", config_routes.config_remove_subsection, {"path": ["TORRENT_CLIENTS", *parts]})[1]
 
+    assert remove("qbittorrent", "torrent_client") == (200 if native else 409)
     assert remove("qbittorrent", "qbit_port") == 200
     assert "qbit_port" not in redaction_config.read_text(encoding="utf-8")
     assert remove() == (200 if native else 409)
@@ -561,3 +562,42 @@ def test_routing_discover_native_permission_check(redaction_config, monkeypatch)
     result, status = _call("/api/config_routing", config_routes.config_routing, {"action": "discover", "url": "https://qui.invalid", "api_key": "fixture"})
     assert status == 200 and result["instances"]["qui:1"]["online"]
     assert request.await_args.args[0] == "instances/1/torrents?limit=1"
+
+
+@pytest.mark.parametrize("body", [{}, {"enabled": False}, {"instances": {}}, [], {"enabled": True, "instances": {"gone": {"types": {"TV": {}}}}}])
+def test_invalid_routing_save_leaves_config_untouched(redaction_config, body):
+    before = redaction_config.read_bytes()
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, body)[1] == 400
+    assert redaction_config.read_bytes() == before
+
+
+def test_routing_save_utf8_offsets_and_generic_client_removal(redaction_config):
+    redaction_config.write_text("config = {'label': 'Caf\u00e9', 'TORRENT_CLIENTS': {'qbittorrent': {'torrent_client': 'qbit'}}, 'TORRENT_ROUTING': {}}", encoding="utf8")
+    draft = {"enabled": True, "instances": {"qbittorrent": {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    before = redaction_config.read_bytes()
+    assert _call("/api/config_update", config_routes.config_update, {"path": ["TORRENT_CLIENTS"], "value": {}})[1] == 400
+    assert redaction_config.read_bytes() == before
+
+
+def test_preview_relative_path_and_stale_named_reference(redaction_config, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    card = {"types": {"TV": {"path": str(tmp_path), "local_path": str(tmp_path), "remote_path": "/remote"}}}
+    draft = {"enabled": True, "instances": {"qbittorrent": card}}
+    preview = {**draft, "action": "preview", "sample": {"media": "TV", "path": "sample.mkv"}}
+    data, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and data["path"] == "/remote/sample.mkv"
+    redaction_config.write_text(f"config = {{'TORRENT_ROUTING': {draft!r}}}")
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    card["types"]["TV"]["qbit_tag"] = "changed"
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 400
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, {"enabled": False, "instances": {}})[1] == 200
+
+
+def test_discovery_timeout_has_retry_message(redaction_config, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(config_routes.Qui, "discover", AsyncMock(side_effect=TimeoutError))
+    body = {"action": "discover", "url": "https://qui.invalid", "api_key": "fixture"}
+    data, status = _call("/api/config_routing", config_routes.config_routing, body)
+    assert status == 400 and "retry" in data["error"]

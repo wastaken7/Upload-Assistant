@@ -1280,8 +1280,8 @@ class QbittorrentClientMixin:
         logger.debug(f"Content Layout: {content_layout}")
         logger.debug(f"[bold yellow]qBittorrent save path: {save_path}")
 
-        submission = QbitAdd(await asyncio.to_thread(torrent.dump), save_path, content_layout, qbt_category, tag, cross, True, auto_management)
         try:
+            submission = QbitAdd(await asyncio.to_thread(torrent.dump), save_path, content_layout, qbt_category, tag, cross, True, auto_management)
             if access.proxy_url:
                 if qbt_session is None:
                     raise RuntimeError("qbt_session cannot be None")
@@ -1382,7 +1382,7 @@ class QbittorrentClientMixin:
                 try:
                     try:
                         await self._qbit_action(access, torrent.infohash, action)
-                    except (httpx.HTTPError, TimeoutError) as error:
+                    except (httpx.HTTPError, TimeoutError, _ProxyResponseError, _RetryableProxyResponseError) as error:
                         if not access.proxy_url or not await self._fall_back_from_qui(access, action, describe_qui_error(error)):
                             raise
                         await self._qbit_action(access, torrent.infohash, action)
@@ -1433,7 +1433,7 @@ class QbittorrentClientMixin:
 
             # Determine which clients to search
             clients_to_search: list[str] = []
-            requested_clients = meta.requested_clients()
+            requested_clients = meta.requested_clients(search=True)
             if requested_clients:
                 clients_to_search = requested_clients
             else:
@@ -2254,22 +2254,37 @@ async def _link_torrent_files(torrent: Torrent, source_root: Path, tracker_dir: 
 async def link_files(links: list[tuple[Path, Path]], base: Path, use_hardlink: bool) -> bool:
     """Validate the entire plan before creating any directories or links."""
 
-    def safe() -> bool:
-        boundary = base.resolve()
-        for source, destination in links:
-            if not destination.parent.resolve().is_relative_to(boundary):
-                return False
-            if (destination.is_symlink() or destination.exists()) and (not destination.exists() or not source.samefile(destination)):
-                logger.info(f"[bold red]Torrent link destination already contains a different file: {destination}")
-                return False
-        return bool(links)
-
-    if not await asyncio.to_thread(safe):
+    def create() -> bool:
+        created: list[tuple[Path, os.stat_result]] = []
+        try:
+            boundary = base.resolve()
+            missing: list[tuple[Path, Path]] = []
+            for src, dst in links:
+                if not src.is_file() or not dst.parent.resolve().is_relative_to(boundary):
+                    return False
+                if not dst.is_symlink() and not dst.exists():
+                    missing.append((src, dst))
+                elif (use_hardlink and dst.is_symlink()) or not dst.samefile(src):
+                    logger.info(f"[bold red]Torrent link destination already contains a different file: {dst}")
+                    return False
+            for src, dst in missing:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if use_hardlink:
+                    dst.hardlink_to(src.resolve(strict=True))
+                else:
+                    dst.symlink_to(src.absolute())
+                created.append((dst, dst.lstat()))
+            if all(dst.samefile(src) and not (use_hardlink and dst.is_symlink()) for src, dst in links):
+                return bool(links)
+        except OSError as error:
+            logger.info(f"[yellow]Torrent link failed: {error}")
+        for dst, identity in reversed(created):
+            with contextlib.suppress(OSError):
+                if os.path.samestat(identity, dst.lstat()):
+                    dst.unlink()
         return False
-    for source, destination in links:
-        if not await async_link_directory(src=str(source), dst=destination, use_hardlink=use_hardlink):
-            return False
-    return True
+
+    return await asyncio.to_thread(create)
 
 
 def pick_candidate(candidates: list[_CandidateEntry], filename: str | None, length: int | None, *, strict: bool = False) -> tuple[str | None, str | None]:
