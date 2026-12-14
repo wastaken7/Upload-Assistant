@@ -650,3 +650,97 @@ def test_ulcx_edited_description_controls_encode_source_approval():
     assert tracker.validate_description(meta, {}, description + approval) is None
     meta.description_file_content = approval
     assert "4.3.1.3" in tracker.validate_description(meta, {}, description)
+
+
+def test_ulcx_hybrid_grade_check_allows_disc_hybrids_and_blocks_web_hybrids():
+    tracker = make_ulcx()
+    base_desc = screenshots()
+
+    # Valid Blu-ray+Blu-ray disc hybrids (even with DV/HDR10+ or "Web" in the title) are not blocked.
+    disc_hybrid = make_ulcx_meta(
+        type="REMUX",
+        source="BluRay",
+        edition="Hybrid",
+        hdr="DV HDR10+",
+        name="Madame.Web.2024.2160p.UHD.BluRay.Hybrid.REMUX.DV.HDR10+.HEVC-GRP",
+        webdv=False,
+    )
+    assert tracker.needs_hybrid_grade_check(disc_hybrid) is False
+    assert tracker.validate_description(disc_hybrid, {}, f"{base_desc}\nSources: US UHD Blu-ray + UK UHD Blu-ray") is None
+
+    # meta.webdv triggers the grade-check requirement.
+    webdv_hybrid = make_ulcx_meta(
+        type="REMUX",
+        source="BluRay",
+        hdr="DV",
+        name="Film.2024.2160p.UHD.BluRay.Hybrid.REMUX.DV.HEVC-GRP",
+        webdv=True,
+    )
+    assert tracker.needs_hybrid_grade_check(webdv_hybrid) is True
+    assert "grade check" in tracker.validate_description(webdv_hybrid, {}, base_desc)
+    assert tracker.validate_description(webdv_hybrid, {}, f"{base_desc}\nGrade check: Verified matching grade") is None
+
+    # Explicit WEB hybrid evidence (edition, source/service, or Sources note) also triggers the grade check.
+    web_edition_hybrid = make_ulcx_meta(
+        type="REMUX",
+        source="BluRay",
+        edition="WEB HDR10+ Hybrid",
+        hdr="HDR10+",
+        name="Film.2024.2160p.UHD.BluRay.Hybrid.REMUX.HDR10+.HEVC-GRP",
+        webdv=False,
+    )
+    assert tracker.needs_hybrid_grade_check(web_edition_hybrid) is True
+    assert "grade check" in tracker.validate_description(web_edition_hybrid, {}, base_desc)
+
+    service_hybrid = make_ulcx_meta(
+        type="REMUX",
+        source="BluRay",
+        service="MA",
+        edition="Hybrid",
+        hdr="DV",
+        name="Film.2024.2160p.UHD.BluRay.Hybrid.REMUX.DV.HEVC-GRP",
+        webdv=False,
+    )
+    assert tracker.needs_hybrid_grade_check(service_hybrid) is True
+    assert "grade check" in tracker.validate_description(service_hybrid, {}, base_desc)
+
+    web_sources_desc = f"{base_desc}\nSources: US UHD Blu-ray + MA WEB-DL"
+    assert tracker.needs_hybrid_grade_check(disc_hybrid, description=web_sources_desc) is True
+    assert "grade check" in tracker.validate_description(disc_hybrid, {}, web_sources_desc)
+    assert tracker.validate_description(disc_hybrid, {}, f"{web_sources_desc}\nGrade check: Verified matching grade") is None
+
+
+@pytest.mark.asyncio
+async def test_ulcx_tmdb_id_fallback_is_consistent_across_preflight_and_payload(tmp_path: Path):
+    tracker = make_ulcx()
+    meta = make_ulcx_meta(tmdb=None, tmdb_id=54321, filelist=["Movie.mkv"])
+    torrent = make_torrent(tmp_path, ["Movie.mkv"])
+
+    assert await tracker.get_additional_checks(meta) is True
+    tmdb_field = await tracker.get_tmdb(meta)
+    assert tmdb_field == {"tmdb": "54321"}
+
+    urls = await tracker.get_search_urls(meta, [("name", "")])
+    assert ("tmdbId", "54321") in urls[0][1]
+
+    data = {**tmdb_field, "description": screenshots()}
+    assert tracker.validate_upload_payload(meta, data, torrent.dump()) is None
+
+    missing_tmdb = make_ulcx_meta(tmdb=None, tmdb_id=None, filelist=["Movie.mkv"])
+    assert await tracker.get_additional_checks(missing_tmdb) is False
+    assert await tracker.get_tmdb(missing_tmdb) == {"tmdb": "0"}
+    assert "2.11" in tracker.validate_upload_payload(missing_tmdb, {"tmdb": "0", "description": screenshots()}, torrent.dump())
+
+
+def test_ulcx_non_3d_iso_returns_explicit_rejection(tmp_path: Path):
+    tracker = make_ulcx()
+    torrent = make_torrent(tmp_path, ["Movie.iso"])
+
+    non_3d = make_ulcx_meta(type="DISC", is_disc="ISO", three_d="")
+    reason = tracker.validate_torrent(non_3d, torrent, "")
+    assert reason is not None
+    assert "non-3D ISO" in reason
+    assert "Unexpected file outside" not in reason
+
+    three_d = make_ulcx_meta(type="DISC", is_disc="ISO", three_d="3D")
+    assert tracker.validate_torrent(three_d, torrent, "") is None

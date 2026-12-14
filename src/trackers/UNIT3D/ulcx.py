@@ -275,7 +275,18 @@ class ULCX(UNIT3D):
 
         return meta.category in SLOT_CATEGORIES
 
+    @staticmethod
+    def _tmdb_id(meta: Meta) -> str:
+        raw = meta.tmdb if meta.tmdb not in (None, "", 0, "0") else meta.tmdb_id
+        text = str(raw).strip() if raw is not None else ""
+        return text if re.fullmatch(r"[1-9][0-9]*", text) else ""
+
+    async def get_tmdb(self, meta: Meta) -> dict[str, str]:
+        return {"tmdb": self._tmdb_id(meta) or "0"}
+
     async def get_search_urls(self, meta: Meta, request_params: ParamsList) -> list[tuple[str, ParamsList, bool]]:
+        if not any(key == "tmdbId" for key, _ in request_params) and (tmdb_id := self._tmdb_id(meta)):
+            request_params = [*request_params, ("tmdbId", tmdb_id)]
         if not any(key == "categories[]" for key, _ in request_params):
             category = (await self.get_category_id(meta))["category_id"]
             request_params = [*request_params, ("categories[]", category)]
@@ -286,7 +297,8 @@ class ULCX(UNIT3D):
         genres = [str(g).lower().strip() for g in (meta.genres if isinstance(meta.genres, list) else (meta.genres or "").split(","))]
         is_encode = meta.type in ENCODE_TYPES
 
-        if not re.fullmatch(r"[1-9][0-9]*", str(meta.tmdb or meta.tmdb_id or "")):
+        tmdb_id = self._tmdb_id(meta)
+        if not tmdb_id:
             logger.info(f"{self.tracker}: [bold red]A TMDB page is required (2.11).[/bold red]")
             return False
 
@@ -308,7 +320,7 @@ class ULCX(UNIT3D):
             if not meta.tmdb_season_data and meta.season_int > 0:
                 from src.tmdb import get_season_details
 
-                meta.tmdb_season_data = await get_season_details(int(meta.tmdb or meta.tmdb_id or 0), meta.season_int)
+                meta.tmdb_season_data = await get_season_details(int(tmdb_id), meta.season_int)
             finale = season_finale_date(meta)
             if finale is not None and datetime.now(UTC).date() >= finale + timedelta(days=3) and not has_staff_approval(meta, "4.5.4"):
                 logger.info(f"{self.tracker}: [bold red]Single episodes close three days after the season finale (4.5.2).[/bold red]")
@@ -518,9 +530,10 @@ class ULCX(UNIT3D):
         }
 
     def validate_upload_payload(self, meta: Meta, data: dict[str, str], torrent_bytes: bytes) -> str | None:
+        tmdb_id = self._tmdb_id(meta)
         if not re.fullmatch(r"[1-9][0-9]*", data.get("tmdb", "")):
             return "A TMDB page is required (2.11)."
-        if data["tmdb"] != str(meta.tmdb or meta.tmdb_id):
+        if not tmdb_id or data["tmdb"] != tmdb_id:
             return "The submitted TMDB ID must match the release used for the slot check."
         if "internal" in (meta.payload_edits or {}).get(self.tracker, {}) and str(data.get("internal", "0")) != str(int(self.is_internal_release(meta))):
             return "Internal status must match the release used for the slot check."
@@ -542,6 +555,8 @@ class ULCX(UNIT3D):
                 if not paths or any(path.suffix.lower() != ".iso" for path in paths):
                     return "3D Blu-ray full discs must use ISO files (4.1.2.1)."
                 disc_count = len(paths)
+            elif meta.is_disc == "ISO":
+                return "ISO files are only allowed for 3D Blu-ray full discs; non-3D ISOs are disallowed (4.1.2.1)."
             else:
                 folder = DISC_FOLDERS.get(meta.is_disc)
                 required_extensions = {"BDMV": {".m2ts", ".mpls", ".clpi"}, "DVD": {".vob", ".ifo"}, "HDDVD": {".evo"}}.get(meta.is_disc, set())
@@ -629,16 +644,40 @@ class ULCX(UNIT3D):
             return "Include the encode log for this personal release (4.3.1.10)."
         if personal and meta.type == "REMUX" and not _description_note(description, "demux log|eac3to log"):
             return "Include the demux log for this personal remux (4.2.1.4)."
-        if personal and self.needs_hybrid_grade_check(meta) and (not has_comparison or not _description_note(description, "release notes|hybrid notes")):
+        needs_grade_check = self.needs_hybrid_grade_check(meta, description=description)
+        if personal and needs_grade_check and (not has_comparison or not _description_note(description, "release notes|hybrid notes")):
             return "Include release notes and source comparisons for this personal hybrid remux (4.2.1.4)."
-        if self.needs_hybrid_grade_check(meta) and not _description_note(description, "grade check"):
+        if needs_grade_check and not _description_note(description, "grade check"):
             return "Document the WEB DV/HDR10+ hybrid remux grade check (3.4.1)."
         return None
 
     @staticmethod
-    def needs_hybrid_grade_check(meta: Meta) -> bool:
-        details = f"{meta.edition or ''} {meta.name or ''} {meta.hdr or ''}".upper()
-        return meta.type == "REMUX" and (meta.webdv or ("HYBRID" in details and bool(re.search(r"\b(?:DV|DOLBY VISION|HDR10\+)", details))))
+    def needs_hybrid_grade_check(meta: Meta, *, description: str | None = None) -> bool:
+        if meta.type != "REMUX":
+            return False
+        if meta.webdv:
+            return True
+        name_and_edition = f"{meta.edition or ''} {meta.name or ''}"
+        details = f"{name_and_edition} {meta.hdr or ''}"
+        notes = (
+            [_description_note(description, "sources?|release notes|hybrid notes")]
+            if description is not None
+            else _description_notes(meta, "sources?|release notes|hybrid notes")
+        )
+        source_notes = " ".join(note for note in notes if note)
+        if re.search(r"\b(?:WEBDV\b|WEB(?:[- ]?DL)?[- ]+(?:DV\b|DOLBY\s+VISION\b|HDR10\+))", f"{name_and_edition} {source_notes}", re.IGNORECASE):
+            return True
+        has_dynamic_hdr = bool(re.search(r"\b(?:DV\b|DOLBY\s+VISION\b|HDR10\+)", details, re.IGNORECASE))
+        if not has_dynamic_hdr:
+            return False
+        has_hybrid = bool(re.search(r"\bHYBRID\b", details, re.IGNORECASE))
+        has_web_evidence = (
+            (meta.source or "").upper() in {"WEB", "WEB-DL", "WEBDL"}
+            or bool(meta.service)
+            or bool(re.search(r"\b(?:WEB[- ]?DL|WEBDL|WEB(?:[- ]?DL)?[- ]+HYBRID|HYBRID[- ]+WEB(?:[- ]?DL)?)\b", name_and_edition, re.IGNORECASE))
+            or bool(re.search(r"\bWEB(?:[- ]?DL)?\b", source_notes, re.IGNORECASE))
+        )
+        return has_hybrid and has_web_evidence
 
     async def get_description(self, meta: Meta) -> dict[str, str]:
         desc = await DescriptionBuilder(self.tracker, self.config).general_description_generator(
