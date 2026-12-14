@@ -194,7 +194,7 @@ def test_refined_query_reuses_listings_without_rescanning(browser, media, scans)
     assert scans == []
 
 
-def test_cached_results_equal_uncached_results(browser, media, monkeypatch):
+def test_cached_results_equal_uncached_results(browser, media):
     build_library(media)
     queries = ["fictional", "show 02", "s01e03", "season 02", "1080p web dl", "nomatch"]
     for limit in [5, 50, 500]:
@@ -227,7 +227,7 @@ def test_root_change_invalidates_cache(browser, media, scans):
     (media / "movie one.mkv").touch()
     assert names(search(browser, "movie")) == ["movie one.mkv"]
     (media / "movie two.mkv").touch()
-    os.utime(media, ns=(0, os.stat(media).st_mtime_ns + 1_000_000_000))
+    os.utime(media, ns=(0, media.stat().st_mtime_ns + 1_000_000_000))
     scans.clear()
     assert names(search(browser, "movie")) == ["movie one.mkv", "movie two.mkv"]
     assert scans == [media]
@@ -279,7 +279,7 @@ def test_cached_matches_are_still_validated(browser, media, monkeypatch):
     assert names(search(browser, "movie")) == ["movie allowed.mkv"]
 
 
-def test_unreadable_folder_is_skipped_and_not_cached(browser, media, monkeypatch, scans):
+def test_unreadable_folder_is_skipped_and_not_cached(browser, media, monkeypatch):
     (media / "Locked").mkdir()
     (media / "Locked" / "movie.mkv").touch()
     (media / "movie top.mkv").touch()
@@ -361,7 +361,7 @@ def _queue_nested_frontier(media):
     (media / "Lib" / "Sub").mkdir(parents=True)
     (media / "Lib" / "Sub" / "movie inside.mkv").touch()
     root = str(media.resolve())
-    index = browse_routes._get_search_index(root, os.stat(root).st_mtime_ns)
+    index = browse_routes._get_search_index(root, Path(root).stat().st_mtime_ns)
     pending = {}
     records = index.iter_records(lambda: True, pending)
     for record in records:
@@ -377,14 +377,14 @@ def _queue_nested_frontier(media):
 
 def _replace_and_search(browser, media, outside, scans, make_link):
     index, root = _queue_nested_frontier(media)
-    root_mtime = os.stat(root).st_mtime_ns
+    root_mtime = Path(root).stat().st_mtime_ns
     shutil.rmtree(media / "Lib" / "Sub")
     try:
         make_link(media / "Lib" / "Sub", outside)
     except OSError, subprocess.CalledProcessError:
         pytest.skip("Cannot create a link here")
     # Only the parent's mtime changed, so the partial index is still reused.
-    assert os.stat(root).st_mtime_ns == root_mtime
+    assert Path(root).stat().st_mtime_ns == root_mtime
     assert browse_routes._search_indexes.get(root) is index
     scans.clear()
     try:
@@ -534,3 +534,196 @@ def test_replay_updates_changed_types(browser, media):
     entry.unlink()
     entry.mkdir()
     assert search(browser, "movie")["items"][0]["type"] == "folder"
+
+
+@pytest.mark.parametrize("budget", [0, 1, 2, 5, 8])
+def test_prefetch_matches_sequential_when_hitting_folder_scan_budget(browser, media, monkeypatch, budget):
+    """Prefetching siblings while results are open must not shrink the post-full folder scan budget."""
+    for show in range(8):
+        show_dir = media / f"Show {show:02d}"
+        show_dir.mkdir()
+        for idx in range(6):
+            (show_dir / f"movie {show:02d} {idx:02d}.mkv").touch()
+        for sub in range(6):
+            sub_dir = show_dir / f"Sub {sub:02d}"
+            sub_dir.mkdir()
+            if sub in {3, 4}:
+                (sub_dir / f"movie late {show:02d} {sub:02d}").mkdir()
+
+    monkeypatch.setattr(webui_paths, "_BROWSE_SEARCH_FOLDER_SCAN_DIRS", budget)
+
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 8)
+    browse_routes.clear_browse_search_cache()
+    parallel = search(browser, "movie", max_results=5)
+
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 0)
+    browse_routes.clear_browse_search_cache()
+    sequential = search(browser, "movie", max_results=5)
+
+    assert parallel == sequential
+    if budget >= 5:
+        assert any(item["type"] == "folder" for item in parallel["items"])
+
+
+def test_prefetch_futures_are_cancelled_or_drained_on_exit(media, monkeypatch):
+    """Closing iter_records cancels queued prefetches and drains any running ones."""
+    for idx in range(6):
+        (media / f"Dir {idx:02d}").mkdir()
+    submitted: list[browse_routes.Future] = []
+    real_prefetch = browse_routes._prefetch
+
+    def track_prefetch(stack, pending, root):
+        real_prefetch(stack, pending, root)
+        submitted.extend(value for value in pending.values() if isinstance(value, browse_routes.Future))
+
+    monkeypatch.setattr(browse_routes, "_prefetch", track_prefetch)
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 4)
+    root = str(media.resolve())
+    index = browse_routes._get_search_index(root, Path(root).stat().st_mtime_ns)
+    pending: dict = {}
+    records = index.iter_records(lambda: True, pending)
+    # Consume root and its first child so sibling prefetches are submitted.
+    next(records)
+    next(records)
+    assert submitted
+    records.close()
+    assert pending == {}
+    assert all(future.done() for future in submitted)
+
+
+def test_cached_replay_does_not_block_behind_inflight_scan(browser, media, monkeypatch):
+    """Readers replaying cached records must not stall behind an in-flight frontier scan."""
+    (media / "alpha 0").mkdir()
+    (media / "alpha 1").mkdir()
+    (media / "Beta").mkdir()
+    (media / "Beta" / "beta.mkv").touch()
+
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 0)
+    scan_entered = threading.Event()
+    release_scan = threading.Event()
+    real_scan = browse_routes._scan_search_dir
+
+    def blocking_scan(path):
+        if Path(path).name == "Beta":
+            scan_entered.set()
+            assert release_scan.wait(timeout=5), "Timed out waiting for cached replay test to release scan"
+        return real_scan(path)
+
+    monkeypatch.setattr(browse_routes, "_scan_search_dir", blocking_scan)
+
+    slow_result: list[dict] = []
+    slow_errors: list[BaseException] = []
+
+    def run_slow():
+        try:
+            slow_result.append(search(server.app.test_client(), "beta"))
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            slow_errors.append(exc)
+
+    slow_thread = threading.Thread(target=run_slow)
+    slow_thread.start()
+    try:
+        assert scan_entered.wait(timeout=5), "Slow search never reached Beta scan"
+
+        # Replay cached root record (containing alpha 0 and alpha 1) while Beta is paused.
+        fast_result: list[dict] = []
+        fast_errors: list[BaseException] = []
+
+        def run_fast():
+            try:
+                fast_result.append(search(browser, "alpha", max_results=2))
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                fast_errors.append(exc)
+
+        fast_thread = threading.Thread(target=run_fast)
+        fast_thread.start()
+        fast_thread.join(timeout=2.0)
+        assert not fast_thread.is_alive(), "Cached replay blocked behind in-flight frontier scan"
+        assert not fast_errors
+        assert names(fast_result[0]) == ["alpha 0", "alpha 1"]
+    finally:
+        release_scan.set()
+        slow_thread.join(timeout=5.0)
+
+    assert not slow_errors
+    assert names(slow_result[0]) == ["Beta", "beta.mkv"]
+
+
+def test_cached_replay_hides_entries_under_newly_hidden_ancestor(browser, media, monkeypatch, scans):
+    """Hiding a previously indexed ancestor hides its descendants on cached replay (memoized)."""
+    season = media / "Lib" / "Season 1"
+    season.mkdir(parents=True)
+    for idx in range(3):
+        (season / f"movie {idx:02d}.mkv").touch()
+    (season / "movie folder").mkdir()
+    (media / "Visible").mkdir()
+    (media / "Visible" / "movie ok.mkv").touch()
+
+    assert names(search(browser, "movie")) == ["movie folder", "movie 00.mkv", "movie 01.mkv", "movie 02.mkv", "movie ok.mkv"]
+
+    lib = media.resolve() / "Lib"
+    lib_checks = 0
+    original = webui_paths._is_hidden_browse_entry
+
+    def hide_lib(entry):
+        nonlocal lib_checks
+        if Path(entry) == lib:
+            lib_checks += 1
+            return True
+        return original(entry)
+
+    monkeypatch.setattr(webui_paths, "_is_hidden_browse_entry", hide_lib)
+    scans.clear()
+    replayed = search(browser, "movie")
+    assert names(replayed) == ["movie ok.mkv"]
+    assert scans == []
+    # Checked once for Lib despite four matching entries under Lib/Season 1.
+    assert lib_checks == 1
+    # Stale index was dropped; subsequent search stays consistent.
+    assert names(search(browser, "movie")) == ["movie ok.mkv"]
+
+
+def test_prefetch_failed_dir_is_not_rescanned_synchronously(browser, media, monkeypatch):
+    """A prefetched directory that failed with OSError must not be scanned a second time."""
+    locked = media / "Locked"
+    locked.mkdir()
+    for idx in range(5):
+        (media / f"Dir {idx}").mkdir()
+    (media / "movie.mkv").touch()
+
+    locked_calls = 0
+    call_lock = threading.Lock()
+    real_scandir = os.scandir
+
+    def failing_scandir(path):
+        nonlocal locked_calls
+        if not isinstance(path, int) and Path(path) == locked:
+            with call_lock:
+                locked_calls += 1
+            raise PermissionError("Test denial")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing_scandir)
+
+    # Direct prefetch-to-resolve contract: failed prefetch returns sentinel and is not rescanned.
+    outcome = browse_routes._scan_frontier_dir(str(locked), str(media.resolve()))
+    assert outcome is browse_routes._PrefetchState.FAILED
+    assert locked_calls == 1
+    future = browse_routes.Future()
+    future.set_result(outcome)
+    assert browse_routes._resolve_pending(future, str(locked)) is None
+    assert locked_calls == 1
+
+    # End-to-end search with prefetch enabled also scans Locked only once.
+    locked_calls = 0
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 8)
+    assert names(search(browser, "movie")) == ["movie.mkv"]
+    assert locked_calls == 1
+
+
+def test_prefetch_timeout_is_not_rescanned_synchronously(media, monkeypatch):
+    """A timed-out prefetch future must not trigger a synchronous fallback scan."""
+    timed_out = browse_routes.Future()
+    timed_out.set_exception(TimeoutError("Timed out"))
+    monkeypatch.setattr(browse_routes, "_scan_search_dir", lambda _path: pytest.fail("Should not rescan after timeout"))
+    assert browse_routes._resolve_pending(timed_out, str(media)) is None
