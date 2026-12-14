@@ -1179,3 +1179,26 @@ def test_record_events_batch_retries_transient_sqlite_lock(monkeypatch, tmp_path
     assert attempts == 2
     api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
     assert api_rows[("RETRY", "upload")]["requests"] == 2
+
+
+def test_record_event_ignores_invalid_numeric_inputs(tmp_path):
+    stats.record_event("api", service="BAD", operation="lookup", duration_ms=float("nan"), state_dir=tmp_path)
+    stats.record_event("api", service="BAD", operation="lookup", duration_ms=float("inf"), state_dir=tmp_path)
+    stats.record_event("api", service="BAD", operation="lookup", content_seconds=float("nan"), state_dir=tmp_path)
+    stats.record_event("api", service="BAD", operation="lookup", bytes_count="invalid", state_dir=tmp_path)  # type: ignore[arg-type]
+    stats.record_event("api", service="BAD", operation="lookup", count="invalid", state_dir=tmp_path)  # type: ignore[arg-type]
+
+    assert stats.get_stats("all", "real", tmp_path)["overview"]["api_operations"] == 0
+
+    stats.record_events_batch(
+        [
+            {"family": "api", "service": "BAD", "operation": "lookup", "duration_ms": float("nan")},
+            {"family": "api", "service": "BAD", "operation": "lookup", "duration_ms": float("inf")},
+            {"family": "api", "service": "BAD", "operation": "lookup", "bytes_count": "invalid"},
+            {"family": "api", "service": "GOOD", "operation": "lookup", "duration_ms": 25},
+        ],
+        state_dir=tmp_path,
+    )
+    api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
+    assert set(api_rows) == {("GOOD", "lookup")}
+    assert api_rows[("GOOD", "lookup")]["requests"] == 1

@@ -355,30 +355,30 @@ def record_event(
     state_dir: str | Path | None = None,
 ) -> None:
     """Record one aggregate event. Statistics must never break the main flow."""
-    if not _enabled or count <= 0:
-        return
-    row = _build_event_row(
-        family,
-        day=datetime.now(UTC).date().isoformat(),
-        default_category=_category.get(),
-        default_source=_dimension(os.environ.get("UA_STATS_SOURCE", "cli"), default="cli"),
-        default_mode=_mode.get(),
-        service=service,
-        operation=operation,
-        outcome=outcome,
-        category=category,
-        source=source,
-        mode=mode,
-        destination=destination,
-        count=count,
-        duration_ms=duration_ms,
-        content_seconds=content_seconds,
-        bytes_count=bytes_count,
-    )
-    if row is None:
+    if not _enabled:
         return
     for attempt in range(4):
         try:
+            row = _build_event_row(
+                family,
+                day=datetime.now(UTC).date().isoformat(),
+                default_category=_category.get(),
+                default_source=_dimension(os.environ.get("UA_STATS_SOURCE", "cli"), default="cli"),
+                default_mode=_mode.get(),
+                service=service,
+                operation=operation,
+                outcome=outcome,
+                category=category,
+                source=source,
+                mode=mode,
+                destination=destination,
+                count=count,
+                duration_ms=duration_ms,
+                content_seconds=content_seconds,
+                bytes_count=bytes_count,
+            )
+            if row is None:
+                return
             with _record_lock, closing(_connect(_database_path(state_dir))) as db, db:
                 db.execute(_UPSERT_SQL, row)
             return
@@ -386,7 +386,7 @@ def record_event(
             if attempt == 3 or not any(reason in str(exc).lower() for reason in ("busy", "locked")):
                 return
             time.sleep(0.05 * (attempt + 1))
-        except OSError, sqlite3.Error, ValueError, TypeError:
+        except OSError, sqlite3.Error, ValueError, TypeError, OverflowError:
             return
 
 
@@ -425,7 +425,7 @@ def record_events_batch(
                 content_seconds=event.get("content_seconds", 0),
                 bytes_count=int(event.get("bytes_count", 0)),
             )
-        except ValueError, TypeError:
+        except ValueError, TypeError, OverflowError:
             continue
         if row is not None:
             rows.append(row)
@@ -440,7 +440,7 @@ def record_events_batch(
             if attempt == 3 or not any(reason in str(exc).lower() for reason in ("busy", "locked")):
                 return
             time.sleep(0.05 * (attempt + 1))
-        except OSError, sqlite3.Error, ValueError, TypeError:
+        except OSError, sqlite3.Error, ValueError, TypeError, OverflowError:
             return
 
 

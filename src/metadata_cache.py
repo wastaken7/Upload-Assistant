@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -19,10 +20,20 @@ from typing import Any, TypeIs
 from src.stats import record_event_async
 
 _VERSION = 1
-# Disk operations for a path share a worker-thread lock across event loops.
+# Disk operations for a logical cache key share a worker-thread lock across event loops.
 # Fixed stripes bound the lock count even for long-lived processes.
 _DISK_LOCKS = tuple(threading.Lock() for _ in range(64))
-_INFLIGHT: dict[tuple[asyncio.AbstractEventLoop, tuple[str, str, str, str]], asyncio.Future[Any]] = {}
+
+
+class _InFlightFetch:
+    __slots__ = ("task", "waiters")
+
+    def __init__(self, task: asyncio.Task[Any]) -> None:
+        self.task = task
+        self.waiters = 0
+
+
+_INFLIGHT: dict[tuple[asyncio.AbstractEventLoop, tuple[str, str, str, str]], _InFlightFetch] = {}
 _MISSING = object()
 _RUN_DISABLED = False
 _L1_MAX_ENTRIES = 512
@@ -74,11 +85,20 @@ def _read_disk_entry(path: Path) -> tuple[str, int, int] | None:
         return None
 
 
+def _disk_lock_for(l1_key: tuple[str, str, str, str]) -> threading.Lock:
+    return _DISK_LOCKS[hash(l1_key) % len(_DISK_LOCKS)]
+
+
 def _write_disk_entry(path: Path, serialized: str) -> tuple[int, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(f".tmp.{os.getpid()}")
-    temporary.write_text(serialized, encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}")
+    try:
+        temporary.write_text(serialized, encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        with suppress(OSError):
+            temporary.unlink()
+        raise
     st = path.stat()
     return st.st_mtime_ns, st.st_size
 
@@ -244,11 +264,12 @@ class MetadataCache:
             serialized = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
         except TypeError, ValueError:
             return
+        snapshot = _clone_value(value)
 
         def write() -> None:
-            with _DISK_LOCKS[hash(path) % len(_DISK_LOCKS)]:
+            with _disk_lock_for(l1_key):
                 mtime_ns, size = _write_disk_entry(path, serialized)
-                _l1_put(l1_key, (expires_at, mtime_ns, size, _clone_value(value)))
+                _l1_put(l1_key, (expires_at, mtime_ns, size, snapshot))
 
         try:
             await asyncio.to_thread(write)
@@ -268,7 +289,7 @@ class MetadataCache:
         path = self._path(provider, resource, key)
 
         def remove() -> bool:
-            with _DISK_LOCKS[hash(path) % len(_DISK_LOCKS)]:
+            with _disk_lock_for(l1_key):
                 _l1_delete(l1_key)
                 return _unlink_disk_entry(path)
 
@@ -301,29 +322,47 @@ class MetadataCache:
         l1_key = self._l1_key(provider, resource, key)
         loop = asyncio.get_running_loop()
         flight_key = (loop, l1_key)
-        inflight = _INFLIGHT.get(flight_key)
-        if inflight is not None:
-            result = await asyncio.shield(inflight)
-            return _clone_value(result)
+        entry = _INFLIGHT.get(flight_key)
+        if entry is not None and entry.task.done():
+            if not entry.task.cancelled() and entry.task.exception() is None:
+                return _clone_value(entry.task.result())
+            entry = None
 
-        future: asyncio.Future[Any] = loop.create_future()
-        _INFLIGHT[flight_key] = future
+        if entry is None:
+
+            async def _run_fetch() -> Any:
+                result = await fetcher()
+                if result is not None or cache_negative:
+                    await self.set(provider, resource, key, result, negative=result is None)
+                return result
+
+            task = loop.create_task(_run_fetch())
+            entry = _InFlightFetch(task)
+            _INFLIGHT[flight_key] = entry
+
+            def _cleanup(
+                done_task: asyncio.Task[Any],
+                key_to_pop: tuple[asyncio.AbstractEventLoop, tuple[str, str, str, str]] = flight_key,
+                expected: _InFlightFetch = entry,
+            ) -> None:
+                if _INFLIGHT.get(key_to_pop) is expected:
+                    _INFLIGHT.pop(key_to_pop, None)
+                if not done_task.cancelled():
+                    # Retrieve any exception so asyncio never warns when all waiters were cancelled.
+                    done_task.exception()
+
+            task.add_done_callback(_cleanup)
+
+        entry.waiters += 1
         try:
-            result = await fetcher()
-            if result is not None or cache_negative:
-                await self.set(provider, resource, key, result, negative=result is None)
-            if not future.done():
-                future.set_result(result)
+            result = await asyncio.shield(entry.task)
             return _clone_value(result)
-        except BaseException as exc:
-            if not future.done():
-                future.set_exception(exc)
-                # Mark exception as retrieved so asyncio does not warn when there are no waiters.
-                future.exception()
-            raise
         finally:
-            if _INFLIGHT.get(flight_key) is future:
-                _INFLIGHT.pop(flight_key, None)
+            entry.waiters -= 1
+            if entry.waiters == 0 and not entry.task.done():
+                if _INFLIGHT.get(flight_key) is entry:
+                    _INFLIGHT.pop(flight_key, None)
+                entry.task.cancel()
 
 
 def cache_for(base_dir: str | Path, config: dict[str, Any] | None = None) -> MetadataCache:
