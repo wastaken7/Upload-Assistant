@@ -7422,6 +7422,13 @@ function AudionutsUAGUI() {
       return;
     }
     setPathInputError("");
+    // A run that is refused here never starts, so keep the tab's prior title,
+    // output, and paths and do not save a queue file.
+    const descriptionError = getDescriptionArgsError();
+    if (descriptionError) {
+      appendSystemMessage(descriptionError, "error", tabId);
+      return;
+    }
     updateTabRun(tabId, { isExecuting: true });
     setUploadTabs((tabs) =>
       tabs.map((tab) =>
@@ -7445,12 +7452,6 @@ function AudionutsUAGUI() {
       }
       const runtime = getTabRuntime(tabId);
       if (!runtime) return;
-      // A run that is refused here never starts, so the tab keeps its old paths.
-      const descriptionError = getDescriptionArgsError();
-      if (descriptionError) {
-        appendSystemMessage(descriptionError, "error", tabId);
-        return;
-      }
       runtime.output.replaceChildren();
       resetRunGui(tabId);
       await executeSinglePath(
@@ -7675,15 +7676,15 @@ function AudionutsUAGUI() {
 
   /**
    * True when tab `targetId` can take a closing tab's selection and arguments
-   * whole: it is free, with no selection, and no arguments of its own when
-   * arguments are being carried.
+   * whole: it is free (not running or finished), with no selection, and no
+   * arguments of its own when arguments are being carried.
    */
   const canTakeTabForm = (targetId, selection, args) => {
     const hasArgs = (form) =>
       Boolean(form?.customArgs || form?.selectedArgumentPreset);
     if (!uploadTabFormHasSelection(selection) && !hasArgs(args)) return true;
     const target = getTabRuntime(targetId);
-    if (!target || target.run.isExecuting) return false;
+    if (!target || target.run.isExecuting || target.result) return false;
     const { form } = target.view;
     return (
       !uploadTabFormHasSelection(form) && !(hasArgs(args) && hasArgs(form))
@@ -7692,13 +7693,13 @@ function AudionutsUAGUI() {
 
   /**
    * Give a tab the arguments of the one it replaces, but only a free tab (not
-   * running, nothing selected) with no arguments of its own; call it before
-   * carryTabSelection.
+   * running or finished, nothing selected) with no arguments of its own; call
+   * it before carryTabSelection.
    */
   const carryTabArguments = (targetId, args) => {
     const target = getTabRuntime(targetId);
     if (!args?.customArgs && !args?.selectedArgumentPreset) return;
-    if (!target || target.run.isExecuting) return;
+    if (!target || target.run.isExecuting || target.result) return;
     const { form } = target.view;
     if (uploadTabFormHasSelection(form)) return;
     if (form.customArgs || form.selectedArgumentPreset) return;
@@ -7711,11 +7712,13 @@ function AudionutsUAGUI() {
 
   /**
    * Keep a closing tab's items selected on the tab shown next, but only when
-   * that tab is free: not running or scheduled and with no selection of its own.
+   * that tab is free: not running, scheduled, or finished, and with no
+   * selection of its own.
    */
   const carryTabSelection = (targetId, selection) => {
     const target = getTabRuntime(targetId);
-    if (!selection || !target || target.run.isExecuting) return;
+    if (!selection || !target || target.run.isExecuting || target.result)
+      return;
     if (uploadTabFormHasSelection(target.view.form)) return;
     target.view.form = { ...target.view.form, ...selection };
   };

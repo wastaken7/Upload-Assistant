@@ -909,3 +909,60 @@ for (const [label, events, accepted] of [
     assert.equal(context.openUploadTabForPath(path), accepted);
   });
 }
+
+for (const result of ["done", "error"]) {
+  test(`killing or closing a tab never carries form data into a ${result} neighbour`, async () => {
+    const context = setup();
+    context.addUploadTab();
+    const finished = context.getTabRuntime("tab-2");
+    ranPaths(context, "tab-2", ["/media/finished.mkv"], result);
+    context.switchUploadTab("tab-1");
+    context.selectedPath = "/media/a.mkv";
+    context.selectedPaths = [{ path: "/media/a.mkv", args: "" }];
+    context.customArgs = "--anon";
+    context.selectedArgumentPreset = "my-preset";
+    ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+    // Killing tab-1 must reset it in place instead of dumping its form onto tab-2.
+    await context.clearTerminal();
+    const ids = context.uploadTabs.map((tab) => tab.id);
+    assert.equal(ids.length, 2);
+    assert.equal(ids[1], "tab-2");
+    assert.equal(context.activeTabIdRef.current, ids[0]);
+    assert.equal(context.selectedPath, "/media/a.mkv");
+    assert.equal(context.customArgs, "--anon");
+    assert.equal(context.selectedArgumentPreset, "my-preset");
+    assert.equal(finished.view.form.selectedPath, "");
+    assert.deepEqual(plain(finished.view.form.selectedPaths), []);
+    assert.equal(finished.view.form.customArgs, "");
+    assert.equal(finished.view.form.selectedArgumentPreset, "");
+    assert.equal(finished.result, result);
+
+    // Direct carry helpers also refuse finished targets.
+    context.carryTabArguments("tab-2", {
+      customArgs: "--debug",
+      selectedArgumentPreset: "other",
+    });
+    context.carryTabSelection("tab-2", {
+      selectedPath: "/media/b.mkv",
+      selectedPaths: [{ path: "/media/b.mkv", args: "" }],
+      manualPathsText: "/media/b.mkv",
+    });
+    assert.equal(finished.view.form.selectedPath, "");
+    assert.deepEqual(plain(finished.view.form.selectedPaths), []);
+    assert.equal(finished.view.form.manualPathsText, null);
+    assert.equal(finished.view.form.customArgs, "");
+    assert.equal(finished.view.form.selectedArgumentPreset, "");
+
+    // Plain closing the replacement tab switches to tab-2 without overwriting its form.
+    context.manualPathsText = "/media/a.mkv";
+    await context.closeUploadTab(ids[0]);
+    assert.deepEqual(plain(context.uploadTabs.map((tab) => tab.id)), ["tab-2"]);
+    assert.equal(context.activeTabIdRef.current, "tab-2");
+    assert.equal(context.selectedPath, "");
+    assert.deepEqual(plain(context.selectedPaths), []);
+    assert.equal(context.manualPathsText, null);
+    assert.equal(context.customArgs, "");
+    assert.equal(context.selectedArgumentPreset, "");
+  });
+}
