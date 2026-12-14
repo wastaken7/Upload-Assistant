@@ -99,6 +99,8 @@ class SlotRules:
     TRACKER: ClassVar[str] = ""
     # Trackers that refuse single episodes once a season pack containing them is on the site.
     PACK_CLOSES_EPISODES: ClassVar[bool] = False
+    # Some source-availability rules need to see discs even for a non-disc upload.
+    INCLUDE_DISCS: ClassVar[bool] = False
 
     def __init__(self, meta: Any = None) -> None:
         # Upload metadata, for rules that use tracker data stored during the search.
@@ -148,7 +150,9 @@ class SlotRules:
                 why="Its name is missing the resolution, type, codec or HDR, so it could not be confirmed as the same release.",
             )
         try:
-            return self.decide(upload, [profile for profile in existing if profile.kind != DISC])
+            if not self.INCLUDE_DISCS:
+                existing = [profile for profile in existing if profile.kind != DISC]
+            return self.decide(upload, existing)
         except UnknownTraitError as e:
             return self.decision(Verdict.REVIEW, "This check is missing a detail it needs.", why=str(e))
 

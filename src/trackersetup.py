@@ -499,7 +499,6 @@ class TrackerSetup:
             group_tags = "taoe"
 
         ulcx = tracker.upper() == "ULCX"
-        fallback_groups = tuple(banned_group_list) if ulcx else ()
         if tracker.upper() in ("AITHER", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
             file_path = await self.get_banned_groups(meta, tracker)
             if file_path == "empty":
@@ -542,7 +541,7 @@ class TrackerSetup:
                 logger.info(f"[bold yellow]Banned group file for '{tracker}' {problem}, using the built-in list.")
 
         banned_note = ""
-        for tag in [*banned_group_list, *fallback_groups]:
+        for tag in banned_group_list:
             if isinstance(tag, list):
                 tag_list = [str(item) for item in cast(list[Any], tag)]
                 if not tag_list:

@@ -197,6 +197,21 @@ class TestUlcx:
         other_provider = prof(f"{T}.1080p.NF.WEB-DL.DDP5.1.H.265-GRPB")
         assert verdict(self.rules, upload, same_provider) is REVIEW
         assert verdict(self.rules, upload, other_provider) is ALLOW
+        assert verdict(self.rules, upload, replace(same_provider, codec=None)) is BLOCK
+
+    def test_dual_audio_requires_original_language_and_english(self) -> None:
+        upload = replace(prof(f"{T}.1080p.NF.WEB-DL.H.264-GRPA"), audio_languages=frozenset({"en", "fr"}))
+        old = replace(prof(f"{T}.1080p.NF.WEB-DL.H.264-GRPB"), audio_languages=frozenset({"en"}))
+        assert verdict(UlcxSlotRules(Meta(original_language="en")), upload, old) is BLOCK
+        assert verdict(UlcxSlotRules(Meta(original_language="ja")), upload, old) is BLOCK
+        assert verdict(UlcxSlotRules(Meta(original_language="fr")), upload, old) is ALLOW
+
+    def test_unknown_competing_traits_still_require_review(self) -> None:
+        upload = prof(f"{T}.1080p.NF.WEB-DL.H.264-GRPA")
+        for old in (replace(upload, resolution=None), replace(upload, kind=None), replace(upload, provider=None)):
+            assert verdict(self.rules, upload, old) is REVIEW
+        encode = replace(prof(f"{T}.1080p.BluRay.x264-GRPA"), video_bitrate_kbps=8000)
+        assert verdict(self.rules, encode, prof(f"{T}.1080p.NF.WEBRip.x264-GRPB")) is REVIEW
 
 
 class TestLuminarr:

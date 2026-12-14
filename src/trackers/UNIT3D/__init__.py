@@ -551,7 +551,7 @@ class UNIT3D:
     def is_internal_release(self, meta: Meta) -> bool:
         return self.tracker_config.get("internal", False) is True and bool(meta.tag and meta.tag[1:] in self.tracker_config.get("internal_groups", []))
 
-    async def get_internal(self, meta: Meta) -> dict[str, str]:
+    async def get_internal(self, meta: Meta) -> Any:
         return {"internal": "1" if self.is_internal_release(meta) else "0"}
 
     async def get_season_number(self, meta: Meta) -> dict[str, str]:

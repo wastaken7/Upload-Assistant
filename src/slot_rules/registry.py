@@ -11,7 +11,7 @@ from src.meta import Meta
 from src.region import get_service
 from src.slot_rules.base import SlotRules
 from src.slot_rules.models import SlotDecision, Verdict
-from src.slot_rules.profile import DISC, HDTV, SD, ReleaseProfile, group_from_name, profile_from_entry, profile_from_meta
+from src.slot_rules.profile import DISC, ReleaseProfile, group_from_name, profile_from_entry, profile_from_meta
 from src.slot_rules.trackers.aither import AitherSlotRules
 from src.slot_rules.trackers.anthelion import AnthelionSlotRules
 from src.slot_rules.trackers.avistaz import AvistaZSlotRules, CinemaZSlotRules, PrivateHDSlotRules
@@ -151,8 +151,7 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
                     season_packs = []
             if season_packs:
                 return rules.decision(Verdict.BLOCK, "A season pack that contains this episode is already on the site.", season_packs)
-        # The SDTV exception depends on whether any disc release exists.
-        decision = rules.decide(upload, existing) if ulcx and upload.kind == HDTV and upload.resolution == SD else rules.evaluate(upload, existing)
+        decision = rules.evaluate(upload, existing)
         # Episodes on the site decide first; a season pack only adds a review when nothing blocks.
         if season_packs and (decision is None or decision.verdict is not Verdict.BLOCK):
             conflicts = [*season_packs, *(profile for profile in existing if decision and profile.entry in decision.conflicts)]

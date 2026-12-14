@@ -222,6 +222,9 @@ async def test_ulcx_audio_subtitle_mediainfo_rules():
     )
     assert await tracker.get_additional_checks(meta_default_forced_sub_english) is False
 
+    meta_default_forced_sub_english.mediainfo["media"]["track"][1]["Default"] = "No"
+    assert await tracker.get_additional_checks(meta_default_forced_sub_english) is True
+
     # Default subtitles on non-personal English releases are permitted by the SHOULD rule
     meta_default_sub_non_personal = make_ulcx_meta(
         language="en",
@@ -453,9 +456,10 @@ async def test_ulcx_group_scope_with_live_list_and_fallback(tmp_path: Path, monk
     monkeypatch.setattr(setup, "get_banned_groups", AsyncMock(return_value=cache if isinstance(api_list, list) else api_list))
 
     for group in ("EDGE2020", "NuBz", "Ralphy"):
-        assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag=f"-{group}", type="ENCODE")) is True
+        banned = not isinstance(api_list, list) or group == "NuBz"
+        assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag=f"-{group}", type="ENCODE")) is banned
         assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag=f"-{group}", type="REMUX")) is False
-    assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag="-QxR")) is True
+    assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag="-QxR")) is (not isinstance(api_list, list))
     assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag="-LocalBan")) is isinstance(api_list, list)
 
 
@@ -555,3 +559,94 @@ async def test_ulcx_season_pack_blocks_other_type_and_resolution_even_with_dupe_
     assert decision is not None and decision.verdict is Verdict.BLOCK
     is_dupe, _ = await UploadHelper(config).dupe_check([], meta, "ULCX", decision)
     assert is_dupe
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("release_type", "resolution"), [("REMUX", "2160p"), ("WEBDL", "1080p")])
+async def test_ulcx_open_slot_ignores_unrelated_incomplete_results_unattended(release_type, resolution):
+    from src.slot_rules.models import Verdict
+    from src.slot_rules.registry import evaluate_slots
+    from src.uphelper import UploadHelper
+
+    config = {"DEFAULT": {"slot_rules": False}, "TRACKERS": {"ULCX": {}}}
+    meta = make_ulcx_meta(type=release_type, resolution=resolution, service="NF", name=f"Film.{resolution}.{release_type}-New")
+    meta["ULCX_title_releases"] = [
+        {"name": "Film.720p.BluRay.x264-Old"},
+        {"name": f"Film.{resolution}.BluRay.x264-Old"},
+        {"name": "Film.720p.WEB-DL.H.264-Old"},
+    ]
+    assert ULCX(config)._wants_torrent_details(meta)
+    decision = await evaluate_slots([], meta, "ULCX", config)
+    assert decision is not None and decision.verdict is Verdict.ALLOW and not decision.conflicts
+    is_dupe, _ = await UploadHelper(config).dupe_check([], meta, "ULCX", decision)
+    assert not is_dupe
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", ["Film.480p.HDTV.x264-GRP", "Film.480p.HDTV.REPACK.x264-GRP", "Film.DVD5-GRP"])
+async def test_ulcx_sdtv_blocks_duplicates_repacks_and_discs(existing):
+    from src.slot_rules.models import Verdict
+    from src.slot_rules.registry import evaluate_slots
+
+    meta = make_ulcx_meta(name="Film.480p.HDTV.x264-GRP", tag="-GRP", type="HDTV", resolution="480p", sd=True)
+    entry = {"name": existing, "type": "Full Disc" if "DVD" in existing else "HDTV"}
+    decision = await evaluate_slots([entry], meta, "ULCX", {"DEFAULT": {"slot_rules": False}})
+    assert decision is not None and decision.verdict is Verdict.BLOCK
+    if "DVD" in existing:
+        assert "SDTV" in decision.reason
+    elif "REPACK" in existing:
+        assert "REPACK" in decision.reason
+    else:
+        assert "exact release" in decision.reason
+
+
+@pytest.mark.asyncio
+async def test_ulcx_hddvd_structure(tmp_path):
+    tracker = make_ulcx()
+    files = ["HVDVD_TS/FEATURE_1.EVO"]
+    meta = make_ulcx_meta(type="DISC", is_disc="HDDVD", filelist=files)
+    assert await tracker.get_additional_checks(meta)
+    assert tracker.validate_torrent(meta, make_torrent(tmp_path, files, wrapped=True), "") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("resolution", "height"), [("2160p", 1600), ("", 2160)])
+async def test_ulcx_uhd_live_action_webrip(resolution, height):
+    meta = make_ulcx_meta(type="WEBRIP", video_codec="HEVC", uhd="", resolution=resolution, video_height=height)
+    assert await make_ulcx().get_additional_checks(meta)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["description_file_content", "description_link_content", "description_inline", "description_override"])
+async def test_ulcx_notes_alongside_scene_nfo(field):
+    notes = "ULCX staff approval (2.7): Ticket 42\nSources: 2160p UHD Blu-ray\nEncode settings: CRF 20"
+    meta = make_ulcx_meta(type="ENCODE", video_codec="HEVC", adult_media=True, valid_mi_settings=False, description="[code]Scene NFO[/code]", **{field: notes})
+    assert await make_ulcx().get_additional_checks(meta)
+
+
+@pytest.mark.parametrize(
+    ("track_type", "field"), [("General", "Encoded_Application"), ("General", "Encoded_Library"), ("Video", "Encoded_Library"), ("Video", "Encoded_Library_Name")]
+)
+def test_ulcx_handbrake_uses_encoder_metadata_only(track_type, field):
+    tracker = make_ulcx()
+    meta = make_ulcx_meta(type="ENCODE", personalrelease=True)
+    description = (
+        f"{screenshots()}\nSources: Retail disc\nEncode log: CRF 20\nRelease notes: HandBrake was not used.\n"
+        "[comparison=Source,Encode]https://img.example/source.png, https://img.example/encode.png[/comparison]"
+    )
+    assert tracker.validate_description(meta, {}, description) is None
+    meta.mediainfo["media"]["track"].append({"@type": track_type, field: "HandBrake 1.9"})
+    assert "HandBrake" in tracker.validate_description(meta, {}, description)
+
+
+def test_ulcx_edited_description_controls_encode_source_approval():
+    tracker = make_ulcx()
+    meta = make_ulcx_meta(type="ENCODE")
+    description = (
+        f"{screenshots()}\nSources: Film.1080p.BluRay.x264-GRP\nEncode settings: CRF 20\n"
+        "[comparison=Source,Encode]https://img.example/source.png, https://img.example/encode.png[/comparison]"
+    )
+    approval = "\nULCX staff approval (4.3.1.3): Ticket 42"
+    assert tracker.validate_description(meta, {}, description + approval) is None
+    meta.description_file_content = approval
+    assert "4.3.1.3" in tracker.validate_description(meta, {}, description)

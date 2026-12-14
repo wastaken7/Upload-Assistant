@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 from src.slot_rules.base import SlotKey, SlotRules, UnknownTraitError, hdr_rank, is_repack_of, slot_label
 from src.slot_rules.models import SlotDecision, Verdict
-from src.slot_rules.profile import DISC, DV, ENCODE, HDR10, HDR10P, HDTV, HLG, REMUX, SD, WEBDL, WEBRIP, ReleaseProfile
+from src.slot_rules.profile import DISC, DV, ENCODE, HDR10, HDR10P, HDTV, HLG, REMUX, SD, WEBDL, WEBRIP, ReleaseProfile, language_code
 
 UNLISTED = "unlisted"
 # Compact tier ceilings for average video bitrate, in kb/s.
@@ -15,6 +15,7 @@ COMPACT_MAX_KBPS = {"1080p": 12_000, "2160p": 18_000}
 class UlcxSlotRules(SlotRules):
     TRACKER = "ULCX"
     PACK_CLOSES_EPISODES = True
+    INCLUDE_DISCS = True  # SDTV requires the absence of a disc release.
 
     def colour(self, profile: ReleaseProfile) -> str:
         hdr = self.require(profile.hdr, "dynamic range")
@@ -90,13 +91,15 @@ class UlcxSlotRules(SlotRules):
                 return Verdict.REVIEW, f"Confirm comparable quality before replacing {old.hdr_label} with {new.hdr_label} under section 8."
             if new.internal:
                 return Verdict.REVIEW, "An internal may replace the existing internal only with evidence of higher quality."
-            if new.kind == WEBDL and new.codec != old.codec:
+            if new.kind == WEBDL and new.codec is not None and old.codec is not None and new.codec != old.codec:
                 return Verdict.REVIEW, "Sections 4.4.2 and 4.4.3 differ on codec-only coexistence from the same provider. Confirm eligibility with ULCX staff."
+            original = language_code(self.meta.original_language or self.meta.language) if self.meta else None
             if (
                 new.audio_languages
                 and old.audio_languages
                 and "en" in new.audio_languages
                 and len(new.audio_languages) == 2
+                and (not original or new.audio_languages == {"en", original})
                 and len(old.audio_languages) == 1
                 and old.audio_languages < new.audio_languages
             ):
@@ -115,9 +118,16 @@ class UlcxSlotRules(SlotRules):
                     return Verdict.REVIEW, "Review the documented trump reason against the occupied slot."
             return Verdict.BLOCK, "This upload needs evidence of a permitted trump in the occupied slot."
 
+        # Whole-title searches include releases whose missing traits cannot affect this slot.
+        kinds = {ENCODE, WEBRIP} if upload.kind in {ENCODE, WEBRIP} else {upload.kind}
+        candidates = [
+            profile
+            for profile in existing
+            if (not upload.internal or profile.internal) and profile.resolution in {None, upload.resolution} and (profile.kind is None or profile.kind in kinds)
+        ]
         return self.by_slot(
             upload,
-            [profile for profile in existing if not upload.internal or profile.internal],
+            candidates,
             self.key,
             slot_label(upload_key),
             trump=trump,

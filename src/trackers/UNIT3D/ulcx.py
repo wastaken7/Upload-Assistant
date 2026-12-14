@@ -25,7 +25,7 @@ ENCODE_TYPES = {"ENCODE", "WEBRIP"}
 SCREENSHOT = re.compile(r"\[url=https?://[^\s\]]+\]\s*\[img=\d+\](https?://[^\s\[]+)\[/img\]\s*\[/url\]", re.IGNORECASE)
 COMPARISON = re.compile(r"\[comparison=[^\]]+\](.*?)\[/comparison\]", re.IGNORECASE | re.DOTALL)
 DISALLOWED_PAYLOAD_EXTENSIONS = {".rar", ".zip", ".7z", ".tar", ".gz", ".nfo", ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"}
-DISC_FOLDERS = {"BDMV": "BDMV", "DVD": "VIDEO_TS", "HDDVD": "HDDVD_TS"}
+DISC_FOLDERS = {"BDMV": "BDMV", "DVD": "VIDEO_TS", "HDDVD": "HVDVD_TS"}
 
 
 def season_finale_date(meta: Meta) -> date | None:
@@ -62,14 +62,14 @@ def _mi_text(track: dict[str, Any], key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _primary_video_track(mediainfo: object) -> dict[str, Any] | None:
+def _first_track(mediainfo: object, track_type: str) -> dict[str, Any] | None:
     if not _is_str_dict(mediainfo):
         return None
     media = mediainfo.get("media")
     tracks = media.get("track") if _is_str_dict(media) else None
     if not _is_obj_list(tracks):
         return None
-    return next((t for t in tracks if _is_str_dict(t) and t.get("@type") == "Video"), None)
+    return next((t for t in tracks if _is_str_dict(t) and t.get("@type") == track_type), None)
 
 
 def _audio_tracks(meta: Meta) -> list[dict[str, Any]]:
@@ -110,14 +110,19 @@ def _description_note(description: str, label: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def _description_notes(meta: Meta, label: str) -> list[str]:
+    fields = (meta.description, meta.description_override, meta.description_inline, meta.description_file_content, meta.description_link_content)
+    return [note for field in fields if field and (note := _description_note(field, label))]
+
+
 def has_description_note(meta: Meta, label: str) -> bool:
-    text = "\n".join(str(value or "") for value in (meta.description, meta.description_override, meta.description_inline))
-    return bool(_description_note(text, label))
+    return bool(_description_notes(meta, label))
 
 
-def has_staff_approval(meta: Meta, rule: str) -> bool:
-    """An uploader can record a release-specific exception granted by staff."""
-    return has_description_note(meta, rf"ULCX staff approval\s*\({re.escape(rule)}\)")
+def has_staff_approval(meta: Meta, rule: str, *, description: str | None = None) -> bool:
+    """After editing, only the submitted description can establish approval."""
+    label = rf"ULCX staff approval\s*\({re.escape(rule)}\)"
+    return has_description_note(meta, label) if description is None else bool(_description_note(description, label))
 
 
 def _x26x_encoder(video: dict[str, Any]) -> str | None:
@@ -151,7 +156,7 @@ def x26x_single_pass_rate_control(mediainfo: object) -> str | None:
 
     Returns None for CRF, multi-pass, other encoders, and missing, stripped or ambiguous settings.
     """
-    video = _primary_video_track(mediainfo)
+    video = _first_track(mediainfo, "Video")
     if video is None:
         return None
     encoder = _x26x_encoder(video)
@@ -264,6 +269,12 @@ class ULCX(UNIT3D):
         payload = {"category": category, "link": f"{self.torrent_url}{trumping_id}", "message": message}
         return f"{self.id_url}{int(reported_id)}/reports", payload
 
+    def _wants_torrent_details(self, meta: Meta) -> bool:
+        # ULCX evaluates slots even when the global slot_rules setting is off.
+        from src.slot_rules.registry import SLOT_CATEGORIES
+
+        return meta.category in SLOT_CATEGORIES
+
     async def get_search_urls(self, meta: Meta, request_params: ParamsList) -> list[tuple[str, ParamsList, bool]]:
         if not any(key == "categories[]" for key, _ in request_params):
             category = (await self.get_category_id(meta))["category_id"]
@@ -347,8 +358,9 @@ class ULCX(UNIT3D):
             is_animation = meta.anime or "animation" in keywords or "animation" in genres or stop_motion
             v_codec = (meta.video_codec or "").upper()
             if v_codec in {"HEVC", "H.265", "X265"}:
-                source = _description_note(str(meta.description or meta.description_inline or ""), "sources?")
-                if not is_animation and not meta.uhd and not re.search(r"\b(?:UHD|2160p|4K)\b", source, re.IGNORECASE):
+                source = " ".join(_description_notes(meta, "sources?"))
+                uhd = meta.uhd or meta.resolution == "2160p" or (meta.video_height or 0) >= 2160
+                if not is_animation and not uhd and not re.search(r"\b(?:UHD|2160p|4K)\b", source, re.IGNORECASE):
                     logger.info(f"{self.tracker}: [bold red]x265 (HEVC) for live-action encodes is permitted ONLY if source is UHD (2160p).[/bold red]")
                     return False
             elif v_codec == "AV1" and (not is_animation or stop_motion):
@@ -491,6 +503,7 @@ class ULCX(UNIT3D):
             return True
 
         english_subtitles = [track for track in subtitles if language_code(_mi_text(track, "Language")) == "en"]
+        # Rule 6.6 permits forced languages. Rule 6.12 still applies to their default flag.
         wrong_default = any(_mi_text(track, "Default").lower() == "yes" and (original == "en" or track not in english_subtitles) for track in subtitles)
         missing_default = original != "en" and english_subtitles and not any(_mi_text(track, "Default").lower() == "yes" for track in english_subtitles)
         missing_original = original != "en" and None not in audio_languages and "en" in audio_languages and original not in audio_languages
@@ -587,15 +600,23 @@ class ULCX(UNIT3D):
             return "List all sources used in the personal release description (7.3)."
         is_encode = meta.type in ENCODE_TYPES
         is_av1 = codec_from_text(meta.video_codec) == AV1
-        video = _primary_video_track(meta.mediainfo) or {}
+        video = _first_track(meta.mediainfo, "Video") or {}
         if is_encode and not _mi_text(video, "Encoded_Library_Settings") and not _description_note(description, "encode settings|encoding settings|encode log|encoding log"):
             return "Include the encoding settings in MediaInfo or in the description (4.3.1.4)."
-        if is_encode and "handbrake" in " ".join((_mi_text(video, "Encoded_Application"), _mi_text(video, "Encoded_Library"), description)).lower():
+        general = _first_track(meta.mediainfo, "General") or {}
+        encoder_fields = (
+            _mi_text(general, "Encoded_Application"),
+            _mi_text(general, "Encoded_Library"),
+            _mi_text(video, "Encoded_Application"),
+            _mi_text(video, "Encoded_Library"),
+            _mi_text(video, "Encoded_Library_Name"),
+        )
+        if is_encode and any("handbrake" in field.casefold() for field in encoder_fields):
             if personal:
                 return "HandBrake encodes are discouraged and this is a personal release (4.3.1.12)."
             logger.info(f"{self.tracker}: HandBrake encodes are discouraged (4.3.1.12).")
         has_comparison = any(len(set(re.findall(r"https?://[^\s,\[\]]+", block))) >= 2 for block in COMPARISON.findall(description))
-        if is_encode and kind_from_name(source) in {ENCODE, WEBRIP} and (not has_staff_approval(meta, "4.3.1.3") or not has_comparison):
+        if is_encode and kind_from_name(source) in {ENCODE, WEBRIP} and (not has_staff_approval(meta, "4.3.1.3", description=description) or not has_comparison):
             return "An encode sourced from another encode requires staff pre-approval and comparisons (4.3.1.3)."
         audio = _audio_tracks(meta)
         if not meta.is_disc and any(not language_code(_mi_text(track, "Language")) for track in audio) and not _description_note(description, "audio languages?"):
