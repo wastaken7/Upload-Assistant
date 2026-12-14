@@ -44,6 +44,15 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
     return isinstance(val, list)
 
 
+_UNSUPPORTED_INFO_HASH_URLS: set[tuple[str, str]] = set()
+_UNSUPPORTED_INFO_HASH_STATUS_CODES: frozenset[int] = frozenset({400, 404, 405, 422, 500, 501})
+
+
+def reset_unit3d_info_hash_cache() -> None:
+    """Clear the session cache of UNIT3D search URLs that reject or ignore info_hash."""
+    _UNSUPPORTED_INFO_HASH_URLS.clear()
+
+
 class Common:
     PORTUGUESE_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".ass", ".ssa", ".srt", ".sub", ".vtt"})
     PORTUGUESE_SUBTITLE_WORDS: frozenset[str] = frozenset(
@@ -683,12 +692,32 @@ class Common:
             logger.info(f"[yellow]Invalid Response from {tracker} API. Error: {e!s}[/yellow]")
             return
 
-    @staticmethod
-    async def _unit3d_exact_torrent(client: httpx.AsyncClient, url: str, headers: dict[str, str], api_key: str, info_hash: str) -> tuple[httpx.Response, dict[str, Any]] | None:
-        response = await client.get(url=url, params={"api_token": api_key, "info_hash": info_hash, "perPage": 1}, headers=headers)
-        if response.status_code in {400, 404, 422}:
+    async def _unit3d_exact_torrent(
+        self,
+        client: httpx.AsyncClient,
+        tracker: str,
+        url: str,
+        meta: Meta,
+        headers: dict[str, str],
+        api_key: str,
+        info_hash: str,
+    ) -> tuple[httpx.Response, dict[str, Any]] | None:
+        cache_key = (tracker.upper(), url)
+        if cache_key in _UNSUPPORTED_INFO_HASH_URLS:
             return None
-        response.raise_for_status()
+        response = await client.get(url=url, params={"api_token": api_key, "info_hash": info_hash, "perPage": 1}, headers=headers)
+        if response.status_code in {401, 403}:
+            try:
+                error_payload: object = response.json()
+            except ValueError:
+                error_payload = None
+            observe_tracker_response(self.config, meta, tracker, response, error_payload)
+            response.raise_for_status()
+        if response.status_code in _UNSUPPORTED_INFO_HASH_STATUS_CODES:
+            _UNSUPPORTED_INFO_HASH_URLS.add(cache_key)
+            return None
+        if not 200 <= response.status_code < 300:
+            return None
         try:
             payload = response.json()
         except ValueError:
@@ -701,6 +730,8 @@ class Common:
                 # Some sites ignore the query parameter or omit hashes from search results.
                 if isinstance(returned_hash, str) and returned_hash.casefold() == info_hash:
                     return response, {"data": [row]}
+            if rows:
+                _UNSUPPORTED_INFO_HASH_URLS.add(cache_key)
         return None
 
     async def unit3d_torrent_info(
@@ -760,7 +791,7 @@ class Common:
                 supplied_hash = meta.get("torrenthash")
                 # Only the explicitly supplied torrent hash refers to the requested source.
                 if file_name and not id and url.endswith("/filter") and isinstance(supplied_hash, str) and re.fullmatch(r"[0-9a-fA-F]{40}", supplied_hash):
-                    exact = await self._unit3d_exact_torrent(client, url, headers, api_key, supplied_hash.lower())
+                    exact = await self._unit3d_exact_torrent(client, tracker, url, meta, headers, api_key, supplied_hash.lower())
                 if exact is not None:
                     response, json_response = exact
                 else:
