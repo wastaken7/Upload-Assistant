@@ -24,13 +24,17 @@ are missing as well as extra, the missing-episode confirmation above still appli
 
 The confirmed marker is supported by **RocketHD, LST, Aither, HDBits, ULCX,
 hawke-uno, YUSCENE, OldToonsWorld, OnlyEncodes, PrivateHD, CinemaZ, AvistaZ,
-HD-Torrents, Rastastugan, DarkPeers, IPTorrents, HD-Space, and TorrentLeech**.
+HD-Torrents, Rastastugan, IPTorrents, HD-Space, and TorrentLeech**.
 For example:
 `Example Show S03 INCOMPLETE 1080p DSNP WEB-DL ...`.
 Other tracker titles retain their existing naming rules. The season metadata
 remains `S03`, so the marker does not affect API season fields or episode searches.
 The marker also appears in IPTorrents post-upload title edits and in hawke-uno's
 submitted title and torrent filename. Dotted release names use `S03.INCOMPLETE`.
+
+DarkPeers accepts individual episodes and complete single seasons. Season
+uploads need to match the episode list from TVDB or the prepared TMDB season
+metadata. DarkPeers preserves the original release name.
 
 The TVDB check requires a resolved TVDB series ID and configured TVDB access.
 It fetches all pages for the season, without relying on the legacy series cache.

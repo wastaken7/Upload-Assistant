@@ -51,7 +51,7 @@ class TrackerStatusManager:
         self.trackers_config = cast(Mapping[str, Mapping[str, Any]], config.get("TRACKERS", {}))
 
     async def _run_additional_checks(self, tracker_name: str, tracker: Any, meta: Meta, helper: Any) -> bool:
-        """Run tracker checks and let an attended user override a failed check.
+        """Run tracker checks and allow an attended override where the tracker permits it.
 
         Tracker checks deliberately remain responsible for validating tracker rules
         and explaining failures.  The upload decision belongs here so every
@@ -62,7 +62,7 @@ class TrackerStatusManager:
         if result:
             return True
 
-        if is_interactive(meta) and not sys.stdin.closed:
+        if not getattr(tracker, "strict_upload_checks", False) and is_interactive(meta) and not sys.stdin.closed:
             try:
                 with webui_events.prompt_context(
                     tracker=tracker_name,
@@ -223,7 +223,7 @@ class TrackerStatusManager:
                         local_tracker_status["skip_reason"] = "missing_fields"
 
                 # Check for missing required GAME fields in unattended mode
-                elif local_meta.get("category") == "GAME" and local_meta.get("unattended", False):
+                elif local_meta.category == "GAME" and (local_meta.manual_category or "").upper() != "SOFTWARE" and local_meta.unattended:
                     game_required_fields = ["title", "year", "platform"]
                     game_missing: list[str] = []
                     for f in game_required_fields:

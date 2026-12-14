@@ -239,7 +239,7 @@ Common options:
   -serv, --service           Streaming service
   --no-aka                   Remove AKA from title
   -daily, --daily            Air date of a daily type episode (YYYY-MM-DD)
-  -c, --category             Category (movie, tv, sports, fanres, book, game, music, xxx)
+  -c, --category             Category (movie, tv, sports, fanres, book, game, software, music, xxx)
   -t, --type                 Type (disc, remux, encode, webdl, etc.)
   --source                   Source (Blu-ray, BluRay, DVD, WEBDL, etc.)
   -comps, --comparison       Use comparison images from a folder (input folder path): see -comps_index
@@ -425,6 +425,7 @@ class Args:
                 "fanres": "Fan Restoration",
                 "book": "E-Book or Audiobook",
                 "game": "Video Game",
+                "software": "Software",
                 "music": "Music Release",
                 "xxx": "Adult Video",
             }
@@ -631,8 +632,8 @@ class Args:
             "--category",
             nargs=1,
             required=False,
-            help="Category [movie, tv, sports, fanres, book, game, music, xxx]",
-            choices=["movie", "tv", "sports", "fanres", "book", "game", "music", "xxx"],
+            help="Category [movie, tv, sports, fanres, book, game, software, music, xxx]",
+            choices=["movie", "tv", "sports", "fanres", "book", "game", "software", "music", "xxx"],
             dest="manual_category",
         )
         _set_completer(action_c, category_completer)

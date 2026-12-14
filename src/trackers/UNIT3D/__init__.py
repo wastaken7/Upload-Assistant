@@ -775,14 +775,23 @@ class UNIT3D:
         """Build form fields and file parts, allowing trackers to repeat multipart names."""
         return await self.get_data(meta), list((await self.get_additional_files(meta)).items())
 
+    def validate_upload_payload(self, meta: Meta, data: dict[str, str], torrent_bytes: bytes) -> str | None:
+        _ = meta, data, torrent_bytes
+        return None
+
     async def upload(self, meta: Meta) -> bool:
         fields, attachments = await self.get_upload_payload(meta)
         data = payload_preview.apply_payload_edits(meta, self.tracker, fields)
-        torrent_file_path = await self.common.get_base_torrent_path(meta, self.tracker, self.tracker_config)
+        torrent_config = self.tracker_config if getattr(self, "allows_external_subtitles", True) else {}
+        torrent_file_path = await self.common.get_base_torrent_path(meta, self.tracker, torrent_config)
         if torrent_file_path is None:
             raise FileNotFoundError("No selected base torrent is available")
         async with aiofiles.open(torrent_file_path, "rb") as f:
             torrent_bytes = await f.read()
+        if reason := self.validate_upload_payload(meta, data, torrent_bytes):
+            meta.tracker_status.setdefault(self.tracker, {})["status_message"] = reason
+            logger.warning(f"{self.tracker}: {reason}", extra={"markup": False})
+            return False
         files = [("torrent", ("torrent.torrent", torrent_bytes, "application/x-bittorrent")), *attachments]
         headers = {
             "User-Agent": f"{meta.ua_name} {meta.current_version} ({platform.system()} {platform.release()})",
