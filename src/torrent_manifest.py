@@ -46,12 +46,16 @@ class TorrentEntry:
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 _STATS_CACHE_MAX_SIZE = 512
-_stats_cache: OrderedDict[tuple[str, int, int], tuple[TorrentStats, str]] = OrderedDict()
+_stats_cache: OrderedDict[tuple[str, int, int, int, int, int], tuple[TorrentStats, str]] = OrderedDict()
 _stats_cache_guard = threading.Lock()
 
 
+def _stats_cache_key(path: Path, st: os.stat_result) -> tuple[str, int, int, int, int, int]:
+    return (os.path.normcase(str(path.resolve())), st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+
+
 def _cache_torrent_stats(path: Path, st: os.stat_result, stats: TorrentStats, infohash: str) -> None:
-    key = (str(path), st.st_mtime_ns, st.st_size)
+    key = _stats_cache_key(path, st)
     with _stats_cache_guard:
         _stats_cache[key] = (stats, infohash)
         _stats_cache.move_to_end(key)
@@ -62,11 +66,11 @@ def _cache_torrent_stats(path: Path, st: os.stat_result, stats: TorrentStats, in
 def _cached_torrent_stats(path: Path) -> tuple[TorrentStats, str] | None:
     try:
         st = path.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        key = _stats_cache_key(path, st)
     except OSError:
         return None
-    if not stat.S_ISREG(st.st_mode):
-        return None
-    key = (str(path), st.st_mtime_ns, st.st_size)
     with _stats_cache_guard:
         cached = _stats_cache.get(key)
         if cached is not None:

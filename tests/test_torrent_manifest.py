@@ -660,6 +660,40 @@ def test_manifest_stats_cache_invalidates_on_mtime_change_even_with_same_size(tm
     assert manifest.entries("base") == []
 
 
+def test_manifest_stats_cache_invalidates_on_atomic_replace_with_same_size_and_mtime(tmp_path):
+    import os
+
+    source = tmp_path / "source.torrent"
+    same_size = tmp_path / "same_size.torrent"
+    write_torrent(source, 4 * MIB, 16 * MIB, name="release-a.mkv")
+    write_torrent(same_size, 4 * MIB, 16 * MIB, name="release-b.mkv")
+    manifest = TorrentManifest(tmp_path, "replace-release")
+    entry = manifest.register(source, "base", "generated")
+    managed = manifest.entry_path(entry)
+
+    # Confirm initial cached hit succeeds.
+    assert manifest.entries("base") == [entry]
+
+    # Atomically replace with a different torrent of the exact same byte size
+    # and identical mtime_ns (simulating a coarse-granularity filesystem tick).
+    normalized_other = TorrentManifest._normalize(same_size)
+    other_bytes = normalized_other.dump()
+    prev_st = managed.stat()
+    assert len(other_bytes) == prev_st.st_size
+
+    staged = managed.with_suffix(".staged")
+    staged.write_bytes(other_bytes)
+    os.utime(staged, ns=(prev_st.st_atime_ns, prev_st.st_mtime_ns))
+    staged.replace(managed)
+
+    new_st = managed.stat()
+    assert new_st.st_size == prev_st.st_size
+    assert new_st.st_mtime_ns == prev_st.st_mtime_ns
+
+    # Cache must miss due to inode/ctime change and reject the mismatched infohash.
+    assert manifest.entries("base") == []
+
+
 def test_scan_path_size_and_content_size_match_expected_bytes(tmp_path):
     from src.torrent_provision import _content_size
     from src.torrentcreate import _scan_path_size
