@@ -1,4 +1,5 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
+import re
 from typing import Any
 
 from src.console import logger
@@ -6,6 +7,20 @@ from src.meta import Meta
 from src.trackers.common import Common
 from src.trackers.UNIT3D import UNIT3D
 from src.trackers.UNIT3D.ulcx import x26x_single_pass_rate_control
+
+# The encoder that each codec must come from, as MediaInfo names it. Covers SVT-AV1 forks and FFmpeg's "Lavc… libx265".
+PERMITTED_ENCODERS = {"AVC": r"\b(?:lib)?x264\b", "HEVC": r"\b(?:lib)?x265\b", "AV1": r"\b(?:svt-av1|libsvtav1)\b"}
+
+
+def uses_permitted_encoder(codec: str, mediainfo: dict[str, Any]) -> bool:
+    """Whether MediaInfo names the encoder the rules require for the codec. Hardware encoders share the codec, not the name."""
+    pattern = PERMITTED_ENCODERS.get(codec)
+    media = mediainfo.get("media")
+    tracks = media.get("track") if isinstance(media, dict) else None
+    if pattern is None or not isinstance(tracks, list):
+        return False
+    video = next((track for track in tracks if isinstance(track, dict) and track.get("@type") == "Video"), {})
+    return any(re.search(pattern, str(video.get(key) or ""), re.IGNORECASE) for key in ("Encoded_Library_Name", "Encoded_Library"))
 
 
 class Luminarr(UNIT3D):
@@ -175,14 +190,8 @@ class Luminarr(UNIT3D):
         # 6.6.1. WEBRips are encodes, and the encode rules apply to them.
         if meta.type in ("ENCODE", "WEBRIP"):
             v_codec = (meta.video_codec or "").upper()
-            media = meta.mediainfo.get("media")
-            tracks = media.get("track") if isinstance(media, dict) else None
-            video_track = next((track for track in tracks if isinstance(track, dict) and track.get("@type") == "Video"), None) if isinstance(tracks, list) else None
-            encoded_library_name = video_track.get("Encoded_Library_Name") if video_track else None
-            library_name_parts = encoded_library_name.strip().upper().split(maxsplit=1) if isinstance(encoded_library_name, str) else []
-            is_svt_av1 = bool(library_name_parts) and library_name_parts[0] == "SVT-AV1"
             # 6.5.4. Must be encoded using x264, x265, or SVT-AV1.
-            if v_codec not in ["AVC", "HEVC", "AV1"] or (v_codec == "AV1" and not is_svt_av1):
+            if not uses_permitted_encoder(v_codec, meta.mediainfo):
                 logger.info(f"{self.tracker}: [bold red]6.5.4. Must be encoded using x264, x265, or SVT-AV1.[/bold red]")
                 return False
 
