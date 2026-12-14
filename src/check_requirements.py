@@ -2,14 +2,16 @@
 import importlib.metadata
 import json
 import logging
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 def _cache_path() -> Path:
@@ -18,21 +20,29 @@ def _cache_path() -> Path:
     return STATE_DIR / ".deps_check_cache.json"
 
 
-def _site_packages_mtimes() -> dict[str, int]:
-    """Collect mtime_ns for existing site-packages / dist-packages dirs on sys.path."""
-    mtimes: dict[str, int] = {}
+def _sys_path_stamp() -> tuple[list[str], dict[str, int]]:
+    """Return normalized sys.path entries and mtime_ns for all existing directories on sys.path."""
+    normalized_paths: list[str] = []
+    dir_mtimes: dict[str, int] = {}
     for entry in sys.path:
-        if not entry:
-            continue
         entry_path = Path(entry)
-        if entry_path.name not in ("site-packages", "dist-packages"):
+        try:
+            resolved_path = entry_path.resolve()
+        except OSError, RuntimeError:
+            normalized_paths.append(os.path.normpath(entry) if entry else "")
+            continue
+
+        normalized = str(resolved_path)
+        normalized_paths.append(normalized)
+        if normalized in dir_mtimes:
             continue
         try:
-            st = entry_path.stat()
+            st = resolved_path.stat()
         except OSError:
             continue
-        mtimes[str(entry_path.resolve())] = st.st_mtime_ns
-    return mtimes
+        if stat.S_ISDIR(st.st_mode):
+            dir_mtimes[normalized] = st.st_mtime_ns
+    return normalized_paths, dir_mtimes
 
 
 def _build_stamp(requirements_file: Path) -> dict[str, Any] | None:
@@ -40,6 +50,7 @@ def _build_stamp(requirements_file: Path) -> dict[str, Any] | None:
         req_stat = requirements_file.stat()
     except OSError:
         return None
+    sys_path, sys_path_mtimes = _sys_path_stamp()
     return {
         "version": _CACHE_VERSION,
         "requirements_path": str(requirements_file),
@@ -48,7 +59,8 @@ def _build_stamp(requirements_file: Path) -> dict[str, Any] | None:
         "sys_executable": sys.executable,
         "sys_version": sys.version,
         "sys_platform": sys.platform,
-        "site_packages_mtimes": _site_packages_mtimes(),
+        "sys_path": sys_path,
+        "sys_path_mtimes": sys_path_mtimes,
     }
 
 
