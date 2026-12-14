@@ -7,7 +7,6 @@ All HTTP goes through ``httpx.MockTransport``; nothing touches the network.
 import asyncio
 import json
 import logging
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -105,15 +104,49 @@ def log_lines() -> Iterator[list[str]]:
         (None, None, "none"),
         ("", 2, "none (2 votes)"),
         ("lots", None, "lots"),
+        (5000, "4", "5,000 (4 votes)"),
+        (5000, "1", "5,000 (1 vote)"),
+        (5000, " 12 ", "5,000 (12 votes)"),
+        (5000, "0", "5,000"),
+        (5000, "-3", "5,000"),
+        (5000, "3.5", "5,000"),
+        (5000, "1_0", "5,000"),
+        (5000, "many", "5,000"),
+        (5000, "", "5,000"),
+        (5000, True, "5,000"),
+        (5000, False, "5,000"),
+        ("nan", None, "nan"),
+        ("inf", None, "inf"),
+        (float("nan"), None, "nan"),
+        (float("inf"), None, "inf"),
+        (float("-inf"), None, "-inf"),
     ],
 )
 def test_format_bounty(bounty: Any, votes: Any, expected: str) -> None:
     assert requests_api.format_bounty(bounty, votes) == expected
 
 
+@pytest.mark.parametrize("raw", [float("nan"), float("inf"), float("-inf"), "nan", "NaN", "inf", "-inf", "Infinity", " -Infinity "])
+def test_bounty_value_treats_non_finite_as_zero(raw: Any) -> None:
+    assert requests_api.bounty_value(raw) == 0.0
+
+
 def test_sort_by_bounty_is_descending_and_stable() -> None:
     rows = [{"id": 1, "bounty": "100"}, {"id": 2, "bounty": None}, {"id": 3, "bounty": 9000}, {"id": 4, "bounty": "100.00"}, {"id": 5, "bounty": "junk"}]
     assert [r["id"] for r in requests_api.sort_by_bounty(rows)] == [3, 1, 4, 2, 5]
+
+
+def test_sort_by_bounty_handles_non_finite_values_deterministically() -> None:
+    rows = [
+        {"id": 1, "bounty": "100"},
+        {"id": 2, "bounty": float("nan")},
+        {"id": 3, "bounty": 9000},
+        {"id": 4, "bounty": "nan"},
+        {"id": 5, "bounty": float("inf")},
+        {"id": 6, "bounty": "-inf"},
+        {"id": 7, "bounty": 500},
+    ]
+    assert [r["id"] for r in requests_api.sort_by_bounty(rows)] == [3, 7, 1, 2, 4, 5, 6]
 
 
 def test_request_web_url() -> None:
@@ -255,20 +288,37 @@ def _movie_meta(tmp_path: Path) -> Meta:
 def test_tracker_request_checks_trackers_concurrently(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: Callable[[Handler], list[httpx.Request]], log_lines: list[str]
 ) -> None:
-    async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.1)
-        bounty = {"alpha": 750, "bravo": "15000.00", "charlie": 40}[request.url.host.split(".")[0]]
-        return httpx.Response(200, json={"data": [_row(11, "Fictional Film", bounty, votes=2)]})
+    in_flight = 0
+    max_in_flight = 0
 
-    seen = calls(slow)
-    setup = _setup(monkeypatch)
+    async def run() -> list[httpx.Request]:
+        nonlocal in_flight, max_in_flight
+        overlap_reached = asyncio.Event()
 
-    started = time.perf_counter()
-    asyncio.run(setup.tracker_request(_movie_meta(tmp_path), list(TRACKERS)))
-    elapsed = time.perf_counter() - started
+        async def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                if in_flight >= 2:
+                    overlap_reached.set()
+                else:
+                    await asyncio.wait_for(overlap_reached.wait(), timeout=2.0)
+                bounty = {"alpha": 750, "bravo": "15000.00", "charlie": 40}[request.url.host.split(".")[0]]
+                return httpx.Response(200, json={"data": [_row(11, "Fictional Film", bounty, votes=2)]})
+            finally:
+                in_flight -= 1
+
+        seen = calls(handler)
+        setup = _setup(monkeypatch)
+        await setup.tracker_request(_movie_meta(tmp_path), list(TRACKERS))
+        return seen
+
+    seen = asyncio.run(run())
 
     assert len(seen) == 3
-    assert elapsed < 0.25, f"three 100 ms lookups should overlap, took {elapsed:.3f}s"
+    assert max_in_flight >= 2, f"expected concurrent tracker lookups, saw max_in_flight={max_in_flight}"
+    assert in_flight == 0
     exact = [line for line in log_lines if "Found exact request match" in line]
     assert len(exact) == 3
     assert any("BRAVO" in line and "15,000 (2 votes)" in line for line in exact)

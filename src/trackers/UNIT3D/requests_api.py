@@ -16,6 +16,7 @@ Every UNIT3D tracker that declares ``requests_url`` goes through
 from __future__ import annotations
 
 import functools
+import math
 import re
 import ssl
 from typing import Any, TypeIs
@@ -63,17 +64,41 @@ def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
     return isinstance(value, dict)
 
 
+def _is_finite_number(value: int | float) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _parse_votes(votes: Any) -> int | None:
+    if isinstance(votes, bool):
+        return None
+    if isinstance(votes, int):
+        return votes if votes >= 0 else None
+    if isinstance(votes, str):
+        stripped = votes.strip()
+        if stripped.isascii() and stripped.isdigit():
+            return int(stripped)
+    return None
+
+
 def bounty_value(bounty: Any) -> float:
-    """Numeric bounty for sorting; unparseable or missing bounties rank last."""
+    """Numeric bounty for sorting; unparseable, non-finite, or missing bounties rank last."""
     if isinstance(bounty, bool):
         return 0.0
     if isinstance(bounty, int | float):
-        return float(bounty)
+        try:
+            parsed = float(bounty)
+        except OverflowError:
+            return 0.0
+        return parsed if math.isfinite(parsed) else 0.0
     if isinstance(bounty, str):
         try:
-            return float(bounty.replace(",", "").strip())
+            parsed = float(bounty.replace(",", "").strip())
         except ValueError:
             return 0.0
+        return parsed if math.isfinite(parsed) else 0.0
     return 0.0
 
 
@@ -83,22 +108,23 @@ def format_bounty(bounty: Any, votes: Any = None) -> str:
         text = "none"
     elif isinstance(bounty, bool):
         text = str(bounty)
-    elif isinstance(bounty, int | float) or (isinstance(bounty, str) and _looks_numeric(bounty)):
+    elif (isinstance(bounty, int | float) and _is_finite_number(bounty)) or (isinstance(bounty, str) and _looks_numeric(bounty)):
         amount = bounty_value(bounty)
         text = f"{amount:,.0f}" if amount.is_integer() else f"{amount:,.2f}".rstrip("0").rstrip(".")
     else:
         text = str(bounty)
-    if isinstance(votes, int) and not isinstance(votes, bool) and votes > 0:
-        text += f" ({votes} vote{'s' if votes != 1 else ''})"
+    vote_count = _parse_votes(votes)
+    if vote_count is not None and vote_count > 0:
+        text += f" ({vote_count} vote{'s' if vote_count != 1 else ''})"
     return text
 
 
 def _looks_numeric(value: str) -> bool:
     try:
-        float(value.replace(",", "").strip())
+        parsed = float(value.replace(",", "").strip())
     except ValueError:
         return False
-    return True
+    return math.isfinite(parsed)
 
 
 def request_web_url(api_url: str, request_id: Any) -> str:
