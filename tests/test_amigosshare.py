@@ -448,8 +448,11 @@ def test_upload_without_api_key_stops_before_any_request(tmp_path: Path) -> None
 def test_book_fields(tmp_path: Path) -> None:
     meta = Meta(category="BOOK", book_language_iso="por", filelist=[str(tmp_path / "A.Fictional.Book.epub")], google_books_id="fakeVolume1")
     fields = asyncio.run(AmigosShare(CONFIG).category_fields(meta))
-    assert fields == {"book_id": "fakeVolume1", "attributes[container][]": ["EPUB"], "attributes[language][]": ["Português (Brasil)"]}
-    assert asyncio.run(AmigosShare(CONFIG).get_category_id(Meta(category="BOOK", audiobook=True))) == 56
+    assert fields == {"book_id": "fakeVolume1", "attributes[container][]": ["EPUB"], "attributes[languages][]": ["Português (Brasil)"]}
+    audiobook = Meta(category="BOOK", audiobook=True, book_language_iso="por", filelist=[str(tmp_path / "A.Fictional.Book.m4b")])
+    fields = asyncio.run(AmigosShare(CONFIG).category_fields(audiobook))
+    assert fields == {"no_source": "1", "attributes[container][]": ["M4B"], "attributes[languages][]": ["Português (Brasil)"]}
+    assert asyncio.run(AmigosShare(CONFIG).get_category_id(audiobook)) == 56
 
 
 def test_game_fields(tmp_path: Path) -> None:
@@ -487,7 +490,7 @@ def test_adult_fields_use_the_porndb_scene(tmp_path: Path) -> None:
         "video_resolution": "1080p",
         "attributes[orientation][]": ["Hétero"],
         "attributes[container][]": ["MP4"],
-        "attributes[resolution][]": ["WEB-DL"],
+        "attributes[source][]": ["WEB-DL"],
         "attributes[video_codec][]": ["H264"],
         "attributes[audio_codec][]": ["AAC"],
         "attributes[adult_studio][]": ["FakeStudio"],
