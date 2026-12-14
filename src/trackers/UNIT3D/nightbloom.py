@@ -307,6 +307,13 @@ class Nightbloom(TmdbTvNaming, UNIT3D):
             languages = await self._audio_languages(meta)
             if languages and not await languages_manager.has_english_language(languages):
                 return codec
+        elif meta.is_disc and not meta.no_dual:
+            # Full-disc audio comes without a label.
+            languages = list({language.casefold() for language in await self._audio_languages(meta)})
+            if len(languages) >= 3:
+                return f"MULTi {audio}"
+            if len(languages) == 2 and await languages_manager.has_english_language(languages):
+                return f"Dual-Audio {audio}"
         return audio
 
     async def get_additional_checks(self, meta: Meta) -> bool:

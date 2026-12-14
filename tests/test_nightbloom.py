@@ -202,6 +202,38 @@ def _name(meta: Meta) -> str:
             "Spirited Away 2001 JAPANESE 1080p BluRay DD 5.1 x264-GROUP",
         ),
         ({"audio": "Dubbed DD 5.1", "original_language": "ja"}, "Spirited Away 2001 1080p BluRay DD 5.1 x264-GROUP"),
+        (
+            {"type": "DISC", "is_disc": "BDMV", "source": "Blu-ray", "region": "JPN", "audio_languages": ["Japanese", "English"], "original_language": "ja"},
+            "Spirited Away 2001 1080p JPN BluRay AVC Dual-Audio DTS-HD MA 5.1-GROUP",
+        ),
+        (
+            {"type": "DISC", "is_disc": "BDMV", "source": "Blu-ray", "region": "USA", "audio_languages": ["English", "French", "Spanish"]},
+            "Spirited Away 2001 1080p USA BluRay AVC MULTi DTS-HD MA 5.1-GROUP",
+        ),
+        (
+            {
+                "type": "DISC",
+                "is_disc": "BDMV",
+                "source": "Blu-ray",
+                "region": "JPN",
+                "audio_languages": ["Japanese", "Korean"],
+                "subtitle_languages": ["English"],
+                "original_language": "ja",
+            },
+            "Spirited Away 2001 JAPANESE 1080p JPN BluRay AVC DTS-HD MA 5.1-GROUP",
+        ),
+        (
+            {
+                "type": "DISC",
+                "is_disc": "BDMV",
+                "source": "Blu-ray",
+                "region": "JPN",
+                "audio_languages": ["Japanese", "English"],
+                "original_language": "ja",
+                "no_dual": True,
+            },
+            "Spirited Away 2001 1080p JPN BluRay AVC DTS-HD MA 5.1-GROUP",
+        ),
     ],
 )
 def test_movie_titles_follow_the_naming_guide(fields, expected):
