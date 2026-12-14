@@ -234,6 +234,14 @@ def _name(meta: Meta) -> str:
             },
             "Spirited Away 2001 1080p JPN BluRay AVC DTS-HD MA 5.1-GROUP",
         ),
+        (
+            {"type": "DISC", "is_disc": "BDMV", "source": "Blu-ray", "region": "USA", "audio_languages": ["English", "Undetermined"]},
+            "Spirited Away 2001 1080p USA BluRay AVC DTS-HD MA 5.1-GROUP",
+        ),
+        (
+            {"type": "DISC", "is_disc": "BDMV", "source": "Blu-ray", "region": "USA", "audio_languages": ["English", "French", "Undetermined"]},
+            "Spirited Away 2001 1080p USA BluRay AVC Dual-Audio DTS-HD MA 5.1-GROUP",
+        ),
     ],
 )
 def test_movie_titles_follow_the_naming_guide(fields, expected):

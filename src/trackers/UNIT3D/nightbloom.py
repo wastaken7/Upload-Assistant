@@ -40,6 +40,9 @@ _UPLOAD_FIELDS = frozenset(
 NAME_RULES = VideoNameRules(language_slot="before_resolution", disc_language=True, dvd_resolution=True, dvd_video_codec=True)
 ANIME_NAME_RULES = replace(NAME_RULES, language_slot="")
 
+# Audio tracks that name no language.
+_NO_LANGUAGE = frozenset({"und", "undetermined", "zxx", "no linguistic content"})
+
 
 class Nightbloom(TmdbTvNaming, UNIT3D):
     """Nightbloom (NIG) is a custom tracker with a UNIT3D-compatible API."""
@@ -309,7 +312,7 @@ class Nightbloom(TmdbTvNaming, UNIT3D):
                 return codec
         elif meta.is_disc and not meta.no_dual:
             # Full-disc audio comes without a label.
-            languages = list({language.casefold() for language in await self._audio_languages(meta)})
+            languages = list({language.strip().casefold() for language in await self._audio_languages(meta)} - _NO_LANGUAGE)
             if len(languages) >= 3:
                 return f"MULTi {audio}"
             if len(languages) == 2 and await languages_manager.has_english_language(languages):
