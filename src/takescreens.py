@@ -244,7 +244,7 @@ async def _render_xxx_contact_sheet_grid(
         tile_tasks = [asyncio.create_task(_render_tile(index, start_time, tiles[index])) for index, start_time in enumerate(start_times)]
         try:
             await asyncio.gather(*tile_tasks)
-        except Exception, asyncio.CancelledError:
+        except BaseException:
             for task in tile_tasks:
                 if not task.done():
                     task.cancel()
@@ -2637,7 +2637,7 @@ async def screenshots(
 
             for attempt in range(1, retry_attempts + 1):
                 if attempt == 1 and original_time is not None:
-                    seen_times: set[float] = set()
+                    seen_times: set[float] = {float(original_time)}
                     for offset in retry_offsets:
                         adjusted_time = max(0.0, float(original_time) + offset)
                         if adjusted_time in seen_times:
@@ -3160,14 +3160,35 @@ async def get_frame_info(path: str, ss_time: str | float, meta: Meta, dvd_title:
         return {"frame_type": "Unknown", "frame_number": int(float(ss_time) * (meta.frame_rate if meta.frame_rate is not None else 24.0))}
 
 
-# FFmpeg capability results, shared across inputs. Only results where at least
-# one tonemapping path decoded the input are stored here: a successful zscale
-# probe proves the input is readable, so a libplacebo failure next to it is an
-# FFmpeg/Vulkan capability limit rather than a problem with that video.
-_libplacebo_compatibility_cache: dict[tuple[str, str, float], tuple[bool, bool]] = {}
-# Results where every probe failed may be caused by the input itself (corrupt
-# file, bad seek point), so they are only reused for that same input.
-_libplacebo_input_failure_cache: dict[tuple[str, str, float, str, str], tuple[bool, bool]] = {}
+type _LibplaceboVideoIdentity = tuple[str, int | None, int | None]
+type _LibplaceboCacheKey = tuple[str, str, float, _LibplaceboVideoIdentity]
+_LIBPLACEBO_CACHE_MAX_ENTRIES = 64
+
+# Tonemapping probe results are input-dependent (e.g., Dolby Vision Profile 5 or
+# untagged HDR streams can fail zscale=transfer=linear even when standard HDR10
+# files succeed, and libplacebo failures can be input-specific), so cache entries
+# are scoped to the video file identity as well as the FFmpeg binary and config.
+_libplacebo_compatibility_cache: dict[_LibplaceboCacheKey, tuple[bool, bool]] = {}
+# Results where every probe failed may be caused by a bad seek point on that
+# video, so they are only reused for that exact video and seek timestamp.
+_libplacebo_input_failure_cache: dict[tuple[str, str, float, _LibplaceboVideoIdentity, str], tuple[bool, bool]] = {}
+
+
+def _libplacebo_video_identity(path: str) -> _LibplaceboVideoIdentity:
+    """Return a stable cache identity for a video file (resolved path, size, mtime)."""
+    resolved_path = Path(path).resolve()
+    normalized_path = os.path.normcase(str(resolved_path))
+    try:
+        stat_result = resolved_path.stat()
+    except OSError:
+        return (normalized_path, None, None)
+    return (normalized_path, stat_result.st_size, stat_result.st_mtime_ns)
+
+
+def _store_libplacebo_compatibility(cache_key: _LibplaceboCacheKey, result: tuple[bool, bool]) -> None:
+    if cache_key not in _libplacebo_compatibility_cache and len(_libplacebo_compatibility_cache) >= _LIBPLACEBO_CACHE_MAX_ENTRIES:
+        _libplacebo_compatibility_cache.pop(next(iter(_libplacebo_compatibility_cache)))
+    _libplacebo_compatibility_cache[cache_key] = result
 
 
 def clear_libplacebo_compatibility_cache() -> None:
@@ -3183,9 +3204,12 @@ async def check_libplacebo_compatibility(
         return False, False
 
     ffmpeg_path = configured_binary("ffmpeg_path", {"DEFAULT": default_config}) or "ffmpeg"
-    cache_key = (ffmpeg_path, algorithm, desat)
-    input_cache_key = (*cache_key, os.path.normcase(str(Path(path).absolute())), ss_time)
-    cached = _libplacebo_compatibility_cache.get(cache_key) or _libplacebo_input_failure_cache.get(input_cache_key)
+    video_identity = _libplacebo_video_identity(path)
+    cache_key: _LibplaceboCacheKey = (ffmpeg_path, algorithm, desat, video_identity)
+    input_cache_key = (*cache_key, ss_time)
+    cached = _libplacebo_compatibility_cache.get(cache_key)
+    if cached is None:
+        cached = _libplacebo_input_failure_cache.get(input_cache_key)
     if cached is not None:
         return cached
 
@@ -3228,7 +3252,10 @@ async def check_libplacebo_compatibility(
         else:
             vf_chain = f"zscale=transfer=linear,tonemap=tonemap={algorithm}:desat={desat},zscale=transfer=bt709,format=rgb24"
             info_cmd: Any = (
-                cast(Any, ffmpeg).input(path, ss=ss_time).output("-", format="null", an=None, vframes=1, vf=vf_chain, pix_fmt="rgb24").global_args("-y", "-loglevel", "quiet")
+                cast(Any, ffmpeg)
+                .input(path, ss=ss_time)
+                .output("-", format="null", map="0:v:0", an=None, sn=None, vframes=1, vf=vf_chain, pix_fmt="rgb24")
+                .global_args("-y", "-loglevel", "quiet")
             )
 
         if loglevel == "verbose" or (meta and meta.debug):
@@ -3244,16 +3271,17 @@ async def check_libplacebo_compatibility(
     if is_libplacebo_compatible:
         logger.debug("[green]libplacebo compatibility test succeeded[/green]")
         result = (True, True)
-        _libplacebo_compatibility_cache[cache_key] = result
+        _store_libplacebo_compatibility(cache_key, result)
         return result
     can_hdr = await run_check(w_sar, h_sar, width, height, path, ss_time, image_path, loglevel, meta, try_libplacebo=False)
     if can_hdr:
         logger.debug("[yellow]libplacebo compatibility test failed, but zscale HDR tonemapping is compatible[/yellow]")
         result = (False, True)
-        _libplacebo_compatibility_cache[cache_key] = result
+        _store_libplacebo_compatibility(cache_key, result)
         return result
     result = (False, False)
-    # Not cached globally: a bad input must not disable tonemapping for later videos.
+    # Not stored in the per-video success cache: a bad seek point must not
+    # disable tonemapping for other timestamps on the same video.
     # Keep only the most recent failed seek for immediate retries.
     _libplacebo_input_failure_cache.clear()
     _libplacebo_input_failure_cache[input_cache_key] = result

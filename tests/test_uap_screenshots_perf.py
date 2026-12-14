@@ -113,8 +113,42 @@ async def test_retry_loop_deduplicates_clamped_zero_offsets_and_succeeds_on_rand
 
 
 @pytest.mark.asyncio
-async def test_check_libplacebo_compatibility_uses_null_muxer_and_caches_by_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Compatibility probe must use -f null - (no *_test.png) and cache by (ffmpeg_path, algorithm, desat)."""
+async def test_retry_loop_skips_clamped_zero_when_original_time_is_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When original_time is 0.0, negative offsets clamped to 0.0 must not retry 0.0."""
+    video = tmp_path / "ZeroStart.1080p.mkv"
+    video.write_bytes(b"video")
+    folder_id = "retry-zero-origin"
+    _write_minimal_mediainfo(tmp_path, folder_id, duration=300.0)
+
+    takescreens._apply_config({"DEFAULT": {"screens": 1, "process_limit": 1, "tone_map": False}})
+    meta = Meta(base_dir=str(tmp_path), uuid=folder_id, screens=1, imghost="imgbox")
+
+    async def fake_valid_ss_time(*_args: Any, **_kwargs: Any) -> list[str]:
+        return ["0.0"]
+
+    captured_times: list[float] = []
+
+    async def fake_capture_screenshot(args: tuple[Any, ...]) -> tuple[int, str]:
+        index, _path, ss_time, image_path = args[0], args[1], float(args[2]), str(args[3])
+        captured_times.append(ss_time)
+        Path(image_path).parent.mkdir(parents=True, exist_ok=True)
+        size = 100_000 if ss_time == pytest.approx(123.0) else 1000
+        Path(image_path).write_bytes(b"x" * size)
+        return index, image_path
+
+    monkeypatch.setattr(takescreens, "valid_ss_time", fake_valid_ss_time)
+    monkeypatch.setattr(takescreens, "capture_screenshot", fake_capture_screenshot)
+    monkeypatch.setattr(takescreens.random, "uniform", lambda _a, _b: 123.0)
+
+    await takescreens.screenshots(str(video), "ZeroStart.1080p", folder_id, str(tmp_path), meta, cleanup_after_capture=False)
+
+    # Initial 0.0, then +5 (5.0), +10 (10.0), -10 (0.0 skipped!), +100 (100.0), -100 (0.0 skipped!), then random 123.0
+    assert captured_times == pytest.approx([0.0, 5.0, 10.0, 100.0, 123.0])
+
+
+@pytest.mark.asyncio
+async def test_check_libplacebo_compatibility_uses_null_muxer_and_caches_per_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compatibility probe must use -f null - (no *_test.png) and cache by (ffmpeg_path, algorithm, desat, video_identity)."""
     takescreens.clear_libplacebo_compatibility_cache()
     takescreens._apply_config({"DEFAULT": {"algorithm": "mobius", "desat": 10.0}})
 
@@ -129,9 +163,14 @@ async def test_check_libplacebo_compatibility_uses_null_muxer_and_caches_by_conf
     monkeypatch.setattr(takescreens, "run_ffmpeg", fake_run_ffmpeg)
     meta = Meta(base_dir=str(tmp_path), uuid="lp-cache", is_disc=False)
     image_path = str(tmp_path / "frame.png")
+    video_a = tmp_path / "video.mkv"
+    video_b = tmp_path / "other.mkv"
+    video_a.write_bytes(b"hdr-a")
+    video_b.write_bytes(b"hdr-b")
 
-    first = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, "video.mkv", "5.0", image_path, "quiet", meta)
-    second = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, "other.mkv", "12.0", image_path, "quiet", meta)
+    # Repeated calls on the same video hit the cache even at a different seek timestamp
+    first = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(video_a), "5.0", image_path, "quiet", meta)
+    second = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(video_a), "12.0", image_path, "quiet", meta)
 
     assert first == (True, True)
     assert second == (True, True)
@@ -142,22 +181,33 @@ async def test_check_libplacebo_compatibility_uses_null_muxer_and_caches_by_conf
     assert out0 == "-"
     assert not (tmp_path / "frame_test.png").exists()
 
+    # A different video file is probed independently
+    other = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(video_b), "12.0", image_path, "quiet", meta)
+    assert other == (True, True)
+    assert len(commands) == 2
+
+    # Replacing the file on disk invalidates the cached identity
+    video_a.write_bytes(b"hdr-a-replaced-content")
+    replaced = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(video_a), "5.0", image_path, "quiet", meta)
+    assert replaced == (True, True)
+    assert len(commands) == 3
+
     # Changing algorithm invalidates the cache key and triggers a new probe
     takescreens._apply_config({"DEFAULT": {"algorithm": "hable", "desat": 10.0}})
-    third = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, "video.mkv", "5.0", image_path, "quiet", meta)
+    third = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(video_a), "5.0", image_path, "quiet", meta)
     assert third == (True, True)
-    assert len(commands) == 2
+    assert len(commands) == 4
 
     # Clearing the cache forces a fresh probe for the same key
     takescreens.clear_libplacebo_compatibility_cache()
-    fourth = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, "video.mkv", "5.0", image_path, "quiet", meta)
+    fourth = await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(video_a), "5.0", image_path, "quiet", meta)
     assert fourth == (True, True)
-    assert len(commands) == 3
+    assert len(commands) == 5
 
 
 @pytest.mark.asyncio
 async def test_check_libplacebo_compatibility_zscale_fallback_and_disc_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """When libplacebo fails and zscale succeeds, caches (False, True); disc releases return (False, False) without probing."""
+    """When libplacebo fails and zscale succeeds, caches (False, True) and maps 0:v:0 with -an/-sn; disc skips probing."""
     takescreens.clear_libplacebo_compatibility_cache()
     takescreens._apply_config({"DEFAULT": {"algorithm": "mobius", "desat": 5.0}})
 
@@ -186,13 +236,65 @@ async def test_check_libplacebo_compatibility_zscale_fallback_and_disc_skip(tmp_
     assert res2 == (False, True)
     # 2 commands on cold call (libplacebo fail + zscale pass), 0 on warm call
     assert len(commands) == 2
-    assert "-an" in commands[-1][0]
+    zscale_cmd = commands[-1][0]
+    null_output_idx = zscale_cmd.index("-")
+    assert "-an" in zscale_cmd[:null_output_idx]
+    assert "-sn" in zscale_cmd[:null_output_idx]
+    assert "-map" in zscale_cmd[:null_output_idx]
+    assert zscale_cmd[zscale_cmd.index("-map") + 1] == "0:v:0"
     assert all("-f" in cmd and cmd[cmd.index("-f") + 1] == "null" and out == "-" for cmd, out in commands)
 
 
 @pytest.mark.asyncio
+async def test_check_libplacebo_compatibility_isolates_zscale_and_libplacebo_across_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached (False, True) zscale result on one video must not mask zscale failure or disable libplacebo on another video."""
+    takescreens.clear_libplacebo_compatibility_cache()
+    takescreens._apply_config({"DEFAULT": {"algorithm": "mobius", "desat": 10.0}})
+
+    hdr10 = tmp_path / "hdr10.mkv"
+    dv_p5 = tmp_path / "dv_profile5.mkv"
+    lp_ok = tmp_path / "libplacebo_ok.mkv"
+    for p in (hdr10, dv_p5, lp_ok):
+        p.write_bytes(b"video")
+
+    commands: list[list[str]] = []
+
+    async def fake_run_ffmpeg(command: Any) -> tuple[int, bytes, bytes]:
+        cmd = takescreens.compile_ffmpeg_command(command)
+        commands.append(cmd)
+        is_lp = any("libplacebo=" in arg for arg in cmd)
+        if any("hdr10.mkv" in arg for arg in cmd):
+            return (1, b"", b"libplacebo fail") if is_lp else (0, b"", b"")
+        if any("dv_profile5.mkv" in arg for arg in cmd):
+            return (1, b"", b"no path between colorspaces")
+        if any("libplacebo_ok.mkv" in arg for arg in cmd):
+            return (0, b"", b"")
+        return (1, b"", b"unexpected")
+
+    monkeypatch.setattr(takescreens, "run_ffmpeg", fake_run_ffmpeg)
+    meta = Meta(base_dir=str(tmp_path), uuid="lp-cross-input", is_disc=False)
+    img = str(tmp_path / "out.png")
+
+    # Standard HDR10 caches (False, True)
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(hdr10), "5.0", img, "quiet", meta) == (False, True)
+    assert len(commands) == 2
+
+    # DV Profile 5 / untagged HDR still probes and falls back to (False, False)
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(dv_p5), "5.0", img, "quiet", meta) == (False, False)
+    assert len(commands) == 4
+
+    # Another video where libplacebo works is not stuck on hdr10's (False, True)
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(lp_ok), "5.0", img, "quiet", meta) == (True, True)
+    assert len(commands) == 5
+
+    # Re-checking hdr10 still hits its own per-video cache
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, str(hdr10), "25.0", img, "quiet", meta) == (False, True)
+    assert len(commands) == 5
+
+
+@pytest.mark.asyncio
 async def test_check_libplacebo_compatibility_bad_input_does_not_poison_later_videos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A video whose probes all fail must not disable tonemapping for a later, decodable video."""
+    """A failed seek on one video must not disable tonemapping for other seeks or later videos."""
     takescreens.clear_libplacebo_compatibility_cache()
     takescreens._apply_config({"DEFAULT": {"algorithm": "mobius", "desat": 10.0}})
 
@@ -217,13 +319,15 @@ async def test_check_libplacebo_compatibility_bad_input_does_not_poison_later_vi
     assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, bad, "9.0", str(tmp_path / "b.png"), "quiet", meta) == (True, True)
     assert len(commands) == 3
 
-    # The successful probe is shared across inputs.
-    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, good, "5.0", str(tmp_path / "g.png"), "quiet", meta) == (True, True)
-    assert len(commands) == 3
-
-    # The confirmed capability is then shared across inputs, including the earlier bad one
+    # The confirmed capability is reused for the same video.
     assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, bad, "5.0", str(tmp_path / "b.png"), "quiet", meta) == (True, True)
     assert len(commands) == 3
+
+    # A different video probes independently and caches its own result.
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, good, "5.0", str(tmp_path / "g.png"), "quiet", meta) == (True, True)
+    assert len(commands) == 4
+    assert await takescreens.check_libplacebo_compatibility(1.0, 1.0, 1920, 1080, good, "15.0", str(tmp_path / "g.png"), "quiet", meta) == (True, True)
+    assert len(commands) == 4
 
 
 @pytest.mark.asyncio
@@ -392,3 +496,54 @@ async def test_xxx_contact_sheet_tiles_respect_process_limit(tmp_path: Path, mon
     assert ok is True
     assert tile_count == 8
     assert peak == 1
+
+
+@pytest.mark.asyncio
+async def test_xxx_contact_sheet_grid_drains_tile_tasks_on_base_exception(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-Exception BaseException during tile rendering must cancel and drain remaining tile tasks cleanly."""
+
+    class _SimulatedInterrupt(BaseException):
+        pass
+
+    video = tmp_path / "Scene.mp4"
+    video.write_bytes(b"video")
+    takescreens._apply_config({"DEFAULT": {"process_limit": 4}})
+
+    cancelled_tiles = 0
+    started = 0
+    both_running = asyncio.Event()
+
+    async def fake_run_ffmpeg(_command: Any) -> tuple[int, bytes, bytes]:
+        nonlocal cancelled_tiles, started
+        started += 1
+        tile_idx = started
+        if started >= 2:
+            both_running.set()
+        await both_running.wait()
+        if tile_idx == 1:
+            raise _SimulatedInterrupt
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled_tiles += 1
+            raise
+        return 0, b"", b""
+
+    monkeypatch.setattr(takescreens, "run_ffmpeg", fake_run_ffmpeg)
+
+    with pytest.raises(_SimulatedInterrupt):
+        await takescreens._render_xxx_contact_sheet_grid(
+            video,
+            tmp_path / "sheet.png",
+            tmp_path,
+            duration=120.0,
+            rows=1,
+            columns=2,
+            animation_seconds=None,
+            fontfile=None,
+            title="Scene",
+            include_title=False,
+            loglevel="quiet",
+        )
+
+    assert cancelled_tiles == 1
