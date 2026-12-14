@@ -607,8 +607,9 @@ _YEAR_THEN_TECH_RE = re.compile(
     r"(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|4k|uhd|bluray|blu-ray|bdrip|bdremux|bdmv|remux|web-?dl|webrip|hdtv|dvd|hdr|x264|x265|h\.?264|h\.?265|hevc|avc)\b)",
     re.IGNORECASE,
 )
+_NO_GROUP_PLACEHOLDERS = frozenset({"hd.ma.5.1", "untouched", "dual", "multi"})
 _ENDS_WITH_EPISODE_MARKER_RE = re.compile(
-    r"(?:S\d{1,2}E\d{1,4}|\b(?:E|EP|EPISODE)[ ._-]?\d{1,4}|(?:^|[\s._-])-\s*\d{1,4}(?:v\d+)?)$",
+    r"(?:S\d{1,3}(?:E\d{1,4})+(?:[-~](?:S\d{1,3})?E?\d{1,4})?|\b(?:E|EP|EPISODE)[ ._-]?\d{1,4}|(?:^|[\s._-])-\s*\d{1,4}(?:v\d+)?)$",
     re.IGNORECASE,
 )
 _ENDS_WITH_RELEASE_DETAIL_RE = re.compile(
@@ -634,9 +635,12 @@ _EXTRA_EPISODE_RE = re.compile(
     r"|\b(?:MENU|TRAILER|PREVIEW|SAMPLE|PV|CM|OP|ED)\s*#?\d+\b",
     re.IGNORECASE,
 )
-_ANIME_EPISODE_RE = re.compile(
-    r"(?:\s-\s|\s_|_)\d{1,4}(?:v\d+)?(?=$|[\s._\-\(\[])"
-    r"|\b(?!18\d{2}\b|19\d{2}\b|20\d{2}\b)\d{1,4}(?:v\d+)?(?=$|\s*[\(\[]|\s+-\s+)",
+_DELIMITED_ANIME_EPISODE_RE = re.compile(
+    r"(?:\s-\s|\s_|_)(?!18\d{2}\b|19\d{2}\b|20\d{2}\b)\d{1,4}(?:v\d+)?(?=$|[\s._\-\(\[])",
+    re.IGNORECASE,
+)
+_BARE_ANIME_EPISODE_RE = re.compile(
+    r"\b(?!18\d{2}\b|19\d{2}\b|20\d{2}\b)\d{1,4}(?:v\d+)?(?=$|\s*[\(\[]|\s+-\s+)",
     re.IGNORECASE,
 )
 _NON_ANIME_GROUP_RE = re.compile(r"(?<=-)((?!\s*(?:WEB-DL|Blu-ray|H-264|H-265))(?:\W|\b)(?!(?:\d{3,4}[ip]))(?!\d+\b)(?:\W|\b)([\w .]+?))(?:\[.+\])?(?:\))?(?:\s\[.+\])?$")
@@ -665,8 +669,12 @@ def _strip_name(raw: str, *, check_filesystem: bool = True) -> str:
     return basename
 
 
+def _is_no_group_placeholder(candidate: str) -> bool:
+    return candidate.strip().casefold() in _NO_GROUP_PLACEHOLDERS
+
+
 def _is_technical_token(token: str) -> bool:
-    cleaned = token.strip("()'\"~").casefold()
+    cleaned = token.replace("\u2019", "'").replace("\u2018", "'").strip("()'\"~").casefold()
     if not cleaned:
         return True
     if cleaned in _BRACKET_TECHNICAL_TOKENS or _TECHNICAL_TOKEN_RE.fullmatch(cleaned):
@@ -786,9 +794,12 @@ def _is_episode_file(path: str) -> bool:
     stem = path_obj.stem
     if _EXPLICIT_EPISODE_RE.search(stem):
         return True
+    delimited_match = _DELIMITED_ANIME_EPISODE_RE.search(stem)
+    if delimited_match and not _EXTRA_EPISODE_RE.search(stem[: delimited_match.start()]):
+        return True
     if _EXTRA_EPISODE_RE.search(stem):
         return False
-    return bool(_ANIME_EPISODE_RE.search(stem))
+    return bool(_BARE_ANIME_EPISODE_RE.search(stem))
 
 
 def _extract_group_from_name(basename_stripped: str, meta: Meta, *, require_release_details_for_hyphen: bool = False) -> str | None:
@@ -821,16 +832,16 @@ def _extract_group_from_name(basename_stripped: str, meta: Meta, *, require_rele
             prefix_lower = technical_prefix_match.group(1).casefold() if technical_prefix_match else ""
             first_word_lower = first_word_match.group(0).casefold() if first_word_match else ""
             is_technical_hyphen = bool(prefix_lower in _TECHNICAL_HYPHEN_PREFIXES or (prefix_lower, first_word_lower) in _TECHNICAL_HYPHEN_PAIRS)
-            if is_technical_hyphen or _RELEASE_DETAIL_TOKEN.search(release_group):
+            if is_technical_hyphen or _RELEASE_DETAIL_TOKEN.search(release_group) or _is_no_group_placeholder(release_group):
                 release_group = None
 
             if release_group and require_release_details_for_hyphen and not _ANY_RELEASE_DETAIL_RE.search(basename_stripped[:hyphen_idx]):
                 release_group = None
 
-            # A space-separated hyphen after an episode marker or non-technical title
-            # text followed by release-detail or group brackets (e.g.
-            # "Show - Episode Title [1080p] [Group]" or
-            # "Show [1080p] S01E02 - The Beginning [Judas]") separates a title/episode
+            # A space-separated hyphen immediately after an episode marker (e.g.
+            # "Show S01E01 - Pilot" or "Show [1080p] S01E02 - The Beginning [Judas]")
+            # or non-technical title text followed by release-detail or group brackets
+            # (e.g. "Show - Episode Title [1080p] [Group]") separates a title/episode
             # name rather than introducing a release group. Likewise, an intra-word
             # hyphen in a bare title (e.g. "Spider-Man [Judas]") must not outrank a
             # validated trailing bracket group or split a known hyphenated title.
@@ -843,7 +854,7 @@ def _extract_group_from_name(basename_stripped: str, meta: Meta, *, require_rele
                 if hyphen_idx > 0 and basename_stripped[hyphen_idx - 1].isspace():
                     immediately_after_episode = bool(_ENDS_WITH_EPISODE_MARKER_RE.search(prefix_before_hyphen))
                     immediately_after_tech = bool(_ENDS_WITH_RELEASE_DETAIL_RE.search(prefix_before_hyphen))
-                    if (immediately_after_episode and trailing_brackets) or (not immediately_after_tech and (has_valid_trailing_group or has_non_crc_bracket)):
+                    if immediately_after_episode or (not immediately_after_tech and (has_valid_trailing_group or has_non_crc_bracket)):
                         release_group = None
                 else:
                     if has_valid_trailing_group and not _ANY_RELEASE_DETAIL_RE.search(prefix_before_hyphen):
@@ -924,23 +935,26 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False, check
     # Using regex from cross-seed (https://github.com/cross-seed/cross-seed/tree/master?tab=Apache-2.0-1-ov-file)
     is_dir = bool(check_filesystem and Path(video).is_dir())
     use_uuid_primary = not is_dir and not season_pack_check and bool(meta.uuid) and (meta.tv_pack or meta.keep_folder or meta.category in ("BOOK", "GAME"))
+    is_video_folder_category = meta.category not in ("BOOK", "GAME") and _supports_bracket_groups(meta)
+    uuid_looks_like_folder = bool(meta.uuid) and (meta.isdir or Path(meta.uuid).suffix.lower() not in _KNOWN_EXTENSIONS)
+    primary_is_folder = is_video_folder_category and (is_dir or (use_uuid_primary and (meta.tv_pack or meta.keep_folder) and uuid_looks_like_folder))
 
     primary_name = _strip_name(meta.uuid, check_filesystem=False) if use_uuid_primary else _strip_name(video, check_filesystem=check_filesystem)
 
-    release_group = _extract_group_from_name(primary_name, meta)
+    release_group = _extract_group_from_name(primary_name, meta, require_release_details_for_hyphen=primary_is_folder)
 
     # When a single-file release sits inside a named release folder (or keep_folder
     # is set without tv_pack), fall back to the other name if the primary has no group.
-    # For a folder-name fallback, require release details before accepting a plain
-    # hyphen suffix so ordinary folder labels like "Alien - Romulus" are not treated
-    # as release groups.
+    # For folder names, require release details before accepting a plain hyphen suffix
+    # so ordinary folder labels like "Alien - Romulus" or "Show - Season 01" are not
+    # treated as release groups.
     if not release_group and not season_pack_check and not meta.tv_pack:
         if use_uuid_primary:
             fallback_name = _strip_name(video, check_filesystem=check_filesystem)
             fallback_is_folder = False
         elif meta.uuid:
             fallback_name = _strip_name(meta.uuid, check_filesystem=False)
-            fallback_is_folder = True
+            fallback_is_folder = is_video_folder_category and uuid_looks_like_folder
         else:
             fallback_name = ""
             fallback_is_folder = False
@@ -987,7 +1001,7 @@ async def get_tag(video: str, meta: Meta, season_pack_check: bool = False, check
         tag = ""
 
     # Remove generic "no group" tags and audio-language markers (e.g. "-DUAL")
-    if tag and tag[1:].lower() in ["hd.ma.5.1", "untouched", "dual", "multi"]:
+    if tag and _is_no_group_placeholder(tag[1:]):
         tag = ""
 
     return tag

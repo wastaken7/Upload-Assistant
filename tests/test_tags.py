@@ -1,5 +1,6 @@
 """Regression tests for release-group extraction."""
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -616,23 +617,28 @@ async def test_subsplease_filename_service_and_safe_bitrate_thresholds(monkeypat
     assert int_bitrate_meta.service == "CR"
 
     # 3. Null and malformed BitRate values (Unicode superscripts, oversized digit strings) do not crash.
-    for bad_bitrate in (None, "²", "9" * 5000):
-        bad_mi = {"media": {"track": [{"@type": "General", "OverallBitRate": bad_bitrate}, {"@type": "Video", "BitRate": bad_bitrate}]}}
-        bad_bitrate_meta = Meta(
-            category="TV",
-            anime=True,
-            path=plain_video,
-            uuid=plain_video,
-            filename="Example Anime",
-            resolution="1080p",
-            tvdb_id=12345,
-            tvmaze_id=12345,
-            no_edition=True,
-            unattended=True,
-            mediainfo=bad_mi,
-        )
-        await prep_helpers.finalize_metadata(prep, bad_bitrate_meta, plain_video, {}, bad_mi, "Example Anime", plain_video, plain_video)
-        assert bad_bitrate_meta.service == ""
+    prev_int_max_str_digits = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        for bad_bitrate in (None, "²", "9" * 5000):
+            bad_mi = {"media": {"track": [{"@type": "General", "OverallBitRate": bad_bitrate}, {"@type": "Video", "BitRate": bad_bitrate}]}}
+            bad_bitrate_meta = Meta(
+                category="TV",
+                anime=True,
+                path=plain_video,
+                uuid=plain_video,
+                filename="Example Anime",
+                resolution="1080p",
+                tvdb_id=12345,
+                tvmaze_id=12345,
+                no_edition=True,
+                unattended=True,
+                mediainfo=bad_mi,
+            )
+            await prep_helpers.finalize_metadata(prep, bad_bitrate_meta, plain_video, {}, bad_mi, "Example Anime", plain_video, plain_video)
+            assert bad_bitrate_meta.service == ""
+    finally:
+        sys.set_int_max_str_digits(prev_int_max_str_digits)
 
     # 4. 480p at 4.5 Mbps must not trigger 720p/1080p CR/HIDI thresholds.
     sd_video = "[SubsPlease] Example Anime S01E01 (480p).mkv"
@@ -652,3 +658,122 @@ async def test_subsplease_filename_service_and_safe_bitrate_thresholds(monkeypat
     )
     await prep_helpers.finalize_metadata(prep, sd_meta, sd_video, {}, sd_mi, "Example Anime", sd_video, sd_video)
     assert sd_meta.service == ""
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("Film (2024) [Judas] (Director\u2019s Cut).mkv", "-Judas"),
+        ("Film (2024) [Judas] (Director\u2018s Cut).mkv", "-Judas"),
+        ("Film (2024) [Judas] [Collector\u2019s Edition].mkv", "-Judas"),
+        ("Film (2024) [Director\u2019s Cut].mkv", ""),
+        ("[Judas\u2019s] Example Anime - 01 (1080p).mkv", "-Judas\u2019s"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_typographic_apostrophes_in_edition_metadata(filename, expected):
+    meta = Meta(category="MOVIE", uuid=filename)
+    assert await get_tag(filename, meta, check_filesystem=False) == expected
+
+
+@pytest.mark.asyncio
+async def test_numbered_episode_with_extra_keyword_in_title_vs_standalone_extras():
+    mixed_pack = [
+        "[Judas] Show - 01 (1080p).mkv",
+        "[EMBER] Show - 02 - Creditless Hero (1080p).mkv",
+    ]
+    meta = Meta(category="TV", anime=True, tv_pack=True, uuid="Show S01", filelist=mixed_pack)
+    assert await get_tag(mixed_pack[0], meta, check_filesystem=False) == ""
+
+    unanimous_pack = [
+        "[EMBER] Show - 01 (1080p).mkv",
+        "[EMBER] Show - 02 - Creditless Hero (1080p).mkv",
+    ]
+    meta.filelist = unanimous_pack
+    assert await get_tag(unanimous_pack[0], meta, check_filesystem=False) == "-EMBER"
+
+    pack_with_standalone_extras = [
+        "[Judas] Show - 01 (1080p).mkv",
+        "[Judas] Show - 02 (1080p).mkv",
+        "NCOP 01.mkv",
+        "[EMBER] Show - NCOP - 01 (1080p).mkv",
+        "[EMBER] Show - Creditless OP 01 (1080p).mkv",
+        "[EMBER] Mob Psycho 100 - NCOP 01 (1080p).mkv",
+    ]
+    meta.filelist = pack_with_standalone_extras
+    assert await get_tag(pack_with_standalone_extras[0], meta, check_filesystem=False) == "-Judas"
+
+
+@pytest.mark.asyncio
+async def test_episode_title_after_episode_marker_without_brackets():
+    files = ["Show S01E01 - Pilot.mkv", "Show S01E02 - Pilot.mkv"]
+    pack_meta = Meta(category="TV", tv_pack=True, uuid="Show S01", filelist=files)
+    assert await get_tag(files[0], pack_meta, check_filesystem=False) == ""
+
+    for single in ("Show S01E01 - Pilot.mkv", "Show - 01 - Pilot.mkv", "Show S01E01E02 - Pilot.mkv"):
+        assert await get_tag(single, Meta(category="TV", uuid=single), check_filesystem=False) == ""
+
+    assert await get_tag("Show S01E01 - Pilot [Judas].mkv", Meta(category="TV", uuid="Show S01E01 - Pilot [Judas].mkv"), check_filesystem=False) == "-Judas"
+    assert await get_tag("[Judas] Show S01E01 - Pilot.mkv", Meta(category="TV", uuid="[Judas] Show S01E01 - Pilot.mkv"), check_filesystem=False) == "-Judas"
+    assert (
+        await get_tag(
+            "Show.S01E01.1080p.WEB-DL.x264 - GROUP [HDR10].mkv",
+            Meta(category="TV", uuid="Show.S01E01.1080p.WEB-DL.x264 - GROUP [HDR10].mkv"),
+            check_filesystem=False,
+        )
+        == "-GROUP"
+    )
+    assert await get_tag("Show.S01E01-GROUP.mkv", Meta(category="TV", uuid="Show.S01E01-GROUP.mkv"), check_filesystem=False) == "-GROUP"
+
+
+@pytest.mark.asyncio
+async def test_no_group_placeholders_do_not_block_next_candidate():
+    for filename, expected in (
+        ("Show.S01E01.1080p-DUAL [Judas].mkv", "-Judas"),
+        ("Show.S01E01.1080p-MULTI [Judas].mkv", "-Judas"),
+        ("Show.S01E01.1080p-Untouched [Judas].mkv", "-Judas"),
+        ("Show.S01E01.1080p-DUAL.mkv", ""),
+    ):
+        assert await get_tag(filename, Meta(category="TV", uuid=filename), check_filesystem=False) == expected
+
+    episodes = ["[Judas] Show - 01 (1080p).mkv", "[Judas] Show - 02 (1080p).mkv"]
+    pack_meta = Meta(category="TV", anime=True, tv_pack=True, uuid="Show S01 1080p-DUAL", filelist=episodes)
+    assert await get_tag(episodes[0], pack_meta, check_filesystem=False) == "-Judas"
+
+    groupless_episodes = ["Show - 01 (1080p).mkv", "Show - 02 (1080p).mkv"]
+    pack_meta.filelist = groupless_episodes
+    assert await get_tag(groupless_episodes[0], pack_meta, check_filesystem=False) == ""
+
+    keep_folder_movie = "X:/downloads/Movie 2024 1080p-DUAL/Movie.2024.1080p.BluRay.x264-GROUP.mkv"
+    keep_folder_meta = Meta(category="MOVIE", keep_folder=True, uuid="Movie 2024 1080p-DUAL")
+    assert await get_tag(keep_folder_movie, keep_folder_meta, check_filesystem=False) == "-GROUP"
+
+
+@pytest.mark.asyncio
+async def test_plain_hyphen_folder_guard_applies_to_primary_video_folders(tmp_path):
+    plain_movie = "X:/downloads/Alien - Romulus/Alien Romulus (2024).mkv"
+    plain_meta = Meta(category="MOVIE", title="Alien: Romulus", keep_folder=True, uuid="Alien - Romulus")
+    assert await get_tag(plain_movie, plain_meta, check_filesystem=False) == ""
+
+    grouped_movie = "X:/downloads/Alien - Romulus/Alien.Romulus.2024.1080p.BluRay.x264-GROUP.mkv"
+    assert await get_tag(grouped_movie, plain_meta, check_filesystem=False) == "-GROUP"
+
+    episodes = ["[Judas] Show - 01 (1080p).mkv", "[Judas] Show - 02 (1080p).mkv"]
+    for keep_folder in (True, False):
+        season_meta = Meta(category="TV", anime=True, tv_pack=True, keep_folder=keep_folder, uuid="Show - Season 01", filelist=episodes)
+        assert await get_tag(episodes[0], season_meta, check_filesystem=False) == "-Judas"
+
+    groupless_season_meta = Meta(category="TV", tv_pack=True, keep_folder=True, uuid="Show - Season 01", filelist=["Show - 01.mkv", "Show - 02.mkv"])
+    assert await get_tag("Show - 01.mkv", groupless_season_meta, check_filesystem=False) == ""
+
+    for folder in ("[Judas] Alien - Romulus", "Alien - Romulus [Judas]"):
+        bracket_meta = Meta(category="MOVIE", title="Alien: Romulus", keep_folder=True, uuid=folder)
+        assert await get_tag(f"X:/downloads/{folder}/Alien Romulus (2024).mkv", bracket_meta, check_filesystem=False) == "-Judas"
+
+    release_folder = "Alien.Romulus.2024.1080p.BluRay.x264-GROUP"
+    release_meta = Meta(category="MOVIE", title="Alien: Romulus", keep_folder=True, uuid=release_folder)
+    assert await get_tag(f"X:/downloads/{release_folder}/Alien Romulus (2024).mkv", release_meta, check_filesystem=False) == "-GROUP"
+
+    real_dir = tmp_path / "Alien - Romulus"
+    real_dir.mkdir()
+    assert await get_tag(str(real_dir), Meta(category="MOVIE", title="Alien: Romulus", keep_folder=True, uuid=real_dir.name)) == ""
