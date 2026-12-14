@@ -1,4 +1,9 @@
+# ruff: noqa: S101
+from pathlib import Path
+from unittest.mock import AsyncMock
+
 import pytest
+from torf import Torrent
 
 from src.meta import Meta
 from src.prep_helpers import check_pre_release
@@ -201,7 +206,7 @@ async def test_ulcx_audio_subtitle_mediainfo_rules():
     )
     assert await tracker.get_additional_checks(meta_default_sub_english) is False
 
-    # Forced subtitles for foreign-language parts may stay default on English content
+    # The forced flag does not exempt a track from the personal-release default rule.
     meta_default_forced_sub_english = make_ulcx_meta(
         personalrelease=True,
         language="en",
@@ -215,7 +220,7 @@ async def test_ulcx_audio_subtitle_mediainfo_rules():
             }
         },
     )
-    assert await tracker.get_additional_checks(meta_default_forced_sub_english) is True
+    assert await tracker.get_additional_checks(meta_default_forced_sub_english) is False
 
     # Default subtitles on non-personal English releases are permitted by the SHOULD rule
     meta_default_sub_non_personal = make_ulcx_meta(
@@ -392,10 +397,10 @@ async def test_ulcx_encode_rate_control_identifies_encoder_from_library_alone():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("release_type", ["REMUX", "WEBDL", "WEBRIP"])
-async def test_ulcx_rate_control_rule_only_applies_to_encodes(release_type: str):
+@pytest.mark.parametrize(("release_type", "allowed"), [("REMUX", True), ("WEBDL", True), ("WEBRIP", False)])
+async def test_ulcx_rate_control_rule_applies_to_reencoded_releases(release_type: str, allowed: bool):
     meta = make_ulcx_uhd_encode_meta("x264", x26x_settings("x264", "abr"), type=release_type)
-    assert await make_ulcx().get_additional_checks(meta) is True
+    assert await make_ulcx().get_additional_checks(meta) is allowed
 
 
 class _PromptHelper:
@@ -409,7 +414,7 @@ class _PromptHelper:
 
 
 @pytest.mark.asyncio
-async def test_ulcx_single_pass_encode_can_be_uploaded_anyway_when_attended(monkeypatch: pytest.MonkeyPatch):
+async def test_ulcx_single_pass_encode_cannot_be_overridden_when_attended(monkeypatch: pytest.MonkeyPatch):
     from types import SimpleNamespace
 
     from src import trackerstatus
@@ -418,8 +423,8 @@ async def test_ulcx_single_pass_encode_can_be_uploaded_anyway_when_attended(monk
     helper = _PromptHelper()
     meta = make_ulcx_uhd_encode_meta("x264", x26x_settings("x264", "abr"), unattended=False)
 
-    assert await trackerstatus.TrackerStatusManager({})._run_additional_checks("ULCX", make_ulcx(), meta, helper) is True
-    assert helper.prompted is True
+    assert await trackerstatus.TrackerStatusManager({})._run_additional_checks("ULCX", make_ulcx(), meta, helper) is False
+    assert helper.prompted is False
 
 
 @pytest.mark.asyncio
@@ -433,3 +438,120 @@ async def test_ulcx_single_pass_encode_is_skipped_when_unattended(caplog: pytest
     assert helper.prompted is False
     assert meta.tracker_status["ULCX"]["status_message"]
     assert "single-pass ABR detected" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_list", [None, "empty", [{"name": "NuBz"}, {"name": "LocalBan", "reason": "Site-specific ban"}]])
+async def test_ulcx_group_scope_with_live_list_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_list):
+    from src.trackersetup import TrackerSetup
+
+    tracker = make_ulcx()
+    setup = TrackerSetup(tracker.config)
+    cache = tmp_path / "banned.json"
+    if isinstance(api_list, list):
+        await setup.write_banned_groups_to_file(cache, api_list)
+    monkeypatch.setattr(setup, "get_banned_groups", AsyncMock(return_value=cache if isinstance(api_list, list) else api_list))
+
+    for group in ("EDGE2020", "NuBz", "Ralphy"):
+        assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag=f"-{group}", type="ENCODE")) is True
+        assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag=f"-{group}", type="REMUX")) is False
+    assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag="-QxR")) is True
+    assert await setup.check_banned_group("ULCX", tracker.banned_groups, make_ulcx_meta(tag="-LocalBan")) is isinstance(api_list, list)
+
+
+@pytest.mark.asyncio
+async def test_ulcx_airing_episode_cutoff_and_staff_exception():
+    season = {"season_number": 2, "episodes": [{"episode_number": 6, "episode_type": "finale", "air_date": "2024-11-12"}]}
+    meta = make_ulcx_meta(category="TV", season_int=2, season="S02", episode="E01", tmdb_season_data=season)
+    tracker = make_ulcx()
+    assert await tracker.get_additional_checks(meta) is False
+    meta.description = "ULCX staff approval (4.5.4): Confirmed in ticket 123 for this episode."
+    assert await tracker.get_additional_checks(meta) is True
+    meta.description = ""
+    season["episodes"].append({"episode_number": 7, "episode_type": "standard", "air_date": None})
+    assert await tracker.get_additional_checks(meta) is True
+
+
+def make_torrent(tmp_path: Path, filenames: list[str], *, wrapped: bool = False) -> Torrent:
+    root = tmp_path / "payload"
+    for filename in filenames:
+        file = root / filename
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"payload")
+    torrent = Torrent(path=root if wrapped else root / filenames[0])
+    torrent.generate()
+    return torrent
+
+
+def screenshots() -> str:
+    return "\n".join(f"[url=https://img.example/{i}][img=350]https://img.example/{i}.png[/img][/url]" for i in range(3))
+
+
+def test_ulcx_final_torrent_rules(tmp_path: Path):
+    tracker = make_ulcx()
+    data = {"description": screenshots(), "tmdb": "12345"}
+    meta = make_ulcx_meta(filelist=["Movie.mkv"])
+    torrent = make_torrent(tmp_path / "bare", ["Movie.mkv"])
+    assert tracker.validate_upload_payload(meta, data, torrent.dump()) is None
+    wrapped = make_torrent(tmp_path / "wrapped", ["Movie.mkv"], wrapped=True)
+    assert "single-file" in tracker.validate_upload_payload(meta, data, wrapped.dump())
+    archive = make_torrent(tmp_path / "archive", ["Movie.mkv", "Movie.rar"], wrapped=True)
+    assert "archive" in tracker.validate_upload_payload(meta, data, archive.dump())
+    renamed = make_torrent(tmp_path / "renamed", ["Movie-Edited.mkv"])
+    assert "filenames differ" in tracker.validate_upload_payload(meta, data, renamed.dump())
+
+
+def test_ulcx_av1_comparison_and_personal_encode_log(tmp_path: Path):
+    tracker = make_ulcx()
+    meta = make_ulcx_meta(type="ENCODE", anime=True, video_codec="AV1", personalrelease=True, filelist=["Movie.mkv"])
+    torrent = make_torrent(tmp_path, ["Movie.mkv"])
+    data = {"tmdb": "12345", "description": f"{screenshots()}\nSources: Retail disc\nEncode settings: CRF 20"}
+    assert "video comparison" in tracker.validate_upload_payload(meta, data, torrent.dump())
+    data["description"] += "\n[comparison=Source,Encode]https://img.example/source.png, https://img.example/encode.png[/comparison]"
+    assert "encode log" in tracker.validate_upload_payload(meta, data, torrent.dump())
+    data["description"] += "\n[spoiler=Encode Log][code]SVT-AV1 CRF 20[/code][/spoiler]"
+    assert tracker.validate_upload_payload(meta, data, torrent.dump()) is None
+
+
+def test_ulcx_multi_disc_requires_retail_set_and_rejects_unrelated_files(tmp_path: Path):
+    tracker = make_ulcx()
+    meta = make_ulcx_meta(category="TV", tv_pack=True, is_disc="DVD")
+    data = {"tmdb": "12345", "description": screenshots()}
+    discs = [f"Disc {disc}/VIDEO_TS/{filename}" for disc in (1, 2) for filename in ("VIDEO_TS.IFO", "VTS_01_1.VOB")]
+    torrent = make_torrent(tmp_path / "retail", discs, wrapped=True)
+    assert "retail set" in tracker.validate_upload_payload(meta, data, torrent.dump())
+    data["description"] += "\nRetail set: Original retailer's two-disc set"
+    assert tracker.validate_upload_payload(meta, data, torrent.dump()) is None
+    with_extras = make_torrent(tmp_path / "extras", [*discs, "proof.png"], wrapped=True)
+    assert "outside the VIDEO_TS" in tracker.validate_upload_payload(meta, data, with_extras.dump())
+
+
+@pytest.mark.asyncio
+async def test_ulcx_rejects_final_description_before_http_post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tracker = make_ulcx()
+    meta = make_ulcx_meta(filelist=["Movie.mkv"])
+    torrent_path = tmp_path / "release.torrent"
+    make_torrent(tmp_path, ["Movie.mkv"]).write(torrent_path)
+    monkeypatch.setattr(tracker.common, "get_base_torrent_path", AsyncMock(return_value=torrent_path))
+    monkeypatch.setattr(tracker, "get_upload_payload", AsyncMock(return_value=({"description": "No screenshots", "tmdb": "12345"}, [])))
+    post = AsyncMock(side_effect=AssertionError("ULCX must validate before POST"))
+    monkeypatch.setattr("src.trackers.UNIT3D.httpx.AsyncClient.post", post)
+
+    assert await tracker.upload(meta) is False
+    post.assert_not_called()
+    assert "three distinct" in meta.tracker_status["ULCX"]["status_message"]
+
+
+@pytest.mark.asyncio
+async def test_ulcx_season_pack_blocks_other_type_and_resolution_even_with_dupe_override():
+    from src.slot_rules.models import Verdict
+    from src.slot_rules.registry import evaluate_slots
+    from src.uphelper import UploadHelper
+
+    meta = make_ulcx_meta(category="TV", season="S01", episode="E02", dupe=True)
+    meta["ULCX_title_releases"] = [{"id": "1", "name": "Test Show S01 2160p NF WEB-DL H.265-GRP", "type": "WEB-DL", "res": "2160p"}]
+    config = {"DEFAULT": {"slot_rules": False}, "TRACKERS": {"ULCX": {}}}
+    decision = await evaluate_slots([], meta, "ULCX", config)
+    assert decision is not None and decision.verdict is Verdict.BLOCK
+    is_dupe, _ = await UploadHelper(config).dupe_check([], meta, "ULCX", decision)
+    assert is_dupe

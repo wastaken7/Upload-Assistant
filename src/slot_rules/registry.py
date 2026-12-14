@@ -2,6 +2,7 @@
 """Entry point that turns a tracker's search results into a slot recommendation."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, cast
 
 from src.console import logger
@@ -10,7 +11,7 @@ from src.meta import Meta
 from src.region import get_service
 from src.slot_rules.base import SlotRules
 from src.slot_rules.models import SlotDecision, Verdict
-from src.slot_rules.profile import DISC, ReleaseProfile, group_from_name, profile_from_entry, profile_from_meta
+from src.slot_rules.profile import DISC, HDTV, SD, ReleaseProfile, group_from_name, profile_from_entry, profile_from_meta
 from src.slot_rules.trackers.aither import AitherSlotRules
 from src.slot_rules.trackers.anthelion import AnthelionSlotRules
 from src.slot_rules.trackers.avistaz import AvistaZSlotRules, CinemaZSlotRules, PrivateHDSlotRules
@@ -105,7 +106,8 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
         stored = meta.get(SITE_SLOT_DECISIONS[tracker])
         return stored if slot_rules_apply(meta, config) and isinstance(stored, SlotDecision) else None
     rules_cls = SLOT_RULES.get(tracker)
-    if rules_cls is None or not slot_rules_apply(meta, config):
+    ulcx = tracker == "ULCX" and meta.category in SLOT_CATEGORIES
+    if rules_cls is None or (not ulcx and not slot_rules_apply(meta, config)):
         return None
     # Trackers that search the whole title keep the full list for slot rules.
     title_releases = meta.get(f"{tracker}_title_releases")
@@ -113,8 +115,14 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
         dupes = cast(list[DupeInput], title_releases)
     try:
         upload = profile_from_meta(meta)
-        if upload.kind == DISC:
+        if upload.kind == DISC and not ulcx:
             return None
+        if ulcx:
+            from src.trackers.UNIT3D.ulcx import ULCX
+
+            tracker_config = dict(config)
+            tracker_config.setdefault("TRACKERS", {})
+            upload = replace(upload, internal=ULCX(tracker_config).is_internal_release(meta))
 
         existing: list[ReleaseProfile] = []
         season_packs: list[ReleaseProfile] = []
@@ -136,8 +144,15 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
 
         rules = rules_cls(meta)
         if season_packs and rules.PACK_CLOSES_EPISODES:
-            return rules.decision(Verdict.BLOCK, "A season pack that contains this episode is already on the site.", season_packs)
-        decision = rules.evaluate(upload, existing)
+            if ulcx:
+                from src.trackers.UNIT3D.ulcx import has_staff_approval
+
+                if has_staff_approval(meta, "4.5.4"):
+                    season_packs = []
+            if season_packs:
+                return rules.decision(Verdict.BLOCK, "A season pack that contains this episode is already on the site.", season_packs)
+        # The SDTV exception depends on whether any disc release exists.
+        decision = rules.decide(upload, existing) if ulcx and upload.kind == HDTV and upload.resolution == SD else rules.evaluate(upload, existing)
         # Episodes on the site decide first; a season pack only adds a review when nothing blocks.
         if season_packs and (decision is None or decision.verdict is not Verdict.BLOCK):
             conflicts = [*season_packs, *(profile for profile in existing if decision and profile.entry in decision.conflicts)]

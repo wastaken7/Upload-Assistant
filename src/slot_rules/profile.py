@@ -261,13 +261,13 @@ def group_from_name(name: str) -> str | None:
 
 
 def repack_level(name: str) -> int:
-    match = re.search(r"\b(?:repack|rerip|proper)(\d?)\b", name, re.IGNORECASE)
+    match = re.search(r"\b(?:repack|rerip|proper|re[. -]?issue)(\d?)\b", name, re.IGNORECASE)
     if not match:
         return 0
     return int(match.group(1)) if match.group(1) else 1
 
 
-def _language_code(value: str | None) -> str | None:
+def language_code(value: str | None) -> str | None:
     if not value:
         return None
     text = str(value).strip()
@@ -283,7 +283,7 @@ def _language_code(value: str | None) -> str | None:
 
 
 def _languages(values: Iterable[Any]) -> frozenset[str]:
-    codes = {_language_code(str(value)) for value in values}
+    codes = {language_code(str(value)) for value in values}
     return frozenset(code for code in codes if code)
 
 
@@ -518,7 +518,7 @@ def profile_from_entry(entry: Mapping[str, Any], *, provider: str | None = None,
         audio_channels=mi.audio_channels,
         audio_languages=mi.audio_languages,
         subtitle_languages=mi.subtitle_languages,
-        internal=bool(entry.get("internal")),
+        internal=str(entry.get("internal", "")).strip().lower() in {"1", "true"},
         scene=None,
         repack=repack_level(name),
         hi10p=mi.hi10p or bool(re.search(r"hi10p?", name, re.IGNORECASE)),

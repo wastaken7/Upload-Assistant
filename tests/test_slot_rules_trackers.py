@@ -160,15 +160,14 @@ class TestUlcx:
     def test_missing_bitrate_needs_review(self) -> None:
         assert verdict(self.rules, prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA")) is REVIEW
 
-    def test_bitrate_shown_as_ceiling_is_compact(self) -> None:
-        # MediaInfo shows 12 040 kb/s as "12.0 Mb/s", which is still the Compact tier.
+    def test_compact_bitrate_ceiling(self) -> None:
         transparent = prof(f"{T}.1080p.BluRay.DTS.x264-NOGRPB", media_info=mediainfo(bitrate="20.0 Mb/s"))
-        for kbps in (12_040, 12_000):
+        for kbps in (11_999, 12_000):
             upload = replace(prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), video_bitrate_kbps=kbps)
             assert verdict(self.rules, upload, transparent) is ALLOW
-        upload = replace(prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), video_bitrate_kbps=12_050)
+        upload = replace(prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), video_bitrate_kbps=12_001)
         assert verdict(self.rules, upload, transparent) is BLOCK
-        upload_2160p = replace(prof(f"{T}.2160p.BluRay.DD5.1.x265-NOGRPA"), video_bitrate_kbps=18_049, hdr=frozenset())
+        upload_2160p = replace(prof(f"{T}.2160p.BluRay.DD5.1.x265-NOGRPA"), video_bitrate_kbps=18_000, hdr=frozenset())
         transparent_2160p = prof(f"{T}.2160p.BluRay.DTS.x265-NOGRPB", media_info=mediainfo(bitrate="30.0 Mb/s"))
         assert verdict(self.rules, upload_2160p, transparent_2160p) is ALLOW
 
@@ -183,6 +182,21 @@ class TestUlcx:
         upload = prof(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.DV.HDR.H.265-NOGRPA")
         assert verdict(self.rules, upload, prof(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.HDR10+.H.265-NOGRPB")) is ALLOW
         assert verdict(self.rules, upload, prof(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.DV.HDR10+.H.265-NOGRPB")) is BLOCK
+
+    def test_internal_protection(self) -> None:
+        upload = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPA")
+        external = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPB", internal="0")
+        internal = replace(external, internal=True)
+        assert verdict(self.rules, replace(upload, internal=True), external) is ALLOW
+        assert verdict(self.rules, upload, internal) is BLOCK
+        assert verdict(self.rules, replace(upload, internal=True), internal) is REVIEW
+
+    def test_webdl_codec_only_change_needs_review(self) -> None:
+        upload = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPA")
+        same_provider = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.265-GRPB")
+        other_provider = prof(f"{T}.1080p.NF.WEB-DL.DDP5.1.H.265-GRPB")
+        assert verdict(self.rules, upload, same_provider) is REVIEW
+        assert verdict(self.rules, upload, other_provider) is ALLOW
 
 
 class TestLuminarr:

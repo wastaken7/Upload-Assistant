@@ -91,7 +91,12 @@ async def recheck_dupes_after_wait(meta: Meta, config: dict[str, Any], tracker_n
         # the basic result in unattended ones. Nobody may be present after a wait,
         # so a conflict that would have been asked about skips the upload instead.
         interactive = (not meta.unattended or meta.unattended_confirm) and not meta.ask_dupe
-        if slot_decision is not None and slot_decision.verdict is Verdict.REVIEW and slot_decision.conflicts and meta.dupe is False and interactive:
+        if (
+            slot_decision is not None
+            and slot_decision.verdict is Verdict.REVIEW
+            and slot_decision.conflicts
+            and (tracker_name == "ULCX" or (meta.dupe is False and interactive))
+        ):
             logger.info(f"[red]{tracker_name}: a release that needs a slot review appeared during the wait. Automatically skipping upload.[/red]")
             return False
         return True

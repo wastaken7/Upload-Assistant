@@ -51,7 +51,7 @@ class TrackerStatusManager:
         self.trackers_config = cast(Mapping[str, Mapping[str, Any]], config.get("TRACKERS", {}))
 
     async def _run_additional_checks(self, tracker_name: str, tracker: Any, meta: Meta, helper: Any) -> bool:
-        """Run tracker checks and let an attended user override a failed check.
+        """Run tracker checks and allow an attended override where the tracker permits it.
 
         Tracker checks deliberately remain responsible for validating tracker rules
         and explaining failures.  The upload decision belongs here so every
@@ -62,7 +62,7 @@ class TrackerStatusManager:
         if result:
             return True
 
-        if is_interactive(meta) and not sys.stdin.closed:
+        if not getattr(tracker, "strict_upload_checks", False) and is_interactive(meta) and not sys.stdin.closed:
             try:
                 with webui_events.prompt_context(
                     tracker=tracker_name,
@@ -84,7 +84,7 @@ class TrackerStatusManager:
         """Let an attended user continue when a tracker's duplicate search fails."""
         message = f"Error searching for duplicates on {tracker_name}: {error}"
         logger.info(f"[bold red]{message}[/bold red]")
-        if meta.get("unattended", False):
+        if tracker_name == "ULCX" or meta.get("unattended", False):
             return False
         try:
             with webui_events.prompt_context(kind="tracker_checks", tracker=tracker_name, check_messages=[message]):
@@ -325,6 +325,8 @@ class TrackerStatusManager:
                         if is_dupe:
                             local_tracker_status["dupe"] = True
                             local_tracker_status["dupe_count"] = len(dupes)
+                            if message := local_meta.tracker_status[tracker_name].get("status_message"):
+                                local_tracker_status["status_message"] = message
 
                         cross_seed_key = f"{tracker_name}_cross_seed"
                         cross_seed_value = local_meta.get(cross_seed_key) if cross_seed_key in local_meta else None
