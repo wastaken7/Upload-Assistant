@@ -511,6 +511,8 @@ class TrackerSetup:
                 # Keep checking against the tracker's built-in list.
                 logger.info(f"[bold yellow]Failed to load banned groups for '{tracker}', using the built-in list.")
 
+            built_in_groups = list(banned_group_list)
+
             # Load the banned groups from the file
             try:
                 if file_path:
@@ -525,6 +527,11 @@ class TrackerSetup:
                         banned_group_list = with_reasons
                     elif banned_groups:
                         banned_group_list = banned_groups.split(", ")
+
+                    if tracker.upper() == "LUMINARR":
+                        # The synced TRaSH list misses groups that the site bans, so check the built-in list too.
+                        synced = {str(item[0] if isinstance(item, list) else item).lower() for item in banned_group_list}
+                        banned_group_list = [*banned_group_list, *(group for group in built_in_groups if str(group).lower() not in synced)]
 
             except (FileNotFoundError, json.JSONDecodeError) as e:
                 problem = "not found" if isinstance(e, FileNotFoundError) else "could not be parsed"
