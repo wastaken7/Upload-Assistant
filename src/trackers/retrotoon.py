@@ -108,8 +108,8 @@ class RetroToon:
         data: dict[str, Any] = {"name": await self.get_name(meta), "type": self._category(meta)}
         if meta.anon or self.settings.get("anon"):
             data["ano"] = "1"
-        if tmdb := meta.tmdb_id or meta.tmdb:
-            data["tmdb_id"] = str(tmdb)
+        if (tmdb := meta.tmdb_id or meta.tmdb) and meta.category in self.supported_categories:
+            data["tmdb_id"] = f"{meta.category.lower()}/{tmdb}"
         imdb = str(meta.imdb_tt or meta.imdb or meta.imdb_id or "").removeprefix("tt")
         if imdb.isdecimal() and int(imdb):
             data["imdb_id"] = f"tt{imdb.zfill(7)}"
@@ -119,7 +119,7 @@ class RetroToon:
         fields = {
             "name": payload_preview.text("Name"),
             "type": payload_preview.choice("Category", self.categories),
-            "tmdb_id": payload_preview.text("TMDB ID", numeric=True),
+            "tmdb_id": payload_preview.text("TMDB ID"),
             "imdb_id": payload_preview.text("IMDb ID"),
             "ano": payload_preview.flag("Anonymous", off=None),
         }
@@ -148,14 +148,12 @@ class RetroToon:
             await output.write(description)
         return description
 
-    async def _search(self, title: str, *, season: int = 0, episode: int = 0) -> list[dict[str, Any]]:
+    async def _search(self, title: str, *, season: int = 0) -> list[dict[str, Any]]:
         if not self.passkey or not title.strip():
             raise RuntimeError("RetroToon search requires a torrent/RSS passkey and title.")
         params = {"api_token": self.passkey, "name": title.replace(".", " ").strip(), "perPage": "100"}
         if season > 0:
             params["seasonNumber"] = str(season)
-            if episode > 0:
-                params["episodeNumber"] = str(episode)
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 response = await client.get(self.search_url, params=params)
@@ -189,7 +187,6 @@ class RetroToon:
         rows = await self._search(
             meta.title or meta.original_title or "",
             season=meta.season_int if meta.category == "TV" else 0,
-            episode=meta.episode_int if not meta.tv_pack else 0,
         )
         return [
             {

@@ -101,6 +101,8 @@ async def test_preview_and_animation_checks(transport, release, category, anime,
     preview = await tracker.get_payload_preview(release)
     assert preview.name == release.name
     assert preview.find("type").value == expected
+    tmdb_field = preview.find("tmdb_id")
+    assert tmdb_field.value == f"{category.lower()}/123" and not tmdb_field.numeric
     assert not requests
     assert "test-upload" not in repr(preview) and "test-search" not in repr(preview)
 
@@ -219,8 +221,6 @@ async def test_search(transport, release, category, pack):
     params = {"name": "Fictional Film", "api_token": "test-search", "perPage": "100"}
     if category == "TV":
         params["seasonNumber"] = "1"
-        if not pack:
-            params["episodeNumber"] = "3"
     assert dict(requests[0].url.params) == params
     assert results == [{"name": "Fictional Film", "size": 42000, "files": [], "file_count": 3, "id": "35", "link": DETAILS}]
 
@@ -281,7 +281,7 @@ async def test_upload_and_verify_published_torrent(transport, release, tmp_path)
             assert parts["name"] == [b"Edited title"]
             assert parts["type"] == [b"6"]
             assert parts["ano"] == [b"1"]
-            assert parts["tmdb_id"] == [b"123"] and parts["imdb_id"] == [b"tt0000456"]
+            assert parts["tmdb_id"] == [b"movie/123"] and parts["imdb_id"] == [b"tt0000456"]
             assert parts["mediainfo"] == [b"Video info"]
             assert parts["screenshots[]"] == [b"a.png", b"b.png"]
             assert b"Sample synopsis" in parts["descr"][0] and b"French" in parts["descr"][0]
