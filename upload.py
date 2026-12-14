@@ -1686,13 +1686,13 @@ async def _process_meta_screens(
             needs_shared_image_host = any(
                 tracker != "PEERGARDEN" and (tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images) for tracker in meta.trackers
             )
+            # Skipping screenshot capture leaves no newly captured frames to host,
+            # so skip the capture-dependent upload loop (and minimum-upload cutoff)
+            # while still keeping any existing/reused images and reviewed uploads.
+            needs_captured_image_host = needs_shared_image_host and not meta.skip_screens and len(meta.image_list) < cutoff
             needs_review_image_host = "PEERGARDEN" in meta.trackers and bool(reviewed_uploads)
-            if (
-                (needs_shared_image_host or needs_review_image_host)
-                and (len(meta.image_list) < cutoff or reviewed_uploads)
-                and meta.skip_imghost_upload is False
-                and meta.category not in ("GAME", "MUSIC")
-            ):
+            needs_reviewed_upload_host = bool(reviewed_uploads) and (needs_shared_image_host or needs_review_image_host)
+            if (needs_captured_image_host or needs_reviewed_upload_host) and meta.skip_imghost_upload is False and meta.category not in ("GAME", "MUSIC"):
                 # Validate and (if needed) rehost images to tracker-approved hosts before uploading any new screenshots.
                 trackers_with_image_host_requirements = {
                     "BEYONDHD",
@@ -1854,7 +1854,7 @@ async def _process_meta_screens(
                         f"[cyan]Image host debug: pre-upload_screens meta.imghost={meta.imghost} image_list={len(image_list_for_debug)} cutoff={meta.cutoff} screens={meta.screens}[/cyan]"
                     )
                 try:
-                    if needs_shared_image_host:
+                    if needs_captured_image_host:
                         return_dict: dict[str, Any] = {}
                         default_cfg_obj = config.get("DEFAULT", {})
                         default_cfg = cast(dict[str, Any], default_cfg_obj) if isinstance(default_cfg_obj, dict) else {}

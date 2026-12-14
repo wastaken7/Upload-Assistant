@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+import aiofiles
 import pytest
 
 import src.takescreens as takescreens
+import upload
 from src.args import Args
 from src.meta import Meta
 from src.takescreens import TakeScreensManager
@@ -108,3 +111,92 @@ def test_capture_runs_when_not_skipped(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert result == ["shot.png"]
     assert calls == [1]
+
+
+def _setup_process_screens(monkeypatch: pytest.MonkeyPatch, hosting: AsyncMock) -> None:
+    config: dict[str, Any] = {"DEFAULT": {"img_host_1": "ptscreens", "min_successful_image_uploads": 3}, "TRACKERS": {"AITHER": {}}}
+    monkeypatch.setattr(upload, "aiofiles", aiofiles, raising=False)
+    monkeypatch.setattr(upload, "config", config)
+    monkeypatch.setattr(upload, "takescreens_manager", TakeScreensManager(config), raising=False)
+    monkeypatch.setattr(upload, "uploadscreens_manager", SimpleNamespace(upload_screens=hosting), raising=False)
+    monkeypatch.setattr(upload, "write_meta_file", AsyncMock())
+    monkeypatch.setattr(upload, "_publish_webui_preview_target", Mock())
+    monkeypatch.setattr(upload.cleanup_manager, "reset_terminal", Mock())
+
+
+def test_standalone_skip_screens_skips_image_hosting_and_cutoff_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _forbid_capture(monkeypatch)
+    hosting = AsyncMock()
+    _setup_process_screens(monkeypatch, hosting)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="release",
+        path=str(tmp_path / "Example.Movie.2020.1080p.BluRay.x264-GROUP.mkv"),
+        category="MOVIE",
+        trackers=["AITHER"],
+        screens=6,
+        cutoff=6,
+        skip_screens=True,
+        skip_imghost_upload=False,
+        image_list=[],
+    )
+
+    result = asyncio.run(upload._process_meta_screens(meta, str(meta.path), "Example.Movie", "", None, str(tmp_path)))
+
+    assert result is True
+    hosting.assert_not_awaited()
+    assert meta.image_list == []
+    assert meta.screens == 6
+
+
+def test_standalone_skip_screens_preserves_existing_images_below_cutoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _forbid_capture(monkeypatch)
+    hosting = AsyncMock()
+    _setup_process_screens(monkeypatch, hosting)
+    (tmp_path / "tmp" / "release").mkdir(parents=True)
+    reused = [{"img_url": "https://images.example/1.png", "raw_url": "https://images.example/1.png", "web_url": "https://images.example/1"}]
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="release",
+        path=str(tmp_path / "Example.Movie.2020.1080p.BluRay.x264-GROUP.mkv"),
+        category="MOVIE",
+        trackers=["AITHER"],
+        screens=6,
+        cutoff=6,
+        skip_screens=True,
+        skip_imghost_upload=False,
+        image_list=list(reused),
+    )
+
+    result = asyncio.run(upload._process_meta_screens(meta, str(meta.path), "Example.Movie", "", None, str(tmp_path)))
+
+    assert result is True
+    hosting.assert_not_awaited()
+    assert meta.image_list == reused
+    assert meta.screens == 6
+
+
+def test_normal_run_still_enforces_cutoff_and_min_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(takescreens, "screenshots", AsyncMock(return_value=[]))
+    hosting = AsyncMock(return_value=([], 0))
+    _setup_process_screens(monkeypatch, hosting)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="release",
+        path=str(tmp_path / "Example.Movie.2020.1080p.BluRay.x264-GROUP.mkv"),
+        category="MOVIE",
+        trackers=["AITHER"],
+        screens=6,
+        cutoff=6,
+        skip_screens=False,
+        skip_imghost_upload=False,
+        image_list=[],
+    )
+
+    with pytest.raises(Exception, match=r"Minimum of 3 successful image uploads required, but only 0 were uploaded\."):
+        asyncio.run(upload._process_meta_screens(meta, str(meta.path), "Example.Movie", "", None, str(tmp_path)))
+
+    hosting.assert_awaited_once()
