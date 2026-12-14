@@ -478,8 +478,6 @@ class QbittorrentClientMixin:
         qbt_client: qbittorrentapi.Client,
         infohash: str,
         add_kwargs: dict[str, Any],
-        *,
-        strict: bool = False,
     ) -> None:
         add_attempt = 0
 
@@ -496,14 +494,10 @@ class QbittorrentClientMixin:
             try:
                 result = await asyncio.to_thread(qbt_client.torrents_add, **add_kwargs)
                 if add_failed(result):
-                    if strict:
-                        raise qbittorrentapi.APIError("qBittorrent rejected the add.")
                     torrents = await asyncio.to_thread(qbt_client.torrents_info, torrent_hashes=infohash)
                     if not torrents:
                         raise qbittorrentapi.APIError("qBittorrent returned 'Fails.' when adding torrent")
             except qbittorrentapi.Conflict409Error:
-                if strict:
-                    raise
                 logger.info("[yellow]Torrent already exists in qBittorrent.")
                 return
 

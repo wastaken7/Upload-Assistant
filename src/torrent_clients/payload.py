@@ -253,6 +253,8 @@ async def verify_add(target: Target, torrent: Torrent, save: str, layout: str, c
                     # Keep waiting behind other HDD checks without polling the
                     # whole queue on every exact-hash refresh.
                     next_probe = elapsed + 60
+            else:
+                raise RouteHold("Unexpected client state for an incomplete torrent. Check the torrent in the client.")
         elif elapsed >= 60:
             break
         await asyncio.sleep(delay)

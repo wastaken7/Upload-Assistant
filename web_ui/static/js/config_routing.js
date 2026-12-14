@@ -630,7 +630,7 @@
                   native(id)
                     ? found
                       ? !found.instances[id]
-                      : !url || !Object.keys(instances[id].types).length
+                      : !url || !Object.keys(instances[id]?.types || {}).length
                     : pendingRemoval(id) || !draft.named.includes(id)
                 }
                 types={draft.types}

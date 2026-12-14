@@ -158,9 +158,13 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         inject_clients: list[str] = []
         requested_clients = meta.requested_clients()
         routing = self.config.get("TORRENT_ROUTING", {})
-        automatic = routing.get("enabled", False)
         if meta.client_disabled():
             return
+        if not isinstance(routing, dict):
+            webui_events.routing_hold(tracker, "automatic", "Invalid routing settings.")
+            logger.info("[yellow]Torrent injection held. Invalid routing settings.")
+            return
+        automatic = routing.get("enabled", False)
         if not requested_clients and not automatic and snapshot(meta).is_file():
             webui_events.routing_hold(tracker, "automatic", "Saved routing is disabled.")
             logger.info("[yellow]Injection held. The saved route is disabled. Select a client explicitly.")

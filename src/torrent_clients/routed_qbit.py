@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import httpx
-import qbittorrentapi
+import requests
 from torf import Torrent
 
-from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin, _RetryableProxyResponseError
+from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin, add_failed
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold, torrent_endpoint
 
 
@@ -88,18 +88,27 @@ class Target:
         if self.native:
             await self.native.add(self.root, data, {"torrent": submission.file})
             return
+        data.update(stopped="true", seedMode=data["skip_checking"])
+        files = {"torrents": submission.file}
+        # The journal owns retries. Even qbittorrentapi.torrents_add can replay a
+        # timed-out POST internally, so use its authenticated session directly.
         try:
             if self.access and self.access.session:
-                data.update(stopped="true", seedMode=data["skip_checking"])
-                await self.clients._add_torrent_via_proxy(self.access.session, self.access.proxy_url, torrent.infohash, data, {"torrents": submission.file})
+                response = await self.access.session.post(
+                    self.access.proxy_url + "/api/v2/torrents/add", data=data, files=files, timeout=httpx.Timeout(75, connect=12), follow_redirects=False
+                )
             elif self.access and self.access.qbt_client:
-                await self.clients._add_torrent_direct(self.access.qbt_client, torrent.infohash, dict(submission.direct(), useDownloadPath="false"), strict=True)
+                qbt = self.access.qbt_client
+                url = qbt._url.build("torrents", "add")
+                response = await asyncio.to_thread(qbt._session.post, url, data=data, files=files, timeout=(12, 75), allow_redirects=False)
             else:
                 raise RouteHold("Destination unavailable.")
-        except TimeoutError, httpx.HTTPError, qbittorrentapi.APIConnectionError, _RetryableProxyResponseError:
+        except TimeoutError, httpx.HTTPError, requests.RequestException:
             raise AmbiguousAdd("Lost the client add response. Verify the torrent by hash.") from None
-        except Exception:
-            raise RouteHold("qBittorrent did not accept the stopped torrent.") from None
+        if response.status_code == 408 or response.status_code >= 500:
+            raise AmbiguousAdd("Client did not confirm the stopped add. Verify the torrent by hash.")
+        if response.status_code != 200 or add_failed(response.text):
+            raise RouteHold("qBittorrent did not accept the stopped torrent.")
 
     async def action(self, infohash: str, *, recheck: bool = False, super_seed: bool = False) -> None:
         if self.native:

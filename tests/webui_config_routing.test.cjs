@@ -158,6 +158,16 @@ test("editing an address preserves an explicitly typed key and clearing it retir
   assert.deepEqual(Object.keys(calls.at(-1).instances), ["direct"]);
   assert.ok(!calls.at(-1).api_key);
 });
+test("a Qui ID without a saved card renders before discovery", async () => {
+  const { root, calls } = await render({ named: ["qui:2"], instances: {} });
+  assert.match(text(root), /qui:2/);
+  assert.match(text(root), /Refresh to check/);
+  assert.deepEqual(
+    calls.map((call) => call.action),
+    ["load"],
+  );
+});
+
 test("missing cards can be removed, and invalid settings have an explicit reset", async () => {
   const { root } = await render({ instances: { retired: { types: {} } } });
   await click(root, "Remove card");

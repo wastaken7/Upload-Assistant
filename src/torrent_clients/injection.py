@@ -85,7 +85,8 @@ def update_snapshot(meta: Meta, policy: str | None, change: Callable[[dict[str, 
 
 
 def prepare_routing(config: dict[str, Any], meta: Meta) -> None:
-    if not config.get("TORRENT_ROUTING", {}).get("enabled") or meta.client_disabled() or meta.no_seed:
+    settings = config.get("TORRENT_ROUTING")
+    if not isinstance(settings, dict) or not settings.get("enabled") or meta.client_disabled() or meta.no_seed:
         return
     path = Path(meta.base_dir) / "data" / "config.py"
     if path not in _loaded:

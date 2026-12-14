@@ -516,6 +516,20 @@ def test_routing_named_rename_and_delete(redaction_config):
     assert _call("/api/config_remove_subsection", config_routes.config_remove_subsection, {"path": ["TORRENT_CLIENTS", "films"]})[1] == 409
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_only_referenced_client_deletions_are_blocked(redaction_config, native):
+    name = "qui:1" if native else "qbittorrent"
+    draft = {"enabled": False, "instances": {name: {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+
+    def remove(*parts):
+        return _call("/api/config_remove_subsection", config_routes.config_remove_subsection, {"path": ["TORRENT_CLIENTS", *parts]})[1]
+
+    assert remove("qbittorrent", "qbit_port") == 200
+    assert "qbit_port" not in redaction_config.read_text(encoding="utf-8")
+    assert remove() == (200 if native else 409)
+
+
 def test_routing_credential_audit_and_editor_only(redaction_config, monkeypatch):
     audit = MagicMock()
     monkeypatch.setattr(webui_security, "_write_audit_log", audit)

@@ -470,7 +470,7 @@ def config_remove_subsection():
         if path[0] == "TORRENT_CLIENTS":
             routing = _as_dict(_parse_config_source(source).get("TORRENT_ROUTING")) or {}
             cards = _as_dict(routing.get("instances")) or {}
-            if cards and (len(path) == 1 or path[1] in cards):
+            if (len(path) == 1 and any(not name.startswith("qui:") for name in cards)) or (len(path) == 2 and path[1] in cards):
                 return jsonify({"success": False, "error": "Remove the routing card before deleting this client."}), 409
         updated = _remove_config_key_in_source(source, path)
         if updated == source:
