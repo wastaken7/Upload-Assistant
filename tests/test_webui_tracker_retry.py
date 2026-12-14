@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import web_ui.context as webui_context
 import web_ui.paths as webui_paths
 import web_ui.processes as webui_processes
 import web_ui.security as webui_security
@@ -518,3 +519,50 @@ def test_retry_replace_client_still_requires_failed_tracker(harness, monkeypatch
     assert submit("FAKE", "qui:0").status_code == 400
     assert submit("FAKE", selection).status_code == 200
     assert launches[-1][0][3:] == [release, "--debug", "--client", selection, "--trackers", "FAKE", "--trackers-pass", "1"]
+
+
+def test_retry_accepts_example_client_referenced_only_in_routing(harness, tmp_path, monkeypatch) -> None:
+    example = {
+        "DEFAULT": {"default_torrent_client": "none"},
+        "TORRENT_CLIENTS": {
+            "qbittorrent": {"torrent_client": "qbit", "qbit_url": "http://127.0.0.1", "qbit_port": "8080"},
+            "qbittorrent_unused": {"torrent_client": "qbit", "qbit_url": "http://127.0.0.1", "qbit_port": "8080"},
+            "rtorrent": {"torrent_client": "rtorrent", "rtorrent_url": "http://127.0.0.1"},
+        },
+    }
+    user = {
+        **example,
+        "TORRENT_ROUTING": {
+            "enabled": True,
+            "url": "https://qui.invalid",
+            "api_key": "fixture",
+            "instances": {
+                "qbittorrent": {"types": {"TV": {}}},
+                "qui:7": {"types": {"MOVIE": {}}},
+            },
+        },
+    }
+    code_dir = tmp_path / "code"
+    state_dir = tmp_path / "state"
+    (code_dir / "data").mkdir(parents=True)
+    (state_dir / "data").mkdir(parents=True)
+    (code_dir / "data" / "example_config.py").write_text(f"config = {example!r}\n", encoding="utf-8")
+    (state_dir / "data" / "config.py").write_text(f"config = {user!r}\n", encoding="utf-8")
+    monkeypatch.setattr(webui_context, "CODE_DIR", code_dir)
+    monkeypatch.setattr(webui_context, "STATE_DIR", state_dir)
+
+    release, launches, finished_run = harness
+    finished_run("routing-example", "--debug", ("FAKE", "failed"))
+    app = server.app.test_client()
+
+    def submit(client: str):
+        return app.post("/api/session_retry", json={"session_id": "routing-example", "trackers": ["FAKE"], "client": client})
+
+    for unused in ("qbittorrent_unused", "rtorrent"):
+        rejected = submit(unused)
+        assert rejected.status_code == 400
+        assert rejected.get_json() == {"error": "Invalid retry client", "success": False}
+
+    accepted = submit("qbittorrent")
+    assert accepted.status_code == 200, accepted.get_json()
+    assert launches[-1][0][3:] == [release, "--debug", "--client", "qbittorrent", "--trackers", "FAKE", "--trackers-pass", "1"]

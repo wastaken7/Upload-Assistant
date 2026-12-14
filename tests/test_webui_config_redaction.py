@@ -604,7 +604,10 @@ def test_discovery_timeout_has_retry_message(redaction_config, monkeypatch):
 
 
 def test_routing_card_keeps_referenced_example_client_visible(redaction_config):
-    redaction_config.write_text(f"config = {EXAMPLE!r}\n", encoding="utf-8")
+    example_with_unused = json.loads(json.dumps(EXAMPLE))
+    example_with_unused["TORRENT_CLIENTS"]["qbittorrent_unused"] = dict(example_with_unused["TORRENT_CLIENTS"]["qbittorrent"])
+    (webui_context.CODE_DIR / "data" / "example_config.py").write_text(f"config = {example_with_unused!r}\n", encoding="utf-8")
+    redaction_config.write_text(f"config = {example_with_unused!r}\n", encoding="utf-8")
 
     def named():
         body, status = _call("/api/config_routing", config_routes.config_routing, {"action": "load"})
