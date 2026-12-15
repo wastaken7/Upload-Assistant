@@ -686,7 +686,11 @@ def test_routing_hold_preserves_literal_client_name(gui_env, capsys):
 
 def test_preflight_failure_offers_only_literal_unredacted_client_choices(gui_env, capsys):
     webui_events.begin_item("/media/Movie.mkv", 1, 1)
-    webui_events.tracker_result("TEST", "failed", message=r"Owner \[red]", retry_clients=["[red]", "qui:9", "a" * 100])
+    webui_events.tracker_result("TEST", "failed", message="Owner [red]", retry_clients=["[red]", "qui:9", "a" * 100])
     result = _events(capsys.readouterr().out)[-1]
     assert result["retry_clients"] == ["[red]", "qui:9"]
     assert result["message"] == "Owner [red]"
+    status = {"upload_success": False, "status_message": "Owner [red]", "retry_clients": ["[red]", "qui:9"]}
+    webui_events.publish_tracker_statuses({"TEST": status}, final=True)
+    final = _events(capsys.readouterr().out)[-1]
+    assert final["message"] == result["message"] and final["retry_clients"] == result["retry_clients"]

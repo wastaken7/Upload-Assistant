@@ -1696,6 +1696,56 @@ async def test_preflight_bypasses_nonautomatic_jobs(job, server, routing_upload,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remove_settings", [False, True])
+async def test_disabled_after_prep_holds_automatic_retry_before_post(job, server, routing_upload, remove_settings):
+    clients, meta, _ = job
+    run, upload, add, results = routing_upload
+    prepare_routing(clients.config, meta)
+    saved = snapshot(meta).read_bytes()
+    if remove_settings:
+        del clients.config["TORRENT_ROUTING"]
+    else:
+        clients.config["TORRENT_ROUTING"]["enabled"] = False
+    await run("ONE", "TWO")
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert not server.queries and not server.posts
+    assert snapshot(meta).read_bytes() == saved
+    assert results.call_count == 2
+    for call in results.call_args_list:
+        assert call.args[1] == "failed" and "disabled" in call.kwargs["message"]
+        assert call.kwargs["retry_clients"] == []
+    meta.client = "Movies"
+    clients.config["TORRENT_CLIENTS"] = {"Movies": {"torrent_client": "qbit"}}
+    await run("ONE")
+    upload.assert_awaited_once()
+    add.assert_awaited_once_with(meta, "ONE")
+
+
+@pytest.mark.parametrize("enabled", [True, False, "yes", 1, None])
+def test_retry_choices_require_enabled_native_routing(job, enabled):
+    from src.torrent_clients.routing import retry_clients
+
+    config = job[0].config
+    config["TORRENT_CLIENTS"] = {"Movies": {"torrent_client": "qbit"}}
+    config["TORRENT_ROUTING"]["instances"]["Movies"] = {"types": {}}
+    config["TORRENT_ROUTING"]["enabled"] = enabled
+    expected = ["qui:7", "Movies"] if enabled is True else ["Movies"]
+    assert retry_clients(config, "TEST") == expected
+
+
+@pytest.mark.asyncio
+async def test_preflight_plain_status_preserves_brackets(job, routing_upload):
+    run, upload, _, results = routing_upload
+    with patch("src.trackerhandle.preflight_uploads", return_value={"TEST": "Already on my [box]."}):
+        await run("TEST")
+    upload.assert_not_awaited()
+    message = job[1].tracker_status["TEST"]["status_message"]
+    assert message == "Upload held before posting. Already on my [box]."
+    assert results.call_args.kwargs["message"] == message
+
+
+@pytest.mark.asyncio
 async def test_preflight_anime_fallback_and_exclusions(job, server, routing_upload):
     clients, meta, _ = job
     run, upload, add, results = routing_upload

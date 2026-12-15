@@ -214,6 +214,8 @@ def retry_clients(config: dict[str, Any], tracker: str) -> list[str]:
     for name in cards:
         if not isinstance(name, str) or name.startswith("-") or name.casefold() == "none" or name != client_label(name):
             continue
+        if name.startswith("qui:") and settings.get("enabled") is not True:
+            continue
         try:
             check_destination(config, name, "", tracker, False)
         except RouteHold:

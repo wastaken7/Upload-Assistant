@@ -24,7 +24,7 @@ from src.rehostimages import ImageHostPolicy, check_tracker_image_hosts, has_res
 from src.slot_rules.models import Verdict
 from src.slot_rules.registry import evaluate_slots
 from src.stats import exception_error_reason, record_event_async
-from src.torrent_clients.injection import preflight_uploads
+from src.torrent_clients.injection import preflight_uploads, snapshot
 from src.torrent_clients.routing import retry_clients
 from src.torrent_provision import provision_tracker_torrents
 from src.trackers.GAZELLE.passthepopcorn import PassThePopcorn
@@ -163,7 +163,7 @@ async def process_trackers(
         default=0,
     )
 
-    def publish_tracker_result(tracker: str, tracker_class: Any, status: Mapping[str, Any], is_success: bool, *, choices: list[str] | None = None) -> None:
+    def publish_tracker_result(tracker: str, tracker_class: Any, status: Mapping[str, Any], is_success: bool) -> None:
         """Send the result to the Web UI's GUI mode and the upload history, whatever the terminal print settings are."""
         duration = meta.get(f"{tracker}_upload_duration")
         duration_value = float(duration) if isinstance(duration, (int, float)) else None
@@ -176,7 +176,7 @@ async def process_trackers(
                 torrent_id=status.get("torrent_id"),
                 message=status.get("status_message"),
                 duration=duration_value,
-                retry_clients=choices,
+                retry_clients=status.get("retry_clients"),
             )
             return
         link = status.get("torrent_link")
@@ -472,15 +472,19 @@ async def process_trackers(
 
     routing = config.get("TORRENT_ROUTING", {})
     automatic = not _is_str_dict(routing) or routing.get("enabled", False)
-    if automatic and not (meta.debug or meta.no_seed or meta.client_disabled() or meta.requested_clients()):
+    # A prepared release with saved routing cannot silently fall back to legacy injection.
+    if not (meta.debug or meta.no_seed or meta.client_disabled() or meta.requested_clients()) and (automatic or snapshot(meta).is_file()):
         pending = [name for name in torrent_targets if meta.tracker_status.get(name, {}).get("upload") and not getattr(tracker_class_map.get(name), "is_usenet", False)]
         if pending:
-            held = await preflight_uploads(client, meta, pending)
+            if automatic:
+                held = await preflight_uploads(client, meta, pending)
+            else:
+                held = dict.fromkeys(pending, "Saved routing is disabled. Select a client explicitly.")
             for name, reason in held.items():
                 message = f"Upload held before posting. {reason}"
                 status = meta.tracker_status[name]
-                status.update(upload_success=False, status_message=escape(message))
-                publish_tracker_result(name, None, status, False, choices=retry_clients(config, name))
+                status.update(upload_success=False, status_message=message, retry_clients=retry_clients(config, name))
+                publish_tracker_result(name, None, status, False)
                 logger.info(f"[yellow]{escape(name)}: {escape(message)}[/yellow]", extra={"ua_gui": False})
             upload_trackers = [tracker for tracker in upload_trackers if tracker not in held]
 
