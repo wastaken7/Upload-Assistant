@@ -1615,6 +1615,31 @@ async def test_explicit_retry_checks_live_destination_before_post(job, server, r
 
 
 @pytest.mark.asyncio
+async def test_explicit_retry_rechecks_qui_if_destination_goes_offline_after_preflight(job, server, routing_upload):
+    clients, meta, _ = job
+    run, upload, add, _ = routing_upload
+    meta.client = "qui:7"
+
+    def accept_upload(_meta):
+        # Preflight just cached a healthy instance. Simulate a disconnect
+        # while the tracker accepts the upload, before client injection.
+        server.instances[0]["connected"] = False
+        return True
+
+    upload.side_effect = accept_upload
+    add.side_effect = Clients.add_to_client.__get__(clients)
+    with patch("src.clients.record_event_async", new=AsyncMock()), patch("src.clients.webui_events.routing_hold") as hold:
+        await run("TEST")
+    upload.assert_awaited_once()
+    add.assert_awaited_once()
+    assert meta.tracker_status["TEST"]["upload_success"] is True
+    assert not server.posts
+    assert not json.loads(snapshot(meta).read_bytes()).get("intents")
+    hold.assert_called_once()
+    assert "offline" in hold.call_args.args[2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("linking", ["hardlink", "symlink"])
 async def test_preflight_checks_link_conflicts_without_writing(job, server, routing_upload, linking):
     clients, meta, torrent = job

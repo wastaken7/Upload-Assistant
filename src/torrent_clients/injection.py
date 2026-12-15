@@ -471,7 +471,7 @@ async def inject(
         except ConfigSyncError:
             raise RouteHold("This torrent is already being verified. Retry later.") from None
         state = await asyncio.to_thread(update_snapshot, meta, policy)
-        targets = await connections(stack, clients, candidates(config, meta, payload, requested))
+        targets = await connections(stack, clients, candidates(config, meta, payload, requested), cached=not requested)
         name, media, rows, sources = await inspect_route(targets, config, meta, payload, torrent, tracker, cross, requested)
         if resolved:
             resolved(name)
