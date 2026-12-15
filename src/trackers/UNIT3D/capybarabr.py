@@ -399,7 +399,7 @@ class CapybaraBR(UNIT3D):
         return rehosted_items if len(rehosted_items) == len(items) else None
 
     async def rehost_bioma_images(self, meta: Meta) -> None:
-        """Rehost screenshots and secondary image collections to BiOMA zipline host (https://img.thebioma.space/)."""
+        """Rehost screenshots and secondary image collections to BiOMA zipline host (https://img.thebioma.online/)."""
         image_list = meta.image_list
         if isinstance(image_list, list) and image_list:
             rehosted = await self._rehost_collection(meta, "screenshots", image_list)
