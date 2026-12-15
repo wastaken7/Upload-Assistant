@@ -1219,6 +1219,10 @@ class BJShare:
         settings = self.config["TRACKERS"][self.tracker]
         return bool(meta.tag) and settings.get("internal", False) is True and meta.tag[1:] in settings.get("internal_groups", [])
 
+    def uses_internal_dupe_exemption(self, meta: Meta) -> bool:
+        """An INTERNAL upload competes only with INTERNAL releases, unless ``internal_dupe_exemption`` is off."""
+        return self.is_internal_upload(meta) and self.config["TRACKERS"][self.tracker].get("internal_dupe_exemption", True) is not False
+
     @staticmethod
     def audio_label(text: str) -> str | None:
         """Map a details-page audio header ("Torrents Dual Áudios", "Legendado"...) to its version."""
@@ -1417,7 +1421,7 @@ class BJShare:
 
         if torrent_details_table:
             if category in ("TV", "MOVIE"):
-                setattr(meta, INTERNAL_UPLOAD_KEY, self.is_internal_upload(meta))
+                setattr(meta, INTERNAL_UPLOAD_KEY, self.uses_internal_dupe_exemption(meta))
                 existing_audio = self.get_existing_audio(torrent_details_table, meta, category)
                 if existing_audio:
                     upload_audio = await self.get_audio(meta)
