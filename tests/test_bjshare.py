@@ -798,6 +798,20 @@ def test_search_existing_records_internal_upload(tag, internal):
     assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
 
 
+@pytest.mark.parametrize("exemption, internal", [(True, True), (False, False)])
+def test_search_existing_internal_dupe_exemption_can_be_turned_off(exemption, internal):
+    from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
+
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    tracker.config["TRACKERS"]["BJSHARE"]["internal_dupe_exemption"] = exemption
+    meta.tag = "-Mine"
+
+    asyncio.run(tracker.search_existing(meta))
+
+    assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+    assert tracker.is_internal_upload(meta) is True  # noqa: S101
+
+
 def test_release_details_reads_open_matte():
     row = BeautifulSoup("<tr><td>➟ [MKV / x264 / Blu-ray / Open Matte]</td></tr>", "html.parser").find("tr")
 

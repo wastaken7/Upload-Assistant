@@ -985,6 +985,9 @@ config: dict[str, Any] = {
             "show_group_if_anon": True,
             # Set this to True if you want to allow external subtitles to be included in the upload
             "allow_ext_subtitles": True,
+            # INTERNAL uploads (your release group in "internal_groups" with "internal": True) are dupes only of other INTERNAL releases.
+            # Set to False to check dupes like a regular user, against every release on the site. The upload is still sent as INTERNAL.
+            "internal_dupe_exemption": True,
             # The configurations below override the DEFAULT configuration
             "add_logo": True,
             "thumbnail_size": "",
