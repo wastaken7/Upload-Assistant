@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import math
 import os
 import re
 import sys
@@ -993,6 +994,37 @@ def detect_newspaper(meta: Meta) -> None:
 
 
 _MUTAGEN_UNRELIABLE_AAC_EXTENSIONS = frozenset({".aac"})
+_SIGNED_NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _parse_positive_mediainfo_bitrate(raw_bitrate: Any) -> int | None:
+    """Parse a strictly positive finite bitrate (bps) from a MediaInfo field."""
+    if raw_bitrate is None or isinstance(raw_bitrate, bool):
+        return None
+    if isinstance(raw_bitrate, (int, float)):
+        if not math.isfinite(raw_bitrate) or raw_bitrate <= 0:
+            return None
+        parsed = round(raw_bitrate)
+        return parsed if parsed > 0 else None
+    if not isinstance(raw_bitrate, str):
+        return None
+    text = raw_bitrate.strip()
+    if not text or text.startswith("-"):
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        match = _SIGNED_NUMBER_RE.search(text)
+        if not match:
+            return None
+        try:
+            value = float(match.group(0))
+        except ValueError:
+            return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    parsed = round(value)
+    return parsed if parsed > 0 else None
 
 
 def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True, need_bitrate: bool = True) -> tuple[float, int | None, bool]:
@@ -1024,12 +1056,14 @@ def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True,
                 is_raw_aac = True
             if need_duration and not is_raw_aac:
                 raw_length = getattr(info, "length", None)
-                if isinstance(raw_length, (int, float)) and raw_length > 0:
+                if isinstance(raw_length, (int, float)) and not isinstance(raw_length, bool) and math.isfinite(raw_length) and raw_length > 0:
                     duration = float(raw_length)
             if need_bitrate:
                 raw_bitrate = getattr(info, "bitrate", None)
-                if isinstance(raw_bitrate, (int, float)) and raw_bitrate > 0:
-                    bitrate = round(raw_bitrate)
+                if isinstance(raw_bitrate, (int, float)) and not isinstance(raw_bitrate, bool) and math.isfinite(raw_bitrate) and raw_bitrate > 0:
+                    parsed_br = round(raw_bitrate)
+                    if parsed_br > 0:
+                        bitrate = parsed_br
     return duration, bitrate, is_raw_aac and need_bitrate
 
 
@@ -1039,39 +1073,48 @@ def _probe_mediainfo_audiobook_file(file_path: str, *, need_duration: bool = Tru
 
     duration = 0.0
     bitrate: int | None = None
-    with contextlib.suppress(Exception):
+    try:
         if not Path(file_path).is_file():
             return 0.0, None
         media_info = MediaInfo.parse(file_path)
         if isinstance(media_info, str):
             return 0.0, None
-        if need_duration:
-            for track in media_info.tracks:
+        tracks = list(media_info.tracks)
+    except Exception:
+        return 0.0, None
+
+    if need_duration:
+        for track in tracks:
+            with contextlib.suppress(Exception):
                 if track.track_type == "General":
                     duration_ms = track.duration
-                    if duration_ms is not None:
-                        duration = float(duration_ms) / 1000.0
-                        break
-        if need_bitrate:
-            for track in media_info.tracks:
+                    if duration_ms is not None and not isinstance(duration_ms, bool):
+                        parsed_duration = float(duration_ms) / 1000.0
+                        if math.isfinite(parsed_duration) and parsed_duration > 0.0:
+                            duration = parsed_duration
+                            break
+
+    if need_bitrate:
+        for track in tracks:
+            with contextlib.suppress(Exception):
                 if track.track_type == "Audio":
                     track_data = track.to_data()
                     br: Any = track_data.get("bit_rate") or track_data.get("BitRate")
-                    if br is not None:
-                        match = re.search(r"\d+", str(br))
-                        if match and (parsed_br := int(match.group(0))) > 0:
-                            bitrate = parsed_br
-                            break
-            if bitrate is None:
-                for track in media_info.tracks:
+                    parsed_br = _parse_positive_mediainfo_bitrate(br)
+                    if parsed_br is not None:
+                        bitrate = parsed_br
+                        break
+        if bitrate is None:
+            for track in tracks:
+                with contextlib.suppress(Exception):
                     if track.track_type == "General":
                         track_data = track.to_data()
                         br = track_data.get("overall_bit_rate") or track_data.get("OverallBitRate")
-                        if br is not None:
-                            match = re.search(r"\d+", str(br))
-                            if match and (parsed_br := int(match.group(0))) > 0:
-                                bitrate = parsed_br
-                                break
+                        parsed_br = _parse_positive_mediainfo_bitrate(br)
+                        if parsed_br is not None:
+                            bitrate = parsed_br
+                            break
+
     return duration, bitrate
 
 

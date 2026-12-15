@@ -1,6 +1,7 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import asyncio
 import json
+import math
 import re
 import sys
 import unicodedata
@@ -35,6 +36,13 @@ def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
     return isinstance(value, dict)
 
 
+def _is_valid_imdb_id(value: object) -> TypeIs[str]:
+    if not isinstance(value, str) or not value.startswith("tt"):
+        return False
+    numeric_part = value[2:]
+    return bool(numeric_part) and numeric_part.isascii() and numeric_part.isdigit() and int(numeric_part) > 0
+
+
 def _is_valid_imdb_search_edge(edge: object) -> TypeIs[dict[str, Any]]:
     if not _is_str_dict(edge):
         return False
@@ -44,13 +52,60 @@ def _is_valid_imdb_search_edge(edge: object) -> TypeIs[dict[str, Any]]:
     title = node.get("title")
     if not _is_str_dict(title):
         return False
-    if not isinstance(title.get("id"), str):
+    if not _is_valid_imdb_id(title.get("id")):
         return False
     title_text = title.get("titleText")
     if title_text is not None:
         if not _is_str_dict(title_text):
             return False
         if "text" in title_text and not isinstance(title_text["text"], str):
+            return False
+    original_title_text = title.get("originalTitleText")
+    if original_title_text is not None:
+        if not _is_str_dict(original_title_text):
+            return False
+        original_text = original_title_text.get("text")
+        if original_text is not None and not isinstance(original_text, str):
+            return False
+    title_type = title.get("titleType")
+    if title_type is not None:
+        if not _is_str_dict(title_type):
+            return False
+        for key in ("id", "text"):
+            type_value = title_type.get(key)
+            if type_value is not None and not isinstance(type_value, str):
+                return False
+    release_year = title.get("releaseYear")
+    if release_year is not None:
+        if not _is_str_dict(release_year):
+            return False
+        year = release_year.get("year")
+        if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
+            return False
+    runtime = title.get("runtime")
+    if runtime is not None:
+        if not _is_str_dict(runtime):
+            return False
+        seconds = runtime.get("seconds")
+        if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds)):
+            return False
+    plot = title.get("plot")
+    if plot is not None:
+        if not _is_str_dict(plot):
+            return False
+        plot_text = plot.get("plotText")
+        if plot_text is not None:
+            if not _is_str_dict(plot_text):
+                return False
+            plain_text = plot_text.get("plainText")
+            if plain_text is not None and not isinstance(plain_text, str):
+                return False
+    primary_image = title.get("primaryImage")
+    if primary_image is not None:
+        if not _is_str_dict(primary_image):
+            return False
+        image_url = primary_image.get("url")
+        if image_url is not None and not isinstance(image_url, str):
             return False
     return True
 

@@ -463,3 +463,166 @@ def test_search_imdb_malformed_edge_does_not_crash_or_cache_and_allows_fallback(
         assert is_cache_miss(cached_narrow)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "malformed_title",
+    [
+        {
+            "id": "ttunknown",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": "2024"},
+            "titleType": {"text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": True},
+            "titleType": {"text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "runtime": {"seconds": "120"},
+            "titleType": {"text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "originalTitleText": {"text": 42},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"id": 99, "text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+            "plot": {"plotText": {"plainText": 123}},
+        },
+    ],
+)
+def test_search_imdb_rejects_malformed_edge_fields_in_live_and_cached_responses(monkeypatch, tmp_path, malformed_title):
+    async def run():
+        valid_candidate = {
+            "id": "tt7654321",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+        malformed_edges = [
+            {"node": {"title": malformed_title}},
+            {"node": {"title": valid_candidate}},
+        ]
+        narrow_key = 'titleTextConstraint: {searchTerm: "Starlight Horizon"}, releaseDateConstraint: {releaseDateRange: {start: "2023-01-01", end: "2025-12-31"}}'
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+        cache = cache_for(tmp_path, config)
+
+        # Pre-seed a corrupt cached entry to ensure cached reads also reject it instead of crashing ranking/selection.
+        await cache.set("imdb", "search", narrow_key, malformed_edges)
+
+        queries_sent: list[str] = []
+
+        class _MalformedThenValidClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, *_args, **kwargs):
+                queries_sent.append(kwargs["json"]["query"])
+                if len(queries_sent) == 1:
+                    return _Response({"data": {"advancedTitleSearch": {"edges": malformed_edges}}})
+                return _Response({"data": {"advancedTitleSearch": {"edges": [{"node": {"title": valid_candidate}}]}}})
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _MalformedThenValidClient)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+
+        result = await imdb_manager.search_imdb(
+            "Starlight Horizon",
+            2024,
+            category="MOVIE",
+            unattended=True,
+            base_dir=str(tmp_path),
+            config=config,
+        )
+
+        assert result == 7654321
+        assert len(queries_sent) == 2
+
+        # Live malformed response must not overwrite cache with a fresh valid entry; verify narrow query still fails validation.
+        cached_narrow = await cache.get("imdb", "search", narrow_key)
+        assert cached_narrow == malformed_edges
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "malformed_title",
+    [
+        {
+            "id": "ttunknown",
+            "titleText": {"text": "SingleWord"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        },
+        {
+            "id": "tt1234567",
+            "titleText": {"text": "SingleWord"},
+            "releaseYear": {"year": "2024"},
+            "titleType": {"text": "Movie"},
+        },
+    ],
+)
+def test_search_imdb_never_caches_or_crashes_on_invalid_id_or_year(monkeypatch, tmp_path, malformed_title):
+    async def run():
+        clients_created = 0
+        payload = {"data": {"advancedTitleSearch": {"edges": [{"node": {"title": malformed_title}}]}}}
+
+        def _make_client():
+            nonlocal clients_created
+            clients_created += 1
+            return _Client(payload)
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _make_client)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        first = await imdb_manager.search_imdb("SingleWord", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+        second = await imdb_manager.search_imdb("SingleWord", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+
+        assert first == 0
+        assert second == 0
+        assert clients_created == 2
+
+        cache = cache_for(tmp_path, config)
+        cached_narrow = await cache.get(
+            "imdb",
+            "search",
+            'titleTextConstraint: {searchTerm: "SingleWord"}, releaseDateConstraint: {releaseDateRange: {start: "2023-01-01", end: "2025-12-31"}}',
+        )
+        cached_wide = await cache.get("imdb", "search", 'titleTextConstraint: {searchTerm: "SingleWord"}')
+        assert is_cache_miss(cached_narrow)
+        assert is_cache_miss(cached_wide)
+
+    asyncio.run(run())

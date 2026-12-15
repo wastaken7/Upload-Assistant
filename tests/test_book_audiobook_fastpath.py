@@ -275,3 +275,74 @@ async def test_audiobook_raw_aac_prefers_mediainfo_bitrate_with_mutagen_fallback
     assert await get_audiobook_bitrate([str(misnamed_aac)]) == 1
     assert await get_audiobook_audio_stats([str(aac_file)]) == (240.0, "04m 00s", 1)
     assert await get_audiobook_audio_stats([str(misnamed_aac)]) == (240.0, "04m 00s", 1)
+
+
+@pytest.mark.asyncio
+async def test_audiobook_raw_aac_unreadable_mediainfo_duration_still_reads_mediainfo_bitrate(monkeypatch, tmp_path):
+    aac_file = tmp_path / "chapter_01.aac"
+    aac_file.write_bytes(b"fake aac")
+
+    import mutagen
+
+    monkeypatch.setattr(mutagen, "File", lambda _path: SimpleNamespace(info=SimpleNamespace(length=999.0, bitrate=48000)))
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(
+            lambda _path, **_kwargs: MediaInfoResult(
+                {
+                    "media": {
+                        "track": [
+                            {"@type": "General", "Duration": "unreadable"},
+                            {"@type": "Audio", "BitRate": "145000"},
+                        ]
+                    }
+                }
+            )
+        ),
+    )
+
+    assert await get_audiobook_bitrate([str(aac_file)]) == 145
+    assert await get_audiobook_audio_stats([str(aac_file)]) == (0.0, "00m 00s", 145)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_bitrate", ["-145000", -145000, "-145000 bps", "0", 0, "nan", "inf", "-inf"])
+async def test_audiobook_rejects_negative_and_non_finite_mediainfo_bitrates(monkeypatch, tmp_path, bad_bitrate):
+    aax_file = tmp_path / "chapter_01.aax"
+    aax_file.write_bytes(b"fake aax")
+    aac_file = tmp_path / "chapter_02.aac"
+    aac_file.write_bytes(b"fake aac")
+
+    import mutagen
+
+    def fake_mutagen_file(path):
+        if path == str(aac_file):
+            return SimpleNamespace(info=SimpleNamespace(length=999.0, bitrate=48000))
+        return None
+
+    monkeypatch.setattr(mutagen, "File", fake_mutagen_file)
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(
+            lambda _path, **_kwargs: MediaInfoResult(
+                {
+                    "media": {
+                        "track": [
+                            {"@type": "General", "Duration": "240.0", "OverallBitRate": bad_bitrate},
+                            {"@type": "Audio", "BitRate": bad_bitrate},
+                        ]
+                    }
+                }
+            )
+        ),
+    )
+
+    # Without a mutagen bitrate, invalid MediaInfo bitrates yield None.
+    assert await get_audiobook_bitrate([str(aax_file)]) is None
+    assert await get_audiobook_audio_stats([str(aax_file)]) == (240.0, "04m 00s", None)
+
+    # Raw .aac falls back cleanly to mutagen's bitrate when MediaInfo's bitrate is invalid.
+    assert await get_audiobook_bitrate([str(aac_file)]) == 48
+    assert await get_audiobook_audio_stats([str(aac_file)]) == (240.0, "04m 00s", 48)
