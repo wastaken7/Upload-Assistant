@@ -35,6 +35,30 @@ def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
     return isinstance(value, dict)
 
 
+def _is_valid_imdb_search_edge(edge: object) -> TypeIs[dict[str, Any]]:
+    if not _is_str_dict(edge):
+        return False
+    node = edge.get("node")
+    if not _is_str_dict(node):
+        return False
+    title = node.get("title")
+    if not _is_str_dict(title):
+        return False
+    if not isinstance(title.get("id"), str):
+        return False
+    title_text = title.get("titleText")
+    if title_text is not None:
+        if not _is_str_dict(title_text):
+            return False
+        if "text" in title_text and not isinstance(title_text["text"], str):
+            return False
+    return True
+
+
+def _is_valid_imdb_search_edges(edges: object) -> TypeIs[list[dict[str, Any]]]:
+    return isinstance(edges, list) and all(_is_valid_imdb_search_edge(edge) for edge in edges)
+
+
 def _normalized_title(value: str) -> str:
     value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii").lower()
     return " ".join(re.findall(r"[a-z0-9]+", value))
@@ -599,9 +623,9 @@ class ImdbManager:
 
             if cache is not None:
                 cached_results = await cache.get("imdb", "search", constraints_string)
-                if not is_cache_miss(cached_results) and isinstance(cached_results, list):
+                if not is_cache_miss(cached_results) and _is_valid_imdb_search_edges(cached_results):
                     seen_constraints.add(constraints_string)
-                    return cast(list[dict[str, Any]], cached_results)
+                    return cached_results
 
             if needs_initial_delay or live_requests_made > 0:
                 needs_initial_delay = False
@@ -657,13 +681,13 @@ class ImdbManager:
             payload_data = data.get("data") if _is_str_dict(data) else None
             advanced_search = payload_data.get("advancedTitleSearch") if _is_str_dict(payload_data) else None
             raw_edges = advanced_search.get("edges") if _is_str_dict(advanced_search) else None
-            has_valid_edges = _is_str_dict(data) and not data.get("errors") and isinstance(raw_edges, list)
+            if not _is_str_dict(data) or data.get("errors") or not _is_valid_imdb_search_edges(raw_edges):
+                return []
 
-            results = cast(list[dict[str, Any]], raw_edges) if isinstance(raw_edges, list) else []
-            if has_valid_edges:
-                seen_constraints.add(constraints_string)
-                if cache is not None:
-                    await cache.set("imdb", "search", constraints_string, results, negative=not results)
+            results = raw_edges
+            seen_constraints.add(constraints_string)
+            if cache is not None:
+                await cache.set("imdb", "search", constraints_string, results, negative=not results)
             search_results = results
 
             logger.debug(f"[yellow]Found {len(results)} results...[/yellow]")
@@ -817,7 +841,7 @@ class ImdbManager:
                 node = self.safe_get(r, ["node"], {})
                 title = self.safe_get(node, ["title"], {})
                 title_text = self.safe_get(title, ["titleText", "text"], "")
-                result_year = self.safe_get(title, ["releaseYear", "year"], 0)
+                result_year = self.safe_get(title, ["releaseYear", "year"], 0) or 0
 
                 similarity = SequenceMatcher(None, filename_norm, title_text.lower().strip()).ratio()
 

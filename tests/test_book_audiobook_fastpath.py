@@ -165,3 +165,113 @@ async def test_audiobook_aac_prep_falls_back_to_audible_runtime_when_mediainfo_h
     assert meta.audiobook_duration == 83 * 60.0
     assert meta.audiobook_duration_formatted == "01h 23m 00s"
     assert meta.audiobook_bitrate == 128
+
+
+@pytest.mark.asyncio
+async def test_audiobook_mixed_partial_duration_prefers_audible_runtime_and_falls_back_to_partial(monkeypatch, tmp_path):
+    m4b_file = tmp_path / "chapter_01.m4b"
+    aac_file = tmp_path / "chapter_02.aac"
+    m4b_file.write_bytes(b"fake m4b")
+    aac_file.write_bytes(b"fake aac")
+
+    import mutagen
+
+    def fake_mutagen_file(path):
+        if path == str(m4b_file):
+            return SimpleNamespace(info=SimpleNamespace(length=600.0, bitrate=128000))
+        return SimpleNamespace(info=SimpleNamespace(length=999.0, bitrate=128000))
+
+    monkeypatch.setattr(mutagen, "File", fake_mutagen_file)
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(lambda _path, **_kwargs: MediaInfoResult({"media": {"track": [{"@type": "General"}, {"@type": "Audio", "BitRate": "128000"}]}})),
+    )
+    monkeypatch.setattr(
+        book_prep,
+        "fetch_audible_metadata",
+        AsyncMock(return_value={"title": "Mixed Audiobook", "runtime_minutes": 83}),
+    )
+
+    meta = Meta(
+        audiobook=True,
+        asin="B0TEST1234",
+        edit=True,
+        filelist=[str(m4b_file), str(aac_file)],
+    )
+    await book_prep.gather_book_prep(meta, str(m4b_file), str(tmp_path), {"DEFAULT": {"audible_domain": "audible.com"}})
+
+    assert meta.audiobook_duration == 83 * 60.0
+    assert meta.audiobook_duration_formatted == "01h 23m 00s"
+
+    # When Audible has no runtime_minutes, keep the partial local sum (10 min).
+    monkeypatch.setattr(
+        book_prep,
+        "fetch_audible_metadata",
+        AsyncMock(return_value={"title": "Mixed Audiobook"}),
+    )
+    meta_no_runtime = Meta(
+        audiobook=True,
+        asin="B0TEST1234",
+        edit=True,
+        filelist=[str(m4b_file), str(aac_file)],
+    )
+    await book_prep.gather_book_prep(meta_no_runtime, str(m4b_file), str(tmp_path), {"DEFAULT": {"audible_domain": "audible.com"}})
+
+    assert meta_no_runtime.audiobook_duration == 600.0
+    assert meta_no_runtime.audiobook_duration_formatted == "10m 00s"
+
+
+@pytest.mark.asyncio
+async def test_audiobook_raw_aac_prefers_mediainfo_bitrate_with_mutagen_fallback(monkeypatch, tmp_path):
+    from mutagen.aac import AACInfo
+
+    aac_file = tmp_path / "chapter_01.aac"
+    aac_file.write_bytes(b"fake aac")
+    misnamed_aac = tmp_path / "chapter_02.m4a"
+    misnamed_aac.write_bytes(b"fake raw adts")
+
+    def fake_mutagen_file(path):
+        if path == str(misnamed_aac):
+            info = object.__new__(AACInfo)
+            info.length = 777.0
+            info.bitrate = 1000
+            return SimpleNamespace(info=info)
+        return SimpleNamespace(info=SimpleNamespace(length=999.0, bitrate=1000))
+
+    import mutagen
+
+    monkeypatch.setattr(mutagen, "File", fake_mutagen_file)
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(
+            lambda _path, **_kwargs: MediaInfoResult(
+                {
+                    "media": {
+                        "track": [
+                            {"@type": "General", "Duration": "240.0", "OverallBitRate": "145000"},
+                            {"@type": "Audio", "BitRate": "145000"},
+                        ]
+                    }
+                }
+            )
+        ),
+    )
+
+    assert await get_audiobook_bitrate([str(aac_file)]) == 145
+    assert await get_audiobook_bitrate([str(misnamed_aac)]) == 145
+    assert await get_audiobook_audio_stats([str(aac_file)]) == (240.0, "04m 00s", 145)
+    assert await get_audiobook_audio_stats([str(misnamed_aac)]) == (240.0, "04m 00s", 145)
+
+    # Fall back to mutagen's bitrate estimate when MediaInfo returns no bitrate.
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(lambda _path, **_kwargs: MediaInfoResult({"media": {"track": [{"@type": "General", "Duration": "240.0"}]}})),
+    )
+
+    assert await get_audiobook_bitrate([str(aac_file)]) == 1
+    assert await get_audiobook_bitrate([str(misnamed_aac)]) == 1
+    assert await get_audiobook_audio_stats([str(aac_file)]) == (240.0, "04m 00s", 1)
+    assert await get_audiobook_audio_stats([str(misnamed_aac)]) == (240.0, "04m 00s", 1)

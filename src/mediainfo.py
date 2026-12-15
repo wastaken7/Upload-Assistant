@@ -92,9 +92,7 @@ class MediaInfoTrack:
     def _get_snake_lookup(self) -> dict[str, Any]:
         lookup = self._snake_lookup
         if lookup is None:
-            lookup = {}
-            for key, value in self._data.items():
-                lookup.setdefault(_snake_case(key), value)
+            lookup = {_snake_case(key): value for key, value in self._data.items()}
             self._snake_lookup = lookup
         return lookup
 

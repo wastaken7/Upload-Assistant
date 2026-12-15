@@ -809,15 +809,26 @@ async def gather_book_prep(
 
     if meta.audiobook:
         filelist = meta.filelist
-        if get_audiobook_duration is _DEFAULT_GET_AUDIOBOOK_DURATION and get_audiobook_bitrate is _DEFAULT_GET_AUDIOBOOK_BITRATE:
+        if (
+            get_audiobook_duration is _DEFAULT_GET_AUDIOBOOK_DURATION
+            and get_audiobook_bitrate is _DEFAULT_GET_AUDIOBOOK_BITRATE
+            and get_audiobook_audio_stats is _DEFAULT_GET_AUDIOBOOK_AUDIO_STATS
+        ):
+            total_duration, duration_formatted, avg_bitrate, duration_complete = await _get_audiobook_audio_stats_with_completeness(filelist)
+        elif get_audiobook_duration is _DEFAULT_GET_AUDIOBOOK_DURATION and get_audiobook_bitrate is _DEFAULT_GET_AUDIOBOOK_BITRATE:
             total_duration, duration_formatted, avg_bitrate = await get_audiobook_audio_stats(filelist)
+            duration_complete = bool(total_duration)
+        elif get_audiobook_duration is _DEFAULT_GET_AUDIOBOOK_DURATION:
+            total_duration, duration_formatted, duration_complete = await _get_audiobook_duration_with_completeness(filelist)
+            avg_bitrate = await get_audiobook_bitrate(filelist)
         else:
             total_duration, duration_formatted = await get_audiobook_duration(filelist)
+            duration_complete = bool(total_duration)
             avg_bitrate = await get_audiobook_bitrate(filelist)
         meta.audiobook_duration = total_duration
         meta.audiobook_duration_formatted = duration_formatted
 
-        if not total_duration and audible_asin and audible_data and (minutes := audible_data.get("runtime_minutes")):
+        if (not total_duration or not duration_complete) and audible_asin and audible_data and (minutes := audible_data.get("runtime_minutes")):
             meta.audiobook_duration = minutes * 60.0
             meta.audiobook_duration_formatted = f"{minutes // 60:02d}h {minutes % 60:02d}m 00s"
 
@@ -981,21 +992,26 @@ def detect_newspaper(meta: Meta) -> None:
                 break
 
 
-_MUTAGEN_UNRELIABLE_DURATION_EXTENSIONS = frozenset({".aac"})
+_MUTAGEN_UNRELIABLE_AAC_EXTENSIONS = frozenset({".aac"})
 
 
-def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True, need_bitrate: bool = True) -> tuple[float, int | None]:
-    """Read audiobook duration (seconds) and bitrate (bps) via mutagen without spawning a subprocess."""
+def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True, need_bitrate: bool = True) -> tuple[float, int | None, bool]:
+    """Read audiobook duration (seconds) and bitrate (bps) via mutagen without spawning a subprocess.
+
+    Returns ``(duration, bitrate, prefer_mediainfo_bitrate)``. Raw ADTS AAC files skip mutagen's
+    duration estimate and mark ``prefer_mediainfo_bitrate`` so callers prefer MediaInfo's bitrate
+    while keeping mutagen's value as a fallback.
+    """
     import mutagen
     from mutagen.aac import AACInfo
 
     path = Path(file_path)
     if not path.is_file():
-        return 0.0, None
+        return 0.0, None, False
 
-    skip_duration = path.suffix.lower() in _MUTAGEN_UNRELIABLE_DURATION_EXTENSIONS
-    if skip_duration and not need_bitrate:
-        return 0.0, None
+    is_raw_aac = path.suffix.lower() in _MUTAGEN_UNRELIABLE_AAC_EXTENSIONS
+    if is_raw_aac and not need_bitrate:
+        return 0.0, None, False
 
     duration = 0.0
     bitrate: int | None = None
@@ -1004,7 +1020,9 @@ def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True,
         audio = _mutagen.File(file_path)
         info = getattr(audio, "info", None)
         if info is not None:
-            if need_duration and not skip_duration and not isinstance(info, AACInfo):
+            if isinstance(info, AACInfo):
+                is_raw_aac = True
+            if need_duration and not is_raw_aac:
                 raw_length = getattr(info, "length", None)
                 if isinstance(raw_length, (int, float)) and raw_length > 0:
                     duration = float(raw_length)
@@ -1012,7 +1030,7 @@ def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True,
                 raw_bitrate = getattr(info, "bitrate", None)
                 if isinstance(raw_bitrate, (int, float)) and raw_bitrate > 0:
                     bitrate = round(raw_bitrate)
-    return duration, bitrate
+    return duration, bitrate, is_raw_aac and need_bitrate
 
 
 def _probe_mediainfo_audiobook_file(file_path: str, *, need_duration: bool = True, need_bitrate: bool = True) -> tuple[float, int | None]:
@@ -1041,8 +1059,8 @@ def _probe_mediainfo_audiobook_file(file_path: str, *, need_duration: bool = Tru
                     br: Any = track_data.get("bit_rate") or track_data.get("BitRate")
                     if br is not None:
                         match = re.search(r"\d+", str(br))
-                        if match:
-                            bitrate = int(match.group(0))
+                        if match and (parsed_br := int(match.group(0))) > 0:
+                            bitrate = parsed_br
                             break
             if bitrate is None:
                 for track in media_info.tracks:
@@ -1051,8 +1069,8 @@ def _probe_mediainfo_audiobook_file(file_path: str, *, need_duration: bool = Tru
                         br = track_data.get("overall_bit_rate") or track_data.get("OverallBitRate")
                         if br is not None:
                             match = re.search(r"\d+", str(br))
-                            if match:
-                                bitrate = int(match.group(0))
+                            if match and (parsed_br := int(match.group(0))) > 0:
+                                bitrate = parsed_br
                                 break
     return duration, bitrate
 
@@ -1073,11 +1091,11 @@ def _average_bitrate_kbps(bitrates: list[int | None]) -> int | None:
     return round(avg_bps / 1000) if avg_bps >= 1000 else round(avg_bps)
 
 
-async def get_audiobook_audio_stats(filelist: list[str]) -> tuple[float, str, int | None]:
-    """Compute total duration and sample average bitrate (kbps) in a single mutagen pass with MediaInfo fallback."""
+async def _get_audiobook_audio_stats_with_completeness(filelist: list[str]) -> tuple[float, str, int | None, bool]:
+    """Compute duration, formatted duration, sample average bitrate (kbps), and whether every file had a duration."""
     audio_files = [f for f in filelist if Path(f).suffix.lower() in AUDIOBOOK_EXTENSIONS]
     if not audio_files:
-        return 0.0, "", None
+        return 0.0, "", None, False
 
     def _mutagen_pass() -> tuple[list[float], list[int | None], list[tuple[int, str, bool, bool]]]:
         durations = [0.0] * len(audio_files)
@@ -1087,12 +1105,12 @@ async def get_audiobook_audio_stats(filelist: list[str]) -> tuple[float, str, in
             if not Path(file_path).is_file():
                 continue
             need_bitrate = idx < 5
-            dur, br = _probe_mutagen_audiobook_file(file_path, need_duration=True, need_bitrate=need_bitrate)
+            dur, br, prefer_mi_br = _probe_mutagen_audiobook_file(file_path, need_duration=True, need_bitrate=need_bitrate)
             durations[idx] = dur
             if need_bitrate:
                 bitrates[idx] = br
             missing_dur = dur <= 0.0
-            missing_br = need_bitrate and br is None
+            missing_br = need_bitrate and (br is None or prefer_mi_br)
             if missing_dur or missing_br:
                 fallbacks.append((idx, file_path, missing_dur, missing_br))
         return durations, bitrates, fallbacks
@@ -1110,15 +1128,22 @@ async def get_audiobook_audio_stats(filelist: list[str]) -> tuple[float, str, in
                 bitrates[idx] = br
 
     total_seconds = float(sum(durations))
-    return total_seconds, _format_audiobook_duration(total_seconds), _average_bitrate_kbps(bitrates)
+    duration_complete = all(dur > 0.0 for dur in durations)
+    return total_seconds, _format_audiobook_duration(total_seconds), _average_bitrate_kbps(bitrates), duration_complete
 
 
-async def get_audiobook_duration(filelist: list[str]) -> tuple[float, str]:
-    """Calculate the sum of durations of all audio files in the file list using mutagen with MediaInfo fallback."""
+async def get_audiobook_audio_stats(filelist: list[str]) -> tuple[float, str, int | None]:
+    """Compute total duration and sample average bitrate (kbps) in a single mutagen pass with MediaInfo fallback."""
+    total_seconds, formatted, avg_bitrate, _ = await _get_audiobook_audio_stats_with_completeness(filelist)
+    return total_seconds, formatted, avg_bitrate
+
+
+async def _get_audiobook_duration_with_completeness(filelist: list[str]) -> tuple[float, str, bool]:
+    """Calculate the sum of durations of all audio files and report whether every file had a duration."""
     audio_files = [f for f in filelist if Path(f).suffix.lower() in AUDIOBOOK_EXTENSIONS]
 
     if not audio_files:
-        return 0.0, ""
+        return 0.0, "", False
 
     def _mutagen_pass() -> tuple[list[float], list[tuple[int, str]]]:
         durations = [0.0] * len(audio_files)
@@ -1126,7 +1151,7 @@ async def get_audiobook_duration(filelist: list[str]) -> tuple[float, str]:
         for idx, file_path in enumerate(audio_files):
             if not Path(file_path).is_file():
                 continue
-            dur, _ = _probe_mutagen_audiobook_file(file_path, need_duration=True, need_bitrate=False)
+            dur, _, _ = _probe_mutagen_audiobook_file(file_path, need_duration=True, need_bitrate=False)
             if dur > 0.0:
                 durations[idx] = dur
             else:
@@ -1142,7 +1167,13 @@ async def get_audiobook_duration(filelist: list[str]) -> tuple[float, str]:
                 durations[idx] = dur
 
     total_seconds = float(sum(durations))
-    return total_seconds, _format_audiobook_duration(total_seconds)
+    return total_seconds, _format_audiobook_duration(total_seconds), all(dur > 0.0 for dur in durations)
+
+
+async def get_audiobook_duration(filelist: list[str]) -> tuple[float, str]:
+    """Calculate the sum of durations of all audio files in the file list using mutagen with MediaInfo fallback."""
+    total_seconds, formatted, _ = await _get_audiobook_duration_with_completeness(filelist)
+    return total_seconds, formatted
 
 
 async def get_audiobook_bitrate(filelist: list[str]) -> int | None:
@@ -1158,10 +1189,10 @@ async def get_audiobook_bitrate(filelist: list[str]) -> int | None:
         for idx, file_path in enumerate(audio_files):
             if not Path(file_path).is_file():
                 continue
-            _, br = _probe_mutagen_audiobook_file(file_path, need_duration=False, need_bitrate=True)
+            _, br, prefer_mi_br = _probe_mutagen_audiobook_file(file_path, need_duration=False, need_bitrate=True)
             if br is not None:
                 bitrates[idx] = br
-            else:
+            if br is None or prefer_mi_br:
                 fallbacks.append((idx, file_path))
         return bitrates, fallbacks
 
@@ -1176,6 +1207,7 @@ async def get_audiobook_bitrate(filelist: list[str]) -> int | None:
     return _average_bitrate_kbps(bitrates)
 
 
+_DEFAULT_GET_AUDIOBOOK_AUDIO_STATS = get_audiobook_audio_stats
 _DEFAULT_GET_AUDIOBOOK_DURATION = get_audiobook_duration
 _DEFAULT_GET_AUDIOBOOK_BITRATE = get_audiobook_bitrate
 

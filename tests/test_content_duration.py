@@ -177,3 +177,76 @@ async def test_video_pack_probes_all_files_when_mediainfo_ref_is_missing(monkeyp
     assert result == 2_000.0
     assert meta.content_duration_seconds == 2_000.0
     assert sorted(probed) == sorted(files)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "other_ref",
+    [
+        "__OTHER_DIR__",
+        "/other/dir/ep01.mkv",
+        r"other\dir\ep01.mkv",
+        "other/dir/ep01.mkv",
+    ],
+)
+async def test_video_pack_probes_all_files_when_mediainfo_ref_is_in_different_directory(monkeypatch, tmp_path, other_ref):
+    pack_dir = tmp_path / "pack"
+    pack_dir.mkdir()
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+
+    files = []
+    for index in range(2):
+        path = pack_dir / f"ep0{index + 1}.mkv"
+        path.write_bytes(b"fictional video")
+        files.append(str(path))
+
+    ref_value = str(other_dir / "ep01.mkv") if other_ref == "__OTHER_DIR__" else other_ref
+    probed = []
+
+    def fake_probe(path, _executable):
+        probed.append(path)
+        return 900.0
+
+    monkeypatch.setattr(content_duration, "_probe_video_duration", fake_probe)
+    meta = Meta(
+        category="TV",
+        filelist=files,
+        mediainfo={"media": {"@ref": ref_value, "track": [{"@type": "General", "Duration": "1200.5"}]}},
+    )
+
+    result = await content_duration.populate_content_duration(meta, {"DEFAULT": {}})
+
+    assert result == 1_800.0
+    assert meta.content_duration_seconds == 1_800.0
+    assert sorted(probed) == sorted(files)
+
+
+@pytest.mark.asyncio
+async def test_video_pack_reuses_mediainfo_duration_for_bare_basename_ref(monkeypatch, tmp_path):
+    pack_dir = tmp_path / "pack"
+    pack_dir.mkdir()
+    files = []
+    for index in range(2):
+        path = pack_dir / f"ep0{index + 1}.mkv"
+        path.write_bytes(b"fictional video")
+        files.append(str(path))
+
+    probed = []
+
+    def fake_probe(path, _executable):
+        probed.append(path)
+        return 1_250.0
+
+    monkeypatch.setattr(content_duration, "_probe_video_duration", fake_probe)
+    meta = Meta(
+        category="TV",
+        filelist=files,
+        mediainfo={"media": {"@ref": "ep01.mkv", "track": [{"@type": "General", "Duration": "1200.5"}]}},
+    )
+
+    result = await content_duration.populate_content_duration(meta, {"DEFAULT": {}})
+
+    assert result == 2_450.5
+    assert meta.content_duration_seconds == 2_450.5
+    assert probed == [files[1]]

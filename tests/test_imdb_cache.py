@@ -289,6 +289,29 @@ def test_search_imdb_retries_same_constraints_after_transient_request_failure(mo
     [
         ({}, False),
         ({"data": {"advancedTitleSearch": None}}, False),
+        (
+            {
+                "errors": [{"message": "partial failure"}],
+                "data": {
+                    "advancedTitleSearch": {
+                        "edges": [
+                            {
+                                "node": {
+                                    "title": {
+                                        "id": "tt1234567",
+                                        "titleText": {"text": "SingleWord"},
+                                        "releaseYear": {"year": 2024},
+                                        "titleType": {"text": "Movie"},
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                },
+            },
+            False,
+        ),
+        ({"data": {"advancedTitleSearch": {"edges": [{"node": {"title": None}}]}}}, False),
         ({"data": {"advancedTitleSearch": {"edges": []}}}, True),
     ],
 )
@@ -330,5 +353,113 @@ def test_search_imdb_validates_payload_structure_before_negative_caching(monkeyp
             assert clients_created == 2
             assert is_cache_miss(cached_narrow)
             assert is_cache_miss(cached_wide)
+
+    asyncio.run(run())
+
+
+def test_search_imdb_graphql_errors_with_edges_allows_retry_and_skips_cache(monkeypatch, tmp_path):
+    async def run():
+        queries_sent: list[str] = []
+        candidate = {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+        error_with_edges = {
+            "errors": [{"message": "partial backend error"}],
+            "data": {"advancedTitleSearch": {"edges": [{"node": {"title": candidate}}]}},
+        }
+        success_payload = {"data": {"advancedTitleSearch": {"edges": [{"node": {"title": candidate}}]}}}
+
+        class _SequencedClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, *_args, **kwargs):
+                queries_sent.append(kwargs["json"]["query"])
+                call_num = len(queries_sent)
+                if call_num == 1:
+                    return _Response({"data": {"advancedTitleSearch": {"edges": []}}})
+                if call_num == 2:
+                    return _Response(error_with_edges)
+                return _Response(success_payload)
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _SequencedClient)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        result = await imdb_manager.search_imdb(
+            "Original Title",
+            2024,
+            category="MOVIE",
+            secondary_title="Starlight Horizon",
+            unattended=True,
+            base_dir=str(tmp_path),
+            config=config,
+        )
+
+        assert result == 1234567
+        assert len(queries_sent) == 3
+        assert queries_sent[1] == queries_sent[2]
+
+    asyncio.run(run())
+
+
+def test_search_imdb_malformed_edge_does_not_crash_or_cache_and_allows_fallback(monkeypatch, tmp_path):
+    async def run():
+        queries_sent: list[str] = []
+        candidate = {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+
+        class _MalformedThenValidClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, *_args, **kwargs):
+                queries_sent.append(kwargs["json"]["query"])
+                if len(queries_sent) == 1:
+                    return _Response({"data": {"advancedTitleSearch": {"edges": [{"node": {"title": None}}]}}})
+                return _Response({"data": {"advancedTitleSearch": {"edges": [{"node": {"title": candidate}}]}}})
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _MalformedThenValidClient)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        result = await imdb_manager.search_imdb(
+            "Starlight Horizon",
+            2024,
+            category="MOVIE",
+            unattended=True,
+            base_dir=str(tmp_path),
+            config=config,
+        )
+
+        assert result == 1234567
+        assert len(queries_sent) == 2
+
+        cache = cache_for(tmp_path, config)
+        cached_narrow = await cache.get(
+            "imdb",
+            "search",
+            'titleTextConstraint: {searchTerm: "Starlight Horizon"}, releaseDateConstraint: {releaseDateRange: {start: "2023-01-01", end: "2025-12-31"}}',
+        )
+        assert is_cache_miss(cached_narrow)
 
     asyncio.run(run())
