@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from src import book_prep
 from src.book_prep import get_audiobook_audio_stats, get_audiobook_bitrate, get_audiobook_duration
 from src.mediainfo import MediaInfo, MediaInfoResult
+from src.meta import Meta
 
 
 @pytest.mark.asyncio
@@ -80,3 +83,85 @@ async def test_audiobook_falls_back_to_mediainfo_only_for_unreadable_files(monke
     assert formatted == "05m 00s"
     assert avg_bitrate == 96
     assert mediainfo_calls == [str(fallback)]
+
+
+@pytest.mark.asyncio
+async def test_audiobook_aac_ignores_mutagen_duration_estimate_and_falls_back_to_mediainfo(monkeypatch, tmp_path):
+    from mutagen.aac import AACInfo
+
+    aac_file = tmp_path / "chapter_01.aac"
+    aac_file.write_bytes(b"fake aac")
+    misnamed_aac = tmp_path / "chapter_02.m4a"
+    misnamed_aac.write_bytes(b"fake raw adts")
+    mediainfo_calls: list[str] = []
+
+    def fake_mutagen_file(path):
+        if path == str(misnamed_aac):
+            info = object.__new__(AACInfo)
+            info.length = 777.0
+            info.bitrate = 96000
+            return SimpleNamespace(info=info)
+        return SimpleNamespace(info=SimpleNamespace(length=999.0, bitrate=128000))
+
+    def fake_mediainfo_with_duration(path, **_kwargs):
+        mediainfo_calls.append(str(path))
+        return MediaInfoResult({"media": {"track": [{"@type": "General", "Duration": "240.0"}]}})
+
+    import mutagen
+
+    monkeypatch.setattr(mutagen, "File", fake_mutagen_file)
+    monkeypatch.setattr(MediaInfo, "parse", staticmethod(fake_mediainfo_with_duration))
+
+    dur_seconds, dur_formatted = await get_audiobook_duration([str(aac_file), str(misnamed_aac)])
+    assert dur_seconds == 480.0
+    assert dur_formatted == "08m 00s"
+    assert sorted(mediainfo_calls) == sorted([str(aac_file), str(misnamed_aac)])
+
+    mediainfo_calls.clear()
+    total_seconds, formatted, avg_bitrate = await get_audiobook_audio_stats([str(aac_file), str(misnamed_aac)])
+    assert total_seconds == 480.0
+    assert formatted == "08m 00s"
+    assert avg_bitrate == 112
+    assert sorted(mediainfo_calls) == sorted([str(aac_file), str(misnamed_aac)])
+
+    # When MediaInfo also has no duration for raw .aac, duration stays 0.0 instead of Mutagen's guess.
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(lambda _path, **_kwargs: MediaInfoResult({"media": {"track": [{"@type": "General"}]}})),
+    )
+    dur_seconds, dur_formatted = await get_audiobook_duration([str(aac_file)])
+    assert dur_seconds == 0.0
+    assert dur_formatted == "00m 00s"
+
+
+@pytest.mark.asyncio
+async def test_audiobook_aac_prep_falls_back_to_audible_runtime_when_mediainfo_has_no_duration(monkeypatch, tmp_path):
+    aac_file = tmp_path / "chapter_01.aac"
+    aac_file.write_bytes(b"fake aac")
+
+    import mutagen
+
+    monkeypatch.setattr(mutagen, "File", lambda _path: SimpleNamespace(info=SimpleNamespace(length=999.0, bitrate=128000)))
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(lambda _path, **_kwargs: MediaInfoResult({"media": {"track": [{"@type": "General"}]}})),
+    )
+    monkeypatch.setattr(
+        book_prep,
+        "fetch_audible_metadata",
+        AsyncMock(return_value={"title": "Sample Audiobook", "runtime_minutes": 83}),
+    )
+
+    meta = Meta(
+        audiobook=True,
+        asin="B0TEST1234",
+        edit=True,
+        filelist=[str(aac_file)],
+    )
+    await book_prep.gather_book_prep(meta, str(aac_file), str(tmp_path), {"DEFAULT": {"audible_domain": "audible.com"}})
+
+    assert meta.audiobook_duration == 83 * 60.0
+    assert meta.audiobook_duration_formatted == "01h 23m 00s"
+    assert meta.audiobook_bitrate == 128

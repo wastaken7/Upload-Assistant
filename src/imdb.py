@@ -596,11 +596,11 @@ class ImdbManager:
             constraints_string = ", ".join(constraints_parts)
             if constraints_string in seen_constraints:
                 return []
-            seen_constraints.add(constraints_string)
 
             if cache is not None:
                 cached_results = await cache.get("imdb", "search", constraints_string)
                 if not is_cache_miss(cached_results) and isinstance(cached_results, list):
+                    seen_constraints.add(constraints_string)
                     return cast(list[dict[str, Any]], cached_results)
 
             if needs_initial_delay or live_requests_made > 0:
@@ -654,9 +654,16 @@ class ImdbManager:
                 logger.info(f"[red]IMDb GraphQL API error: {e}[/red]")
                 return []
 
-            results = cast(list[dict[str, Any]], self.safe_get(data, ["data", "advancedTitleSearch", "edges"], []))
-            if cache is not None and isinstance(data, dict) and not data.get("errors"):
-                await cache.set("imdb", "search", constraints_string, results, negative=not results)
+            payload_data = data.get("data") if _is_str_dict(data) else None
+            advanced_search = payload_data.get("advancedTitleSearch") if _is_str_dict(payload_data) else None
+            raw_edges = advanced_search.get("edges") if _is_str_dict(advanced_search) else None
+            has_valid_edges = _is_str_dict(data) and not data.get("errors") and isinstance(raw_edges, list)
+
+            results = cast(list[dict[str, Any]], raw_edges) if isinstance(raw_edges, list) else []
+            if has_valid_edges:
+                seen_constraints.add(constraints_string)
+                if cache is not None:
+                    await cache.set("imdb", "search", constraints_string, results, negative=not results)
             search_results = results
 
             logger.debug(f"[yellow]Found {len(results)} results...[/yellow]")

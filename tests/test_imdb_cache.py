@@ -3,6 +3,9 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
+import pytest
+
 from src.imdb import imdb_manager
 from src.meta import Meta
 from src.metadata_cache import cache_for, is_cache_miss
@@ -229,5 +232,103 @@ def test_prep_helpers_passes_cache_args_to_search_imdb(monkeypatch, tmp_path):
         assert [call["quickie"] for call in calls] == [True, False]
         assert all(call["base_dir"] == str(tmp_path) for call in calls)
         assert all(call["config"] is config for call in calls)
+
+    asyncio.run(run())
+
+
+def test_search_imdb_retries_same_constraints_after_transient_request_failure(monkeypatch):
+    async def run():
+        queries_sent: list[str] = []
+        candidate = {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+        success_payload = {"data": {"advancedTitleSearch": {"edges": [{"node": {"title": candidate}}]}}}
+
+        class _FlakyClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, *_args, **kwargs):
+                queries_sent.append(kwargs["json"]["query"])
+                call_num = len(queries_sent)
+                if call_num == 1:
+                    return _Response({"data": {"advancedTitleSearch": {"edges": []}}})
+                if call_num == 2:
+                    raise httpx.ConnectError("transient network error")
+                return _Response(success_payload)
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _FlakyClient)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+
+        result = await imdb_manager.search_imdb(
+            "Original Title",
+            2024,
+            category="MOVIE",
+            secondary_title="Starlight Horizon",
+            unattended=True,
+        )
+
+        assert result == 1234567
+        assert len(queries_sent) == 3
+        assert queries_sent[1] == queries_sent[2]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("payload", "should_cache"),
+    [
+        ({}, False),
+        ({"data": {"advancedTitleSearch": None}}, False),
+        ({"data": {"advancedTitleSearch": {"edges": []}}}, True),
+    ],
+)
+def test_search_imdb_validates_payload_structure_before_negative_caching(monkeypatch, tmp_path, payload, should_cache):
+    async def run():
+        clients_created = 0
+
+        def _make_client():
+            nonlocal clients_created
+            clients_created += 1
+            return _Client(payload)
+
+        async def _no_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", _make_client)
+        monkeypatch.setattr("src.imdb.asyncio.sleep", _no_sleep)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        first = await imdb_manager.search_imdb("SingleWord", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+        second = await imdb_manager.search_imdb("SingleWord", 2024, category="MOVIE", unattended=True, base_dir=str(tmp_path), config=config)
+
+        assert first == 0
+        assert second == 0
+
+        cache = cache_for(tmp_path, config)
+        cached_narrow = await cache.get(
+            "imdb",
+            "search",
+            'titleTextConstraint: {searchTerm: "SingleWord"}, releaseDateConstraint: {releaseDateRange: {start: "2023-01-01", end: "2025-12-31"}}',
+        )
+        cached_wide = await cache.get("imdb", "search", 'titleTextConstraint: {searchTerm: "SingleWord"}')
+
+        if should_cache:
+            assert clients_created == 1
+            assert cached_narrow == []
+            assert cached_wide == []
+        else:
+            assert clients_created == 2
+            assert is_cache_miss(cached_narrow)
+            assert is_cache_miss(cached_wide)
 
     asyncio.run(run())

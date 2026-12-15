@@ -981,11 +981,20 @@ def detect_newspaper(meta: Meta) -> None:
                 break
 
 
+_MUTAGEN_UNRELIABLE_DURATION_EXTENSIONS = frozenset({".aac"})
+
+
 def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True, need_bitrate: bool = True) -> tuple[float, int | None]:
     """Read audiobook duration (seconds) and bitrate (bps) via mutagen without spawning a subprocess."""
     import mutagen
+    from mutagen.aac import AACInfo
 
-    if not Path(file_path).is_file():
+    path = Path(file_path)
+    if not path.is_file():
+        return 0.0, None
+
+    skip_duration = path.suffix.lower() in _MUTAGEN_UNRELIABLE_DURATION_EXTENSIONS
+    if skip_duration and not need_bitrate:
         return 0.0, None
 
     duration = 0.0
@@ -995,7 +1004,7 @@ def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True,
         audio = _mutagen.File(file_path)
         info = getattr(audio, "info", None)
         if info is not None:
-            if need_duration:
+            if need_duration and not skip_duration and not isinstance(info, AACInfo):
                 raw_length = getattr(info, "length", None)
                 if isinstance(raw_length, (int, float)) and raw_length > 0:
                     duration = float(raw_length)
