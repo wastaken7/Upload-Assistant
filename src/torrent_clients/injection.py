@@ -18,12 +18,12 @@ from src.console import logger
 from src.meta import Meta
 from src.release_locks import release_routing_lock
 from src.torrent_clients.existing_content import existing_content_mode
-from src.torrent_clients.path_utils import clean
+from src.torrent_clients.path_utils import clean, coerce_str_list
 from src.torrent_clients.payload import Payload, complete, equivalent, existing_placement, manual_placement, matches_manifest, owners, verify_add
 from src.torrent_clients.qbittorrent import QbittorrentClientMixin, qbit_labels
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold
 from src.torrent_clients.routed_qbit import Target
-from src.torrent_clients.routing import OPTIONS, OutsideMapping, Source, check_destination, mapped, media_type, options, route, validate_settings
+from src.torrent_clients.routing import OPTIONS, OutsideMapping, Source, check_destination, mapped, media_type, named_qbit, options, route, validate_settings
 from src.torrent_manifest import TorrentManifest
 
 _loaded: dict[Path, bytes | None] = {}
@@ -54,10 +54,21 @@ def policy_id(config: dict[str, Any], meta: Meta) -> str:
     kinds = {category, "ANIME"} if meta.anime else {category}
     policy: list[Any] = [str(meta.path), category, meta.anime, settings.get("enabled")]
     for name, card in sorted(settings.get("instances", {}).items()):
+        address = endpoint_id(config, name)
         for kind in sorted(kinds.intersection(card["types"])):
             client = options(config, name, kind)
-            address = endpoint_id(config, name)
             policy.append([name, kind, address, {k: client[k] for k in OPTIONS if k in client}, card["types"][kind]])
+        # Other media can own this payload. Include each distinct mapping
+        # and the fallback used by inspect_targets for unassigned media.
+        other = set(card["types"]) - kinds
+        if card["types"] and kinds - card["types"].keys():
+            other.add("")
+        if other and (name.startswith("qui:") or named_qbit(config, name)):
+            mappings: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+            for kind in other:
+                client = options(config, name, kind)
+                mappings.add((tuple(coerce_str_list(client.get("local_path"))), tuple(coerce_str_list(client.get("remote_path")))))
+            policy.append([name, address, sorted(mappings)])
     return hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
 
 
@@ -73,7 +84,7 @@ def read_snapshot(path: Path, policy: str | None) -> dict[str, Any]:
 
 
 def check_reservation(state: dict[str, Any], name: str) -> None:
-    if any(k.count("/") == 1 and v["client"] != name for k, v in state["routes"].items()):
+    if state.get("destination", name) != name or any(k.count("/") == 1 and v["client"] != name for k, v in state["routes"].items()):
         raise RouteHold("This release is reserved for a different automatic destination.")
 
 
@@ -149,14 +160,13 @@ def candidates(config: dict[str, Any], meta: Meta, payload: Payload, requested: 
     return names
 
 
-async def connections(stack: AsyncExitStack, clients: QbittorrentClientMixin, names: list[str]) -> dict[str, Target]:
+async def connections(stack: AsyncExitStack, clients: QbittorrentClientMixin, names: list[str], *, cached: bool = True) -> dict[str, Target]:
     config = clients.config
-    settings = config["TORRENT_ROUTING"]
     targets: dict[str, Target] = {}
     if any(name.startswith("qui:") for name in names):
-        qui = await asyncio.to_thread(Qui, settings)
+        qui = await asyncio.to_thread(Qui, config["TORRENT_ROUTING"])
         stack.push_async_callback(qui.http.aclose)
-        _, discovered = await qui.discover(cached=True, required=set(names))
+        _, discovered = await qui.discover(cached=cached, required=set(names))
         for name, item in discovered.items():
             if item["online"] and name in names:
                 targets[name] = Target(name, clients, native=qui)
@@ -321,7 +331,9 @@ async def inspect_route(
     else:
         key = (media, preferred)
         if key not in preflight:
-            preflight[key] = asyncio.create_task(inspect_targets(targets, config, payload, None, media, requested, preferred))
+            # An explicit retry must actually reach the selected client. Use
+            # the prepared hash for a bounded read even on a single mapping.
+            preflight[key] = asyncio.create_task(inspect_targets(targets, config, payload, torrent if requested else None, media, requested, preferred))
         inventory, sources = await preflight[key]
     if requested:
         selected, kind = requested, media
@@ -360,19 +372,28 @@ def _preflight_error(error: Exception) -> str:
     return str(error) if isinstance(error, RouteHold) else "Could not verify the automatic route. Check the client and prepared torrent."
 
 
-async def preflight_uploads(clients: QbittorrentClientMixin, meta: Meta, trackers: list[str]) -> dict[str, str]:
-    """Check the prepared tracker variants before posting. Never reserve a route or submit a torrent here."""
+async def preflight_uploads(clients: QbittorrentClientMixin, meta: Meta, trackers: list[str], requested: str | None = None) -> dict[str, str]:
+    """Check prepared variants and pin one automatic destination before posting."""
     config = clients.config
     held: dict[str, str] = {}
     destinations: dict[str, str] = {}
     groups: dict[Path, list[str]] = {}
     try:
-        validate_settings(config["TORRENT_ROUTING"])
+        settings = config.get("TORRENT_ROUTING", {})
+        legacy = requested is not None and not settings.get("enabled")
+        if legacy and requested:
+            if requested.startswith("qui:"):
+                raise RouteHold("Saved routing is disabled. Select a named client.")
+        else:
+            validate_settings(settings)
         manifest = TorrentManifest(meta.base_dir, meta.uuid)
-        state = await asyncio.to_thread(read_snapshot, snapshot(meta), policy_id(config, meta))
+        policy = None if requested else policy_id(config, meta)
+        state = await asyncio.to_thread(read_snapshot, snapshot(meta), policy)
         for tracker in trackers:
             try:
-                await asyncio.to_thread(check_policy, config, meta, tracker)
+                if legacy and requested:
+                    check_destination(config, requested, "", tracker, False)
+                await asyncio.to_thread(check_policy, config, meta, tracker, requested)
             except RouteHold as error:
                 held[tracker] = str(error)
                 continue
@@ -389,13 +410,22 @@ async def preflight_uploads(clients: QbittorrentClientMixin, meta: Meta, tracker
             torrent = await asyncio.to_thread(Torrent.read, path)
             payload = await asyncio.to_thread(Payload.inspect, meta, torrent)
             async with AsyncExitStack() as stack:
-                targets = await connections(stack, clients, candidates(config, meta, payload, None))
+                targets = await connections(stack, clients, candidates(config, meta, payload, requested), cached=not requested)
+                if legacy and requested:
+                    # Routing was disabled after preparation. Check reachability
+                    # without applying disabled placement rules to a legacy add.
+                    await targets[requested].inventory(torrent.infohash)
+                    continue
                 reads: PreflightReads = {}
                 for tracker in group:
                     try:
-                        name, media, rows, _ = await inspect_route(targets, config, meta, payload, torrent, tracker, False, None, preflight=reads)
-                        check_reservation(state, name)
-                        await plan_placement(targets[name], options(config, name, media), rows, payload, torrent, tracker)
+                        name, media, rows, _ = await inspect_route(targets, config, meta, payload, torrent, tracker, False, requested, preflight=reads)
+                        if not requested:
+                            check_reservation(state, name)
+                        client = options(config, name, media)
+                        _, _, dest, _ = await plan_placement(targets[name], client, rows, payload, torrent, tracker)
+                        if dest:
+                            await payload.links(dest, client["linking"] == "hardlink", validate_only=True)
                         destinations[tracker] = name
                     except Exception as error:
                         held[tracker] = _preflight_error(error)
@@ -403,11 +433,24 @@ async def preflight_uploads(clients: QbittorrentClientMixin, meta: Meta, tracker
             for tracker in group:
                 held.setdefault(tracker, _preflight_error(error))
 
-    # The journal permits one automatic destination per release. Do not let
-    # concurrent uploads race to choose the winner after posting.
-    if len({name for tracker, name in destinations.items() if tracker not in held}) > 1:
-        for tracker in destinations:
-            held.setdefault(tracker, "Automatic routes select different clients for this release. Select a verified client explicitly.")
+    eligible = destinations.keys() - held.keys()
+    if requested or not eligible:
+        return held
+    selected = {destinations[tracker] for tracker in eligible}
+    if len(selected) > 1:
+        held.update(dict.fromkeys(eligible, "Automatic routes select different clients for this release. Select a verified client explicitly."))
+        return held
+    destination = selected.pop()
+
+    def reserve(data: dict[str, Any]) -> None:
+        # Another process may have finished preflight while we queried the clients.
+        check_reservation(data, destination)
+        data["destination"] = destination
+
+    try:
+        await asyncio.to_thread(update_snapshot, meta, policy, reserve)
+    except Exception as error:
+        held.update(dict.fromkeys(eligible, _preflight_error(error)))
     return held
 
 

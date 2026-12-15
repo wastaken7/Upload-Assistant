@@ -2251,7 +2251,7 @@ async def _link_torrent_files(torrent: Torrent, source_root: Path, tracker_dir: 
     return await link_files(links, tracker_dir, use_hardlink)
 
 
-async def link_files(links: list[tuple[Path, Path]], base: Path, use_hardlink: bool) -> bool:
+async def link_files(links: list[tuple[Path, Path]], base: Path, use_hardlink: bool, *, validate_only: bool = False) -> bool:
     """Validate the entire plan before creating any directories or links."""
 
     def create() -> bool:
@@ -2259,14 +2259,26 @@ async def link_files(links: list[tuple[Path, Path]], base: Path, use_hardlink: b
         try:
             boundary = base.resolve()
             missing: list[tuple[Path, Path]] = []
+            devices: dict[Path, int] = {}
             for src, dst in links:
                 if not src.is_file() or not dst.parent.resolve().is_relative_to(boundary):
                     return False
                 if not dst.is_symlink() and not dst.exists():
+                    if dst.parent not in devices:
+                        parent = dst.parent
+                        while not parent.exists() and not parent.is_symlink() and parent != parent.parent:
+                            parent = parent.parent
+                        if not parent.is_dir():
+                            return False
+                        devices[dst.parent] = parent.stat().st_dev
+                    if use_hardlink and devices[dst.parent] != src.stat().st_dev:
+                        return False
                     missing.append((src, dst))
                 elif (use_hardlink and dst.is_symlink()) or not dst.samefile(src):
                     logger.info(f"[bold red]Torrent link destination already contains a different file: {dst}")
                     return False
+            if validate_only:
+                return bool(links)
             for src, dst in missing:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 if use_hardlink:

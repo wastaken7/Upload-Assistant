@@ -23,6 +23,7 @@ from src.torrent_clients.injection import inject, snapshot
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, single_file_content_path
 from src.torrent_clients.qbittorrent import QbitAccess, qui_request
 from src.torrent_clients.qui import RouteHold
+from src.torrent_clients.routing import named_qbit
 from src.torrent_manifest import TorrentManifest
 from src.torrent_policy import HDBITS_POLICY, PIECE_SIZE_MAX, PIECE_SIZE_MIN, TorrentStats, generic_reuse_allowed
 from src.torrentcreate import DISC_EXCLUDE_GLOBS, SUBTITLE_EXTENSIONS, TorrentCreator
@@ -135,11 +136,11 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
         return tracker_ids
 
-    async def add_to_client(self, meta: Meta, tracker: str, cross: bool = False) -> None:
-        """Add the prepared torrent to each configured client."""
+    async def add_to_client(self, meta: Meta, tracker: str, cross: bool = False) -> bool:
+        """Return whether at least one client received the prepared torrent."""
         if meta.path is None:
             logger.info("[bold red]meta.path is None, cannot add to client")
-            return
+            return False
         if cross:
             torrent_path = f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/[{tracker}_cross].torrent"
         elif meta.debug:
@@ -149,27 +150,27 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         if meta.no_seed is True:
             logger.info("[bold red]--no-seed was passed, so the torrent will not be added to the client")
             logger.info("[bold yellow]Add torrent manually to the client")
-            return
+            return False
         if Path(torrent_path).exists():
             torrent = await asyncio.to_thread(Torrent.read, torrent_path)
         else:
             logger.info(f"[bold red]Torrent file {torrent_path} does not exist, cannot add to client")
-            return
+            return False
 
         inject_clients: list[str] = []
         requested_clients = meta.requested_clients()
         routing = self.config.get("TORRENT_ROUTING", {})
         if meta.client_disabled():
-            return
+            return False
         if not isinstance(routing, dict):
             webui_events.routing_hold(tracker, "automatic", "Invalid routing settings.")
             logger.info("[yellow]Torrent injection held. Invalid routing settings.")
-            return
+            return False
         automatic = routing.get("enabled", False)
         if not requested_clients and not automatic and snapshot(meta).is_file():
             webui_events.routing_hold(tracker, "automatic", "Saved routing is disabled.")
             logger.info("[yellow]Injection held. The saved route is disabled. Select a client explicitly.")
-            return
+            return False
         if requested_clients:
             inject_clients = requested_clients
             logger.debug(f"[cyan]DEBUG: Using client from meta: {inject_clients}[/cyan]")
@@ -199,14 +200,14 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
         if not inject_clients:
             logger.debug("[cyan]DEBUG: No clients configured for injecting[/cyan]")
-            return
+            return False
 
         logger.debug(f"[cyan]DEBUG: Clients to inject into: {inject_clients}[/cyan]")
 
         clients_config = self.config.get("TORRENT_CLIENTS", {})
         added_to_a_client = False
         for client_name in inject_clients:
-            if automatic and (not requested_clients or client_name.startswith("qui:") or clients_config.get(client_name, {}).get("torrent_client") == "qbit"):
+            if automatic and (not requested_clients or client_name.startswith("qui:") or named_qbit(self.config, client_name)):
                 await self.inject_delay(meta, tracker, client_name)
                 started = time.monotonic()
                 outcome = "error"
@@ -287,7 +288,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         if cross and added_to_a_client:
             # One cross-seed per tracker, however many clients received it.
             await record_event_async("post_upload", service="cross_seed", operation="injected", outcome="success", destination=str(tracker).replace(" ", "").upper())
-        return
+        return added_to_a_client
 
     async def inject_delay(self, meta: Meta, tracker: str, client_name: str) -> None:
         """

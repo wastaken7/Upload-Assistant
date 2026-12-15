@@ -125,9 +125,9 @@ class Payload:
         except ValueError:
             raise RouteHold("Invalid tracker link directory.") from None
 
-    async def links(self, dest: Path, hard: bool) -> None:
+    async def links(self, dest: Path, hard: bool, *, validate_only: bool = False) -> None:
         plan = [(src, dest / name) for src, name, _ in self.files]
-        if not await link_files(plan, dest.parent, hard):
+        if not await link_files(plan, dest.parent, hard, validate_only=validate_only):
             raise RouteHold("Could not link the verified payload. Check for conflicting links.")
 
 

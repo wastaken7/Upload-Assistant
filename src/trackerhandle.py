@@ -25,7 +25,7 @@ from src.slot_rules.models import Verdict
 from src.slot_rules.registry import evaluate_slots
 from src.stats import exception_error_reason, record_event_async
 from src.torrent_clients.injection import preflight_uploads, snapshot
-from src.torrent_clients.routing import retry_clients
+from src.torrent_clients.routing import named_qbit, retry_clients
 from src.torrent_provision import provision_tracker_torrents
 from src.trackers.GAZELLE.passthepopcorn import PassThePopcorn
 from src.trackersetup import TrackerSetup
@@ -245,6 +245,12 @@ async def process_trackers(
         except Exception as e:
             logger.error(f"[red]Error printing {tracker} result: {e}[/red]")
 
+    async def inject_and_notify(tracker_class: Any, status: Mapping[str, Any]) -> None:
+        if getattr(tracker_class, "is_usenet", False) or status.get("skip_client_injection"):
+            return
+        if await client.add_to_client(meta, tracker_class.tracker) and (after_client_add := getattr(tracker_class, "after_client_add", None)):
+            await after_client_add(meta)
+
     async def process_single_tracker(tracker: str) -> None:
         """
         try:
@@ -326,12 +332,7 @@ async def process_trackers(
                 status = meta.tracker_status.setdefault(tracker_class.tracker, {})
                 if is_uploaded and "data error" not in str(status.get("status_message", "")):
                     status["upload_success"] = True
-                    # A tracker sets skip_client_injection when the local .torrent may not match the site's.
-                    if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
-                        await client.add_to_client(meta, tracker_class.tracker)
-                        # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
-                        if after_client_add := getattr(tracker_class, "after_client_add", None):
-                            await after_client_add(meta)
+                    await inject_and_notify(tracker_class, status)
                     print_tracker_result(tracker, tracker_class, status, True)
                 else:
                     status["upload_success"] = False
@@ -372,12 +373,7 @@ async def process_trackers(
                 status = meta.tracker_status.setdefault(tracker_class.tracker, {})
                 if is_uploaded and "data error" not in str(status.get("status_message", "")):
                     status["upload_success"] = True
-                    # A tracker sets skip_client_injection when the local .torrent may not match the site's.
-                    if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
-                        await client.add_to_client(meta, tracker_class.tracker)
-                        # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
-                        if after_client_add := getattr(tracker_class, "after_client_add", None):
-                            await after_client_add(meta)
+                    await inject_and_notify(tracker_class, status)
                     print_tracker_result(tracker, tracker_class, status, True)
                 else:
                     status["upload_success"] = False
@@ -473,10 +469,15 @@ async def process_trackers(
     routing = config.get("TORRENT_ROUTING", {})
     automatic = not _is_str_dict(routing) or routing.get("enabled", False)
     # A prepared release with saved routing cannot silently fall back to legacy injection.
-    if not (meta.debug or meta.no_seed or meta.client_disabled() or meta.requested_clients()) and (automatic or snapshot(meta).is_file()):
+    if not (meta.debug or meta.no_seed or meta.client_disabled()) and (automatic or snapshot(meta).is_file()):
         pending = [name for name in torrent_targets if meta.tracker_status.get(name, {}).get("upload") and not getattr(tracker_class_map.get(name), "is_usenet", False)]
         if pending:
-            if automatic:
+            if requested := meta.requested_clients():
+                held: dict[str, str] = {}
+                for name in requested:
+                    if name.startswith("qui:") or named_qbit(config, name):
+                        held.update(await preflight_uploads(client, meta, pending, name))
+            elif automatic:
                 held = await preflight_uploads(client, meta, pending)
             else:
                 held = dict.fromkeys(pending, "Saved routing is disabled. Select a client explicitly.")

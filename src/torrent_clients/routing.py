@@ -199,22 +199,31 @@ def route(config: dict[str, Any], category: str, anime: bool, path: str, tracker
 def check_destination(config: dict[str, Any], name: str, media: str, tracker: str, cross: bool) -> None:
     if name in coerce_str_list(config.get("TRACKERS", {}).get(tracker, {}).get("client_to_skip")):
         raise RouteHold("Tracker excludes the selected client.")
-    if not name.startswith("qui:") and config.get("TORRENT_CLIENTS", {}).get(name, {}).get("torrent_client") != "qbit":
+    if not name.startswith("qui:") and not named_qbit(config, name):
         raise RouteHold("The selected qBittorrent client is missing.")
     if cross and not options(config, name, media).get("cross_seed", True):
         raise RouteHold("Cross-seeding is disabled for this route.")
 
 
+def named_qbit(config: dict[str, Any], name: str) -> bool:
+    clients = config.get("TORRENT_CLIENTS")
+    return _is_dict(clients) and _is_dict(client := clients.get(name)) and client.get("torrent_client") == "qbit"
+
+
 def retry_clients(config: dict[str, Any], tracker: str) -> list[str]:
-    """Offer configured routes only, respecting the tracker's client exclusions."""
+    """Fall back to named qBittorrent clients if a prepared release has lost its routing cards."""
     settings = config.get("TORRENT_ROUTING")
-    if not _is_dict(settings) or not _is_dict(cards := settings.get("instances")):
+    enabled = _is_dict(settings) and settings.get("enabled") is True
+    cards = settings.get("instances") if _is_dict(settings) else None
+    fallback = not enabled or not _is_dict(cards) or not cards
+    names = config.get("TORRENT_CLIENTS") if fallback else cards
+    if not _is_dict(names):
         return []
     choices: list[str] = []
-    for name in cards:
+    for name in names:
         if not isinstance(name, str) or name.startswith("-") or name.casefold() == "none" or name != client_label(name):
             continue
-        if name.startswith("qui:") and settings.get("enabled") is not True:
+        if name.startswith("qui:") and fallback:
             continue
         try:
             check_destination(config, name, "", tracker, False)
