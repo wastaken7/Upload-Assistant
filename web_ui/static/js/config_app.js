@@ -1437,6 +1437,7 @@ const trackerNameMap = {
   REELFLIX: "ReelFLiX",
   RETROFLIX: "RetroFlix",
   RETROMOVIESCLUB: "Retro Movies Club",
+  RETROTOON: "RetroToon World",
   ROCKETHD: "RocketHD",
   SAMARITANO: "Samaritano",
   SEEDCORE: "SeedCore",
