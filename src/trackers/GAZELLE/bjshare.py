@@ -499,9 +499,42 @@ class BJShare:
 
         return category_map.get(category, 0)
 
-    def get_languages(self) -> str:
+    @staticmethod
+    def _portuguese_origin(countries: set[str]) -> str | None:
+        """Read Brazil/Portugal from one source's countries: "BR", "PT", "BOTH" or None."""
+        has_brazil = "BR" in countries
+        has_portugal = "PT" in countries
+        if has_brazil and has_portugal:
+            return "BOTH"
+        if has_brazil:
+            return "BR"
+        if has_portugal:
+            return "PT"
+        return None
+
+    def get_portuguese_origin(self, meta: Meta) -> str | None:
+        """Decide whether a Portuguese-language title is Brazilian ("BR") or Portuguese ("PT").
+
+        IMDb and TMDb countries of origin decide when they agree. When they disagree, or a
+        source lists both countries, an audio track tagged only pt-BR or only pt-PT breaks
+        the tie; without one, IMDb wins.
+        """
+        imdb_names = str(dict(meta.imdb_info or {}).get("country_list") or "").split(",")
+        imdb = self._portuguese_origin({{"Brazil": "BR", "Portugal": "PT"}.get(name.strip(), "") for name in imdb_names})
+        tmdb_countries = cast(list[Any], self.main_tmdb_data.get("origin_country") or [])
+        tmdb = self._portuguese_origin({str(code).upper() for code in tmdb_countries})
+
+        sources = {origin for origin in (imdb, tmdb) if origin}
+        if sources in ({"BR"}, {"PT"}):
+            return sources.pop()
+
+        audio = {"pt-BR": "BR", "pt-PT": "PT"}.get(languages_manager.explicit_portuguese_audio_variant(meta) or "")
+        if audio:
+            return audio
+        return next((origin for origin in (imdb, tmdb) if origin in ("BR", "PT")), None)
+
+    def get_languages(self, meta: Meta) -> str:
         lang_code = self.main_tmdb_data.get("original_language")
-        origin_countries = self.main_tmdb_data.get("origin_country", [])
 
         if not lang_code:
             return "Outro"
@@ -509,7 +542,7 @@ class BJShare:
         language_name = None
 
         if lang_code == "pt":
-            language_name = "Português (pt)" if "PT" in origin_countries else "Português"
+            language_name = "Português (pt)" if self.get_portuguese_origin(meta) == "PT" else "Português"
         else:
             try:
                 language_name = language_names.display_name(langcodes.Language.make(lang_code), "pt").capitalize()
@@ -2352,7 +2385,7 @@ class BJShare:
                     "duracaoMIN": str(minutes),
                     "duracaotipo": "selectbox",
                     "fichatecnica": await self.build_description(meta),
-                    "idioma": self.get_languages(),
+                    "idioma": self.get_languages(meta),
                     "imdblink": self.get_imdblink(meta),
                     "qualidade": self.get_bitrate(meta),
                     "release": meta.service_longname,

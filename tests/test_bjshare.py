@@ -591,6 +591,52 @@ def test_get_audio_european_portuguese_is_outro(audio_tags, is_disc, expected):
     assert asyncio.run(tracker.get_audio(meta)) == expected  # noqa: S101
 
 
+@pytest.mark.parametrize(
+    "imdb_countries, tmdb_countries, audio_tags, is_disc, expected",
+    [
+        # IMDb and TMDb agree: the audio tag is ignored.
+        ("Brazil", ["BR"], ["pt-PT"], "", "Português"),
+        ("Portugal", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        # They disagree: an audio tag with only one variant breaks the tie.
+        ("Brazil", ["PT"], ["pt-BR"], "", "Português"),
+        ("Brazil", ["PT"], ["pt-PT"], "", "Português (pt)"),
+        # They disagree and the audio has no single variant: IMDb wins.
+        ("Brazil", ["PT"], ["pt"], "", "Português"),
+        ("Portugal", ["BR"], ["pt-BR", "pt-PT"], "", "Português (pt)"),
+        ("Portugal", ["BR"], ["pt-BR"], "BDMV", "Português (pt)"),
+        # Only one source names a country: it decides alone.
+        ("", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        ("Brazil", [], ["pt-PT"], "", "Português"),
+        ("United States", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        # Neither source names Brazil or Portugal: the audio tag decides.
+        ("", [], ["pt-PT"], "", "Português (pt)"),
+        ("", [], ["pt"], "", "Português"),
+        # A co-production listing both countries is a doubt the audio tag settles.
+        ("Brazil, Portugal", [], ["pt-PT"], "", "Português (pt)"),
+        ("Brazil, Portugal", ["PT"], ["pt-BR"], "", "Português"),
+        ("Brazil, Portugal", [], ["pt"], "", "Português"),
+    ],
+)
+def test_get_languages_portuguese_origin(imdb_countries, tmdb_countries, audio_tags, is_disc, expected):
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = {"original_language": "pt", "origin_country": tmdb_countries}
+    tracks = [{"@type": "General"}, *({"@type": "Audio", "Language": tag} for tag in audio_tags)]
+    meta = Meta(
+        imdb_info={"country_list": imdb_countries},
+        is_disc=is_disc,
+        mediainfo={"media": {"track": tracks}},
+    )
+
+    assert tracker.get_languages(meta) == expected  # noqa: S101
+
+
+def test_get_languages_without_imdb_info_uses_tmdb():
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = {"original_language": "pt", "origin_country": ["PT"]}
+
+    assert tracker.get_languages(Meta()) == "Português (pt)"  # noqa: S101
+
+
 FRAGMENT_HTML = (
     '<td colspan="5"><div id="release_10"><blockquote>Lançado por: someone</blockquote></div>'
     '<div id="files_10" class="hidden"><table class="filelist_table">'
