@@ -11,6 +11,7 @@ from typing import Any, TypeIs, cast
 import defusedxml.xmlrpc
 import httpx
 import qbittorrentapi
+from rich.markup import escape
 from torf import Torrent
 
 from src import webui_events
@@ -221,7 +222,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     outcome = "success"
                 except RouteHold as error:
                     webui_events.routing_hold(tracker, service, str(error))
-                    logger.info(f"[yellow]{tracker}: injection held. {error}")
+                    logger.info(f"[yellow]{tracker}: injection held. {escape(str(error))}")
                 except Exception as error:
                     webui_events.routing_hold(tracker, service, "Could not verify the route.")
                     # Transport errors may contain a proxy credential or a private URL.

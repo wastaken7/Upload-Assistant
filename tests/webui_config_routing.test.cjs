@@ -490,3 +490,16 @@ test("a failed discovery cannot carry a typed key to a new CA", async () => {
   await click(root, "Refresh instances");
   assert.equal(calls.length, 2);
 });
+
+test("Anime is optional and explains precedence when selected", async () => {
+  const { root } = await render();
+  const direct = root
+    .findAllByType("section")
+    .find((n) => text(n).startsWith("direct"));
+  assert.doesNotMatch(text(root), /Unassigned \u00b7 Anime/);
+  change(control(direct, "Anime"), true);
+  assert.match(text(root), /Anime.*Movies.*TV/);
+  assert.match(text(root), /Radarr.*Sonarr/);
+  change(control(direct, "Anime"), false);
+  assert.doesNotMatch(text(root), /Radarr.*Sonarr/);
+});

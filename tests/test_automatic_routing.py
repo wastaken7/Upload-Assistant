@@ -1556,3 +1556,166 @@ async def test_client_identity_rechecked_after_manifest(job, server, replacement
         await inject(clients, meta, "TEST", False, torrent, None)
     assert len(server.posts) == 1
     assert json.loads(snapshot(meta).read_text())["intents"]["TEST/normal"]["added_on"] == server.added_on
+
+
+@pytest.fixture
+def routing_upload(job, server, monkeypatch):
+    from src import trackerhandle
+    from src.torrent_manifest import TorrentManifest
+
+    clients, meta, _ = job
+    meta.anime = True
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    cards["qui:8"] = {"types": {"TV": {}, "ANIME": {}}, "defaults": cards["qui:7"]["defaults"].copy()}
+    server.instances.append({"id": 8, "name": "TV", "connected": True})
+    server.rows[7] = [{**server.row(), "hash": "e" * 40}]
+    TorrentManifest(meta.base_dir, meta.uuid).register(snapshot(meta).parent / "[TEST].torrent", "base", "test", make_default=True)
+    clients.config["DEFAULT"]["smart_image_host_selection"] = False
+    upload = AsyncMock(return_value=True)
+    add = AsyncMock()
+    results = MagicMock()
+    monkeypatch.setattr(clients, "add_to_client", add)
+    monkeypatch.setattr(trackerhandle.TrackerSetup, "trackers_enabled", lambda self, meta: meta.trackers)
+    monkeypatch.setattr(trackerhandle, "check_tracker_image_hosts", AsyncMock())
+    monkeypatch.setattr(trackerhandle, "record_event_async", AsyncMock())
+    monkeypatch.setattr(trackerhandle.webui_events, "tracker_result", results)
+
+    async def run(*trackers):
+        meta.trackers = list(trackers)
+        meta.tracker_status = {name: {"upload": True} for name in trackers}
+        factories = {name: lambda config, n=name: MagicMock(tracker=n, upload=upload, is_usenet=False, after_client_add=None) for name in trackers}
+        await trackerhandle.process_trackers(meta, clients.config, clients, list(trackers), factories, [], [], bandwidth_control=False)
+
+    return run, upload, add, results
+
+
+@pytest.mark.asyncio
+async def test_preflight_holds_before_tracker_post_and_allows_explicit_retry(job, server, routing_upload):
+    clients, meta, torrent = job
+    run, upload, add, results = routing_upload
+    trackers = ["TEST", *(f"TRK{n}" for n in range(13))]
+    await run(*trackers)
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert not server.posts and not snapshot(meta).exists()
+    assert server.file_reads == ["e" * 40]
+    assert all("expr" in query for _, query in server.queries)
+    assert results.call_count == len(trackers)
+    for name in trackers:
+        status = meta.tracker_status[name]
+        assert status["upload_success"] is False
+        assert all(s in status["status_message"] for s in ("qui:7", "qui:8", "ANIME"))
+        assert "/films" not in status["status_message"]
+        results.assert_any_call(name, "failed", link=None, torrent_id=None, duration=None, message=status["status_message"], retry_clients=["qui:7", "qui:8"])
+    meta.client = "qui:7"
+    add.side_effect = Clients.add_to_client.__get__(clients)
+    with patch("src.clients.record_event_async", new=AsyncMock()):
+        await run("TEST")
+    upload.assert_awaited_once()
+    add.assert_awaited_once_with(meta, "TEST")
+    assert len(server.posts) == 2
+    assert server.posts[0].url.path == "/media/api/instances/7/torrents"
+    assert json.loads(server.posts[1].content) == {"action": "resume", "hashes": [torrent.infohash]}
+    assert not json.loads(snapshot(meta).read_text())["intents"]
+
+
+@pytest.mark.asyncio
+async def test_preflight_filters_each_tracker_and_rechecks_at_injection(job, server, routing_upload):
+    clients, meta, torrent = job
+    run, upload, add, _ = routing_upload
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    cards["qui:8"]["types"]["ANIME"]["tracker"] = "ANIMETRACKER"
+    await run("ANIMETRACKER", "MOVIES")
+    assert meta.tracker_status["ANIMETRACKER"]["upload_success"] is False
+    assert meta.tracker_status["MOVIES"]["upload_success"] is True
+    upload.assert_awaited_once()
+    add.assert_awaited_once_with(meta, "MOVIES")
+    server.rows[8] = [{**server.row(), "hash": "f" * 40}]
+    with pytest.raises(RouteHold, match=r"qui:8.*qui:7.*MOVIE"):
+        await inject(clients, meta, "MOVIES", False, torrent, None)
+    assert not server.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("problem", "reason"), [
+    ("ambiguous", "Ambiguous"), ("missing", "No matching"), ("mapping", "storage paths"),
+    ("moved", "reserved"), ("offline", "offline"), ("split", "different clients"),
+])
+async def test_preflight_deterministic_holds_do_not_post(job, server, routing_upload, problem, reason):
+    clients, meta, _ = job
+    run, upload, add, _ = routing_upload
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    server.rows.clear()
+    if problem == "ambiguous":
+        cards["qui:7"]["types"]["ANIME"] = {}
+    elif problem == "missing":
+        meta.category = "BOOK"
+        meta.anime = False
+    elif problem == "mapping":
+        cards["qui:8"]["defaults"]["local_path"] = "/other"
+    elif problem == "moved":
+        snapshot(meta).write_text(json.dumps({"routes": {"OLD/normal": {"client": "qui:7"}}}))
+    elif problem == "offline":
+        server.instances[1]["connected"] = False
+    else:
+        cards["qui:8"]["types"]["ANIME"]["tracker"] = "ONE"
+    await run("ONE", "TWO")
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert not server.posts
+    for status in meta.tracker_status.values():
+        assert reason in status["status_message"]
+        assert status["upload_success"] is False
+
+
+@pytest.mark.asyncio
+async def test_preflight_owner_read_failure_shared_and_redacted(job, server, routing_upload):
+    run, upload, _, _ = routing_upload
+    with patch.object(Target, "inventory", side_effect=httpx.ReadError("https://secret.invalid/private")) as inventory:
+        await run("ONE", "TWO")
+    inventory.assert_awaited_once()
+    upload.assert_not_awaited()
+    for status in job[1].tracker_status.values():
+        assert "secret" not in status["status_message"] and "held before posting" in status["status_message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bypass", ["disabled", "none", "no_seed", "debug", "manual_client"])
+async def test_preflight_bypasses_nonautomatic_jobs(job, server, routing_upload, bypass):
+    clients, meta, _ = job
+    run, upload, _, _ = routing_upload
+    if bypass == "disabled":
+        clients.config["TORRENT_ROUTING"]["enabled"] = False
+    elif bypass in {"none", "manual_client"}:
+        meta.client = "none" if bypass == "none" else "qui:7"
+    else:
+        setattr(meta, bypass, True)
+    await run("TEST")
+    upload.assert_awaited_once()
+    assert not server.queries and not server.posts
+
+
+@pytest.mark.asyncio
+async def test_preflight_anime_fallback_and_exclusions(job, server, routing_upload):
+    clients, meta, _ = job
+    run, upload, add, results = routing_upload
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    del cards["qui:8"]["types"]["ANIME"]
+    assert route(clients.config, "MOVIE", True, meta.path, "TEST", False, []) == ("qui:7", "MOVIE")
+    assert route(clients.config, "TV", True, meta.path, "TEST", False, []) == ("qui:8", "TV")
+    clients.config["TRACKERS"]["TEST"]["client_to_skip"] = "qui:7"
+    await run("TEST", "OTHER")
+    upload.assert_awaited_once()
+    add.assert_awaited_once_with(meta, "OTHER")
+    assert results.call_args_list[0].kwargs["retry_clients"] == ["qui:8"]
+    assert "excludes" in meta.tracker_status["TEST"]["status_message"]
+
+
+def test_conflict_message_identifies_distinct_owners_without_connection_details(job):
+    clients, meta, _ = job
+    owners = [Source(key, frozenset(), "private-category") for key in ("qui:9", "qui:8", "qui:9", "https://user:secret@example.invalid")]
+    with pytest.raises(RouteHold) as caught:
+        route(clients.config, "MOVIE", False, meta.path, "TEST", False, owners)
+    message = str(caught.value)
+    assert "qui:8, qui:9" in message and message.count("qui:9") == 1 and "qui:7 (MOVIE)" in message
+    assert not any(value in message for value in ("secret", "example.invalid", "private-category", str(meta.path)))

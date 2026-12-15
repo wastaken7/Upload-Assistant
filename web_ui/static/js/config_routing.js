@@ -225,12 +225,19 @@
         .map((card) => card.types[type])
         .filter(Boolean);
       const priorities = rules.map((rule) => Number(rule.priority ?? 0));
-      if (!rules.length) missing.push(labels[type] || type);
+      if (!rules.length && type !== "ANIME") missing.push(labels[type] || type);
       else if (new Set(priorities).size < rules.length)
         overlap.push(labels[type] || type);
     }
     return (
       <div className={description} role="status">
+        {Object.values(instances).some((card) => card.types.ANIME) && (
+          <p>
+            Matching Anime rules override both Movies and TV. If Radarr handles
+            all movies and Sonarr handles all series, leave Anime unchecked or
+            limit it to your anime series folder in Advanced.
+          </p>
+        )}
         {overlap.length > 0 && (
           <p className="font-semibold">
             Overlap · {overlap.join(", ")}. If multiple rules match at the same
@@ -657,8 +664,8 @@
           <details className="ua-config-admin-divider rounded-lg border p-3">
             <summary className={summary}>Preview a route</summary>
             <p className={description + " my-2"}>
-              Test rules with sample metadata. Files and ownership are checked
-              again at injection.
+              Preview uses sample metadata. Automatic uploads check ownership
+              before posting and again at injection.
             </p>
             <div className={grid + " mb-3"}>
               <label className="text-xs">

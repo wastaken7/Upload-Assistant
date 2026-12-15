@@ -263,7 +263,11 @@ def routing_hold(tracker: str, client: str, reason: str) -> None:
     """Expose the injection hold without converting a successful upload to a failed tracker."""
     if enabled() and _current_item is not None:
         _emit(
-            "item", {**_current_item, "routing_hold": {"tracker": plain_text(tracker, 32), "client": plain_text(client, 80, markup=False), "reason": plain_text(reason, 240)}}
+            "item",
+            {
+                **_current_item,
+                "routing_hold": {"tracker": plain_text(tracker, 32), "client": plain_text(client, 80, markup=False), "reason": plain_text(reason, 240, markup=False)},
+            },
         )
 
 
@@ -709,6 +713,7 @@ def tracker_result(
     torrent_id: Any = None,
     message: Any = None,
     duration: float | None = None,
+    retry_clients: list[str] | None = None,
 ) -> None:
     if not _wants_details() or status not in TRACKER_STATUSES:
         return
@@ -719,6 +724,8 @@ def tracker_result(
         payload["link"] = url
     if torrent_id not in (None, ""):
         payload["torrent_id"] = plain_text(torrent_id, 64, public_ids=(torrent_id,))
+    if retry_clients is not None:
+        payload["retry_clients"] = [key for key in retry_clients if key == plain_text(key, 80, markup=False)]
     text = plain_text(message) if message else ""
     if text:
         payload["message"] = text

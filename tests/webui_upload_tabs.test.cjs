@@ -99,6 +99,8 @@ function setup() {
     "getUploadTabStatus",
     "sortProgressItems",
     "getTabRuntime",
+    "runGuiRetrySession",
+    "retryFailedTrackers",
     "refreshUploadTabStatus",
     "updateTabRun",
     "scrollTabOutput",
@@ -367,4 +369,59 @@ test("a scheduled upload has its own tab status", () => {
   runtime.scheduled = false;
   context.refreshUploadTabStatus("tab-1");
   assert.equal(statusOf(context, "tab-1"), "running");
+});
+
+test("a held upload retries only the chosen trackers with an optional explicit client", async () => {
+  const context = setup();
+  const requests = [];
+  context.getTabRuntime("tab-1").sessionRecord = "held";
+  Object.assign(context, {
+    AbortController,
+    React: require("../web_ui/static/js/node_modules/react"),
+    LucideIcon: () => null,
+    FormData: class {
+      constructor(form) {
+        this.form = form;
+      }
+      get(name) {
+        return this.form[name];
+      }
+    },
+    setRunGuiRetryError() {},
+    async apiFetch(url, options) {
+      requests.push([url, JSON.parse(options.body)]);
+      return Response.json({ success: true });
+    },
+    async followSession() {},
+    async finishTabSession() {},
+  });
+  const node = declarations.get("renderRunGuiRetryButton");
+  const render = vm.runInContext(
+    babel.transformSync("(" + source.slice(node.start, node.end) + ")", {
+      presets: [
+        require.resolve("../web_ui/static/js/node_modules/@babel/preset-react"),
+      ],
+    }).code,
+    context,
+  );
+  const form = render(1, ["A"], "Retry", "Retry A", ["qui:7", "qui:8"]);
+  const select = form.props.children[0];
+  assert.equal(select.props.name, "client");
+  assert.deepEqual(
+    context.React.Children.toArray(select.props.children).map(
+      (option) => option.props.value,
+    ),
+    ["", "qui:7", "qui:8"],
+  );
+  for (const client of ["qui:7", ""]) {
+    await form.props.onSubmit({
+      preventDefault() {},
+      currentTarget: { client },
+    });
+  }
+  const base = { session_id: "held", item: 1, trackers: ["A"] };
+  assert.deepEqual(requests, [
+    ["/api/session_retry", { ...base, client: "qui:7" }],
+    ["/api/session_retry", base],
+  ]);
 });

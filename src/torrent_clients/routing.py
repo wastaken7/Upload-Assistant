@@ -1,6 +1,7 @@
 """Pure policy shared by the WebUI preview and automatic injection."""
 
 import posixpath
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypeIs, cast
@@ -155,6 +156,11 @@ def sample_path(path: str) -> str:
     return path
 
 
+def client_label(name: str) -> str:
+    """Only expose plain client keys, never a path, URL or connection string."""
+    return name if re.fullmatch(r"qui:[1-9]\d*|[\w .()\[\]-]{1,80}", name) else "named client"
+
+
 def route(config: dict[str, Any], category: str, anime: bool, path: str, tracker: str, cross: bool, sources: list[Source]) -> tuple[str, str]:
     """Prefer anime to a broad category. Ties never depend on instance order."""
     cards = config["TORRENT_ROUTING"]["instances"]
@@ -182,8 +188,10 @@ def route(config: dict[str, Any], category: str, anime: bool, path: str, tracker
     priority, name = matches[0]
     if len(matches) > 1 and priority == matches[1][0]:
         raise RouteHold("Ambiguous media assignments. Set a distinct priority or narrow the filters.")
-    if {source.client for source in sources} - {name}:
-        raise RouteHold("Payload ownership conflicts with the route. Select a verified client explicitly.")
+    conflicts = {source.client for source in sources} - {name}
+    if conflicts:
+        owners = ", ".join(client_label(owner) for owner in sorted(conflicts))
+        raise RouteHold(f"Payload ownership conflict. Already on {owners}, routed to {client_label(name)} ({media}). Select a verified client explicitly or adjust routing.")
     check_destination(config, name, media, tracker, cross)
     return name, media
 
@@ -195,3 +203,20 @@ def check_destination(config: dict[str, Any], name: str, media: str, tracker: st
         raise RouteHold("The selected qBittorrent client is missing.")
     if cross and not options(config, name, media).get("cross_seed", True):
         raise RouteHold("Cross-seeding is disabled for this route.")
+
+
+def retry_clients(config: dict[str, Any], tracker: str) -> list[str]:
+    """Offer configured routes only, respecting the tracker's client exclusions."""
+    settings = config.get("TORRENT_ROUTING")
+    if not _is_dict(settings) or not _is_dict(cards := settings.get("instances")):
+        return []
+    choices: list[str] = []
+    for name in cards:
+        if not isinstance(name, str) or name.startswith("-") or name.casefold() == "none" or name != client_label(name):
+            continue
+        try:
+            check_destination(config, name, "", tracker, False)
+        except RouteHold:
+            continue
+        choices.append(name)
+    return choices

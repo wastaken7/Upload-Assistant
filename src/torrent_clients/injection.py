@@ -24,6 +24,7 @@ from src.torrent_clients.qbittorrent import QbittorrentClientMixin, qbit_labels
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold
 from src.torrent_clients.routed_qbit import Target
 from src.torrent_clients.routing import OPTIONS, OutsideMapping, Source, check_destination, mapped, media_type, options, route, validate_settings
+from src.torrent_manifest import TorrentManifest
 
 _loaded: dict[Path, bytes | None] = {}
 
@@ -64,15 +65,24 @@ def snapshot(meta: Meta) -> Path:
     return Path(meta.base_dir) / "tmp" / meta.uuid / "torrent-routing.json"
 
 
+def read_snapshot(path: Path, policy: str | None) -> dict[str, Any]:
+    state: dict[str, Any] = json.loads(path.read_bytes()) if path.exists() else {"routes": {}}
+    if policy and state.get("policy", policy) != policy:
+        raise RouteHold("Saved routing policy is stale. Review and explicitly select a client.")
+    return state
+
+
+def check_reservation(state: dict[str, Any], name: str) -> None:
+    if any(k.count("/") == 1 and v["client"] != name for k, v in state["routes"].items()):
+        raise RouteHold("This release is reserved for a different automatic destination.")
+
+
 def update_snapshot(meta: Meta, policy: str | None, change: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Short cross-process transaction. Never wait on the network under this lock."""
     path = snapshot(meta)
     with config_write_lock(path):
-        exists = path.exists()
-        state: dict[str, Any] = json.loads(path.read_bytes()) if exists else {"routes": {}}
-        if policy and state.get("policy", policy) != policy:
-            raise RouteHold("Saved routing policy is stale. Review and explicitly select a client.")
-        if not change and exists and "policy" in state:
+        state = read_snapshot(path, policy)
+        if not change and "policy" in state:
             return state
         if policy:
             state["policy"] = policy
@@ -231,9 +241,13 @@ async def verified_source(target: Target, torrent: Torrent, save: str, layout: s
     return ""
 
 
+type Inventory = tuple[dict[str, list[dict[str, Any]]], list[Source]]
+type PreflightReads = dict[tuple[str, str | None], asyncio.Task[Inventory]]
+
+
 async def inspect_targets(
-    targets: dict[str, Target], config: dict[str, Any], payload: Payload, torrent: Torrent, media: str, requested: str | None, preferred: str | None
-) -> tuple[dict[str, list[dict[str, Any]]], list[Source]]:
+    targets: dict[str, Target], config: dict[str, Any], payload: Payload, torrent: Torrent | None, media: str, requested: str | None, preferred: str | None
+) -> Inventory:
     inventory: dict[str, list[dict[str, Any]]] = {}
     sources: list[Source] = []
     limit = asyncio.Semaphore(4)
@@ -243,9 +257,11 @@ async def inspect_targets(
             card = config["TORRENT_ROUTING"]["instances"].get(target.name, {})
             mappings: dict[str, dict[str, Any]] = {}
             need_sources = len(targets) > 1
+            match_existing = False
             for kind in [media] if requested else dict.fromkeys([media, *card.get("types", {})]):
                 client = options(config, target.name, kind)
-                if existing_content_mode(client) or client.get("source_tag") or client.get("source_category"):
+                match_existing |= bool(existing_content_mode(client))
+                if match_existing or client.get("source_tag") or client.get("source_category"):
                     need_sources = True
                 try:
                     anchor = mapped(payload.files[0][0], client)
@@ -254,10 +270,15 @@ async def inspect_targets(
                 mappings.setdefault(anchor, client)
             # With one policy winner, its own torrents cannot conflict on a
             # single mapping. The exact-hash proof is revalidated before reuse.
-            # Never cache a negative result for another instance.
+            # Injection always reads competing owners afresh, even after preflight.
             full = (need_sources and target.name != preferred) or len(mappings) > 1
-            probe = next(iter(mappings)) if preferred and target.name != preferred and len(mappings) == 1 else ""
-            rows = inventory[target.name] = await target.inventory("" if full else torrent.infohash, owner_path=probe)
+            # Preflight has no tracker hash yet. Only fetch potential owners,
+            # except when matching an existing copy anywhere on the client.
+            if torrent is None and (not full or (not mappings and not match_existing)):
+                inventory[target.name] = []
+                return
+            probe = next(iter(mappings)) if full and not match_existing and len(mappings) == 1 and (preferred or torrent is None) else ""
+            rows = inventory[target.name] = await target.inventory(torrent.infohash if torrent is not None and not full else "", owner_path=probe)
             if full:
                 for client in mappings.values():
                     sources.extend(await owners(target, rows, payload, client))
@@ -267,6 +288,127 @@ async def inspect_targets(
         if isinstance(result, BaseException):
             raise result
     return inventory, sources
+
+
+async def inspect_route(
+    targets: dict[str, Target],
+    config: dict[str, Any],
+    meta: Meta,
+    payload: Payload,
+    torrent: Torrent,
+    tracker: str,
+    cross: bool,
+    requested: str | None,
+    *,
+    preflight: PreflightReads | None = None,
+) -> tuple[str, str, list[dict[str, Any]], list[Source]]:
+    settings = config["TORRENT_ROUTING"]
+    category = "SPORTS" if meta.is_sports else meta.category
+    media = media_type(config, category, meta.anime)
+    if requested and media not in settings["instances"].get(requested, {}).get("types", {}):
+        media = category.upper()
+    preferred = None
+    if len(targets) > 1 and not any(
+        rule.get("source_tag") or rule.get("source_category") or existing_content_mode(options(config, name, kind))
+        for name in targets
+        for kind, rule in settings["instances"][name]["types"].items()
+    ):
+        preferred, media = route(config, category, meta.anime, str(meta.path), tracker, cross, [])
+
+    # Only share reads within a single pre-upload batch and manifest.
+    if preflight is None:
+        inventory, sources = await inspect_targets(targets, config, payload, torrent, media, requested, preferred)
+    else:
+        key = (media, preferred)
+        if key not in preflight:
+            preflight[key] = asyncio.create_task(inspect_targets(targets, config, payload, None, media, requested, preferred))
+        inventory, sources = await preflight[key]
+    if requested:
+        selected, kind = requested, media
+        check_destination(config, selected, kind, tracker, cross)
+    else:
+        selected, kind = route(config, category, meta.anime, str(meta.path), tracker, cross, sources)
+    if sources:
+        anchor = clean(mapped(payload.files[0][0], options(config, selected, kind)))
+        if any(source.anchor != anchor for source in sources):
+            raise RouteHold("A different storage mapping owns this payload. Review the client paths.")
+    return selected, kind, inventory[selected], sources
+
+
+async def plan_placement(
+    target: Target, client: dict[str, Any], rows: list[dict[str, Any]], payload: Payload, torrent: Torrent, tracker: str
+) -> tuple[str, str, Path | None, bool]:
+    mode = existing_content_mode(client)
+    placement = await existing_placement(target, rows, torrent) if mode else None
+    dest = None
+    if placement:
+        save, layout = placement
+    elif mode == "require":
+        raise RouteHold("Client requires a complete existing copy.")
+    elif client.get("linking") in ("hardlink", "symlink"):
+        folder = target.clients.config.get("TRACKERS", {}).get(tracker, {}).get("link_dir_name")
+        dest = await asyncio.to_thread(payload.link_directory, client, tracker, folder or "")
+        layout = "NoSubfolder" if payload.multi and client.get("content_layout") == "NoSubfolder" else "Original"
+        save = mapped(dest / str(torrent.name) if layout == "NoSubfolder" else dest, client)
+    else:
+        save, layout = payload.placement(client)
+    return save, layout, dest, placement is not None
+
+
+def _preflight_error(error: Exception) -> str:
+    # Transport exceptions and local file errors can contain credentials or paths.
+    return str(error) if isinstance(error, RouteHold) else "Could not verify the automatic route. Check the client and prepared torrent."
+
+
+async def preflight_uploads(clients: QbittorrentClientMixin, meta: Meta, trackers: list[str]) -> dict[str, str]:
+    """Check the prepared tracker variants before posting. Never reserve a route or submit a torrent here."""
+    config = clients.config
+    held: dict[str, str] = {}
+    destinations: dict[str, str] = {}
+    groups: dict[Path, list[str]] = {}
+    try:
+        validate_settings(config["TORRENT_ROUTING"])
+        manifest = TorrentManifest(meta.base_dir, meta.uuid)
+        state = await asyncio.to_thread(read_snapshot, snapshot(meta), policy_id(config, meta))
+        for tracker in trackers:
+            try:
+                await asyncio.to_thread(check_policy, config, meta, tracker)
+            except RouteHold as error:
+                held[tracker] = str(error)
+                continue
+            path = await asyncio.to_thread(manifest.selected_path, tracker)
+            if path is None:
+                held[tracker] = "No prepared torrent is available for routing."
+            else:
+                groups.setdefault(path, []).append(tracker)
+    except Exception as error:
+        return dict.fromkeys(trackers, _preflight_error(error))
+
+    for path, group in groups.items():
+        try:
+            torrent = await asyncio.to_thread(Torrent.read, path)
+            payload = await asyncio.to_thread(Payload.inspect, meta, torrent)
+            async with AsyncExitStack() as stack:
+                targets = await connections(stack, clients, candidates(config, meta, payload, None))
+                reads: PreflightReads = {}
+                for tracker in group:
+                    try:
+                        name, media, rows, _ = await inspect_route(targets, config, meta, payload, torrent, tracker, False, None, preflight=reads)
+                        check_reservation(state, name)
+                        await plan_placement(targets[name], options(config, name, media), rows, payload, torrent, tracker)
+                        destinations[tracker] = name
+                    except Exception as error:
+                        held[tracker] = _preflight_error(error)
+        except Exception as error:
+            for tracker in group:
+                held.setdefault(tracker, _preflight_error(error))
+
+    # The journal permits one automatic destination per release. Do not let
+    # concurrent uploads race to choose the winner after posting.
+    if len({name for tracker, name in destinations.items() if tracker not in held}) > 1:
+        for tracker in destinations:
+            held.setdefault(tracker, "Automatic routes select different clients for this release. Select a verified client explicitly.")
+    return held
 
 
 async def inject(
@@ -287,51 +429,13 @@ async def inject(
             raise RouteHold("This torrent is already being verified. Retry later.") from None
         state = await asyncio.to_thread(update_snapshot, meta, policy)
         targets = await connections(stack, clients, candidates(config, meta, payload, requested))
-        category = "SPORTS" if meta.is_sports else meta.category
-        media = media_type(config, category, meta.anime)
-        if requested and media not in settings["instances"].get(requested, {}).get("types", {}):
-            media = category.upper()
-        preferred = None
-        if len(targets) > 1 and not any(
-            rule.get("source_tag") or rule.get("source_category") or existing_content_mode(options(config, name, kind))
-            for name in targets
-            for kind, rule in settings["instances"][name]["types"].items()
-        ):
-            preferred, media = route(config, category, meta.anime, str(meta.path), tracker, cross, [])
-
-        async def inspect_route() -> tuple[str, str, list[dict[str, Any]], list[Source]]:
-            inventory, sources = await inspect_targets(targets, config, payload, torrent, media, requested, preferred)
-            if requested:
-                selected, kind = requested, media
-                check_destination(config, selected, kind, tracker, cross)
-            else:
-                selected, kind = route(config, category, meta.anime, str(meta.path), tracker, cross, sources)
-            if sources:
-                anchor = clean(mapped(payload.files[0][0], options(config, selected, kind)))
-                if any(source.anchor != anchor for source in sources):
-                    raise RouteHold("A different storage mapping owns this payload. Review the client paths.")
-            return selected, kind, inventory[selected], sources
-
-        name, media, rows, sources = await inspect_route()
+        name, media, rows, sources = await inspect_route(targets, config, meta, payload, torrent, tracker, cross, requested)
         if resolved:
             resolved(name)
         target = targets[name]
         client = options(config, name, media)
         existing = next((r for r in rows if r["hash"].lower() == torrent.infohash), None)
-        mode = existing_content_mode(client)
-        placement = await existing_placement(target, rows, torrent) if mode else None
-        dest = None
-        if placement:
-            save, layout = placement
-        elif mode == "require":
-            raise RouteHold("Client requires a complete existing copy.")
-        elif client.get("linking") in ("hardlink", "symlink"):
-            folder = config.get("TRACKERS", {}).get(tracker, {}).get("link_dir_name")
-            dest = await asyncio.to_thread(payload.link_directory, client, tracker, folder or "")
-            layout = "NoSubfolder" if payload.multi and client.get("content_layout") == "NoSubfolder" else "Original"
-            save = mapped(dest / str(torrent.name) if layout == "NoSubfolder" else dest, client)
-        else:
-            save, layout = payload.placement(client)
+        save, layout, dest, reuse = await plan_placement(target, client, rows, payload, torrent, tracker)
         key = f"{tracker}/{'cross' if cross else 'normal'}"
         decision = {"client": name, "endpoint": endpoint_id(config, name), "media": media, "path": save, "layout": layout, "hash": torrent.infohash}
         # An explicit retry of the very same automatic submission must reconcile
@@ -358,7 +462,7 @@ async def inject(
                     raise RouteHold("A previous add remains unconfirmed. Check the client before retrying.")
                 if pending.get("accepted") and (not requested or await target.inventory(torrent.infohash)):
                     raise RouteHold("Accepted add is missing. Confirm removal and explicitly retry with the same client.")
-            if not dest and not placement:
+            if not dest and not reuse:
                 proof = await asyncio.to_thread(proof_key, meta, target, payload, torrent, save, layout)
                 # Hold the gate through a cold verification, including failures and
                 # cancellation. Once proven, sibling adds can proceed concurrently.
@@ -367,7 +471,7 @@ async def inject(
                 generation = lock.generation
                 await gate.enter_async_context(lock)
                 if generation != lock.generation:
-                    selected, kind, rows, sources = await inspect_route()
+                    selected, kind, rows, sources = await inspect_route(targets, config, meta, payload, torrent, tracker, cross, requested)
                     if (selected, kind) != (name, media):
                         raise RouteHold("Destination changed during verification.")
                     if any(row["hash"].lower() == torrent.infohash for row in rows):
@@ -395,8 +499,8 @@ async def inject(
             def begin(data: dict[str, Any]) -> None:
                 # One journal per release. Reserve its automatic destination in
                 # the same transaction as the intent, even across tracker hashes.
-                if not requested and any(k.count("/") == 1 and v["client"] != name for k, v in data["routes"].items()):
-                    raise RouteHold("This release is reserved for a different automatic destination.")
+                if not requested:
+                    check_reservation(data, name)
                 if data["routes"].setdefault(key, decision) != decision:
                     raise RouteHold("Saved destination changed during this job.")
                 data.setdefault("intents", {})[key] = {"at": int(time.time())}

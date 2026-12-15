@@ -22,6 +22,7 @@ const {
   markRunGuiPromptAnswered,
   selectRunGuiView,
   getRetryableTrackers,
+  retryClientChoices,
   getDebugRunRows,
   readPayloadPreviews,
   payloadFieldValue,
@@ -1215,4 +1216,47 @@ test("routing holds survive item updates without failing a tracker", () => {
   );
   assert.equal(finished.finished, true);
   assert.deepEqual(plain(getRetryableTrackers(finished, 1)), []);
+});
+
+test("preflight failures retain only shared retry clients and never retry accepted uploads", () => {
+  const failed = (tracker, clients) =>
+    gui({
+      kind: "tracker",
+      item: 1,
+      tracker,
+      status: "failed",
+      retry_clients: clients,
+    });
+  const state = run(
+    failed("A", ["qui:7", "qui:8"]),
+    failed("B", ["qui:8"]),
+    failed("A"), // final snapshot
+    gui({
+      kind: "tracker",
+      item: 1,
+      tracker: "C",
+      status: "failed",
+      torrent_id: "900",
+    }),
+    { type: "exit", code: 0 },
+  );
+  const view = selectRunGuiView(state);
+  const failedNames = getRetryableTrackers(view, 1);
+  assert.deepEqual(plain(failedNames), ["A", "B"]);
+  assert.deepEqual(plain(retryClientChoices(view.trackers, failedNames)), [
+    "qui:8",
+  ]);
+  assert.deepEqual(plain(retryClientChoices(view.trackers, ["A", "C"])), []);
+  const retrying = reduceRunGuiEvent(state, {
+    type: "retry",
+    item: 1,
+    trackers: ["A"],
+  });
+  const ordinary = reduceRunGuiEvent(retrying, failed("A"));
+  assert.equal(ordinary.trackers["1:A"].retryClients, undefined);
+  const success = reduceRunGuiEvent(
+    retrying,
+    gui({ kind: "tracker", item: 1, tracker: "A", status: "success" }),
+  );
+  assert.equal(success.trackers["1:A"].retryClients, undefined);
 });
