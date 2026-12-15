@@ -32,6 +32,11 @@ IMDB_GRAPHQL_HEADERS = {
 _IMDB_RETRY_DELAY_S = 0.1
 
 
+_MAX_IMDB_ID_DIGITS = 15
+_MAX_IMDB_RELEASE_YEAR = 9999
+_MAX_IMDB_RUNTIME_SECONDS = 10**12
+
+
 def _is_str_dict(value: object) -> TypeIs[dict[str, Any]]:
     return isinstance(value, dict)
 
@@ -40,7 +45,9 @@ def _is_valid_imdb_id(value: object) -> TypeIs[str]:
     if not isinstance(value, str) or not value.startswith("tt"):
         return False
     numeric_part = value[2:]
-    return bool(numeric_part) and numeric_part.isascii() and numeric_part.isdigit() and int(numeric_part) > 0
+    if not (1 <= len(numeric_part) <= _MAX_IMDB_ID_DIGITS):
+        return False
+    return numeric_part.isascii() and numeric_part.isdigit() and any(ch != "0" for ch in numeric_part)
 
 
 def _is_valid_imdb_search_edge(edge: object) -> TypeIs[dict[str, Any]]:
@@ -80,15 +87,24 @@ def _is_valid_imdb_search_edge(edge: object) -> TypeIs[dict[str, Any]]:
         if not _is_str_dict(release_year):
             return False
         year = release_year.get("year")
-        if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
+        if year is not None and (isinstance(year, bool) or not isinstance(year, int) or abs(year) > _MAX_IMDB_RELEASE_YEAR):
             return False
     runtime = title.get("runtime")
     if runtime is not None:
         if not _is_str_dict(runtime):
             return False
         seconds = runtime.get("seconds")
-        if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds)):
-            return False
+        if seconds is not None:
+            if isinstance(seconds, bool):
+                return False
+            if isinstance(seconds, int):
+                if abs(seconds) >= _MAX_IMDB_RUNTIME_SECONDS:
+                    return False
+            elif isinstance(seconds, float):
+                if not math.isfinite(seconds) or abs(seconds) >= _MAX_IMDB_RUNTIME_SECONDS:
+                    return False
+            else:
+                return False
     plot = title.get("plot")
     if plot is not None:
         if not _is_str_dict(plot):

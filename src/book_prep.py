@@ -994,37 +994,46 @@ def detect_newspaper(meta: Meta) -> None:
 
 
 _MUTAGEN_UNRELIABLE_AAC_EXTENSIONS = frozenset({".aac"})
-_SIGNED_NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
+_MAX_MEDIAINFO_BITRATE_BPS = 10**12
+_POSITIVE_BITRATE_RE = re.compile(
+    r"\+?(?P<number>(?:(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*(?P<unit>[km]?b/s|[km]?bps))?",
+    re.ASCII | re.IGNORECASE,
+)
 
 
 def _parse_positive_mediainfo_bitrate(raw_bitrate: Any) -> int | None:
     """Parse a strictly positive finite bitrate (bps) from a MediaInfo field."""
     if raw_bitrate is None or isinstance(raw_bitrate, bool):
         return None
-    if isinstance(raw_bitrate, (int, float)):
-        if not math.isfinite(raw_bitrate) or raw_bitrate <= 0:
+    if isinstance(raw_bitrate, int):
+        return raw_bitrate if 0 < raw_bitrate < _MAX_MEDIAINFO_BITRATE_BPS else None
+    if isinstance(raw_bitrate, float):
+        if not math.isfinite(raw_bitrate) or raw_bitrate <= 0 or raw_bitrate >= _MAX_MEDIAINFO_BITRATE_BPS:
             return None
         parsed = round(raw_bitrate)
-        return parsed if parsed > 0 else None
+        return parsed if 0 < parsed < _MAX_MEDIAINFO_BITRATE_BPS else None
     if not isinstance(raw_bitrate, str):
         return None
     text = raw_bitrate.strip()
-    if not text or text.startswith("-"):
+    if not text:
         return None
+    match = _POSITIVE_BITRATE_RE.fullmatch(text)
+    if not match:
+        return None
+    number_text = match.group("number").replace(" ", "").replace("\u00a0", "")
     try:
-        value = float(text)
+        value = float(number_text)
     except ValueError:
-        match = _SIGNED_NUMBER_RE.search(text)
-        if not match:
-            return None
-        try:
-            value = float(match.group(0))
-        except ValueError:
-            return None
-    if not math.isfinite(value) or value <= 0:
+        return None
+    unit = (match.group("unit") or "").lower()
+    if unit.startswith("k"):
+        value *= 1000.0
+    elif unit.startswith("m"):
+        value *= 1_000_000.0
+    if not math.isfinite(value) or value <= 0 or value >= _MAX_MEDIAINFO_BITRATE_BPS:
         return None
     parsed = round(value)
-    return parsed if parsed > 0 else None
+    return parsed if 0 < parsed < _MAX_MEDIAINFO_BITRATE_BPS else None
 
 
 def _probe_mutagen_audiobook_file(file_path: str, *, need_duration: bool = True, need_bitrate: bool = True) -> tuple[float, int | None, bool]:

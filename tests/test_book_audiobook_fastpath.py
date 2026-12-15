@@ -307,7 +307,10 @@ async def test_audiobook_raw_aac_unreadable_mediainfo_duration_still_reads_media
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad_bitrate", ["-145000", -145000, "-145000 bps", "0", 0, "nan", "inf", "-inf"])
+@pytest.mark.parametrize(
+    "bad_bitrate",
+    ["-145000", -145000, "-145000 bps", "\u2212145000", "\u2212145000 bps", "\u2212145 kb/s", "0", 0, "nan", "inf", "-inf", 10**309],
+)
 async def test_audiobook_rejects_negative_and_non_finite_mediainfo_bitrates(monkeypatch, tmp_path, bad_bitrate):
     aax_file = tmp_path / "chapter_01.aax"
     aax_file.write_bytes(b"fake aax")
@@ -346,3 +349,44 @@ async def test_audiobook_rejects_negative_and_non_finite_mediainfo_bitrates(monk
     # Raw .aac falls back cleanly to mutagen's bitrate when MediaInfo's bitrate is invalid.
     assert await get_audiobook_bitrate([str(aac_file)]) == 48
     assert await get_audiobook_audio_stats([str(aac_file)]) == (240.0, "04m 00s", 48)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_bitrate", "expected_kbps"),
+    [
+        ("145000", 145),
+        ("+145000", 145),
+        ("145000 bps", 145),
+        ("145 000", 145),
+        ("145 kb/s", 145),
+        ("145.5 kb/s", 146),
+        ("145 kbps", 145),
+    ],
+)
+async def test_audiobook_parses_valid_mediainfo_bitrate_formats(monkeypatch, tmp_path, raw_bitrate, expected_kbps):
+    aax_file = tmp_path / "chapter_01.aax"
+    aax_file.write_bytes(b"fake aax")
+
+    import mutagen
+
+    monkeypatch.setattr(mutagen, "File", lambda _path: None)
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        staticmethod(
+            lambda _path, **_kwargs: MediaInfoResult(
+                {
+                    "media": {
+                        "track": [
+                            {"@type": "General", "Duration": "240.0"},
+                            {"@type": "Audio", "BitRate": raw_bitrate},
+                        ]
+                    }
+                }
+            )
+        ),
+    )
+
+    assert await get_audiobook_bitrate([str(aax_file)]) == expected_kbps
+    assert await get_audiobook_audio_stats([str(aax_file)]) == (240.0, "04m 00s", expected_kbps)
