@@ -137,7 +137,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
         return tracker_ids
 
     async def add_to_client(self, meta: Meta, tracker: str, cross: bool = False) -> bool:
-        """Return whether at least one client received the prepared torrent."""
+        """Report a successful client add or an existing verified seed ready for the tracker hook."""
         if meta.path is None:
             logger.info("[bold red]meta.path is None, cannot add to client")
             return False
@@ -252,7 +252,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
             operation_started = time.monotonic()
             try:
-                # qBittorrent reports failures by returning False and skips by returning None; the other clients raise.
+                # qBittorrent and Transmission can report failure without raising.
                 added = True
                 if torrent_client.lower() == "rtorrent":
                     self.rtorrent(meta.path, torrent_path, torrent, meta, local_path, remote_path, client, tracker)
@@ -271,7 +271,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     if torrent_client.lower() == "deluge":
                         self.deluge(content_path, torrent_path, torrent, local_path, remote_path, client, meta.filelist)
                     else:
-                        self.transmission(content_path, torrent, local_path, remote_path, client, meta)
+                        added = self.transmission(content_path, torrent, local_path, remote_path, client, meta)
                 elif torrent_client.lower() == "watch":
                     shutil.copy(torrent_path, client["watch_folder"])
                 await record_event_async(

@@ -587,7 +587,7 @@ async def inject(
 
         if ours and existing is not None:
             await check_add(existing)
-        await verify_add(
+        seeding = await verify_add(
             target,
             torrent,
             save,
@@ -605,4 +605,6 @@ async def inject(
         if proof and not verified and proof[1] == await asyncio.to_thread(file_fingerprint, payload):
             remember_proof(proof, torrent.infohash)
         logger.info(f"[green]{tracker}: {media} payload verified on {name}.")
-        return ours
+        # A tracker hook can use an existing running seed. Cross-seed stats
+        # count only submissions we made or recovered from the journal.
+        return ours if cross else seeding

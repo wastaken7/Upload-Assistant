@@ -1050,7 +1050,7 @@ async def test_concurrent_hdd_batch(job, server, seeded):
         await asyncio.wait_for(ready.wait(), 10)
         if not kwargs.get("verified"):
             clock.monotonic.return_value += 90
-        await verify_add(*args, **kwargs)
+        return await verify_add(*args, **kwargs)
 
     with patch.object(injection, "inspect_targets", lookup), patch.object(injection, "verify_add", slow_check), patch.object(injection, "time", wraps=time) as clock:
         clock.monotonic.return_value = 1000
@@ -1164,7 +1164,7 @@ async def test_failed_verification_does_not_authorize_waiters(job, server):
         if len(checks(server)) == 1:
             server.rows[7][0].update(state="error", progress=0)
             raise RouteHold("failed check")
-        await verify_add(target, torrent, *args, **kwargs)
+        return await verify_add(target, torrent, *args, **kwargs)
 
     with patch.object(injection, "verify_add", fail_first):
         results = await asyncio.wait_for(asyncio.gather(*(inject(clients, meta, str(n), False, item, None) for n, item in enumerate(batch)), return_exceptions=True), 10)
@@ -1229,7 +1229,7 @@ async def test_distinct_piece_sizes_verify_independently(job, server):
     async def check(*args, **kwargs):
         if not kwargs["verified"]:
             await asyncio.wait_for(both_checking.wait(), 5)
-        await verify_add(*args, **kwargs)
+        return await verify_add(*args, **kwargs)
 
     with patch("src.torrent_clients.injection.verify_add", check):
         assert all(await asyncio.gather(*(inject(clients, meta, str(n), False, item, None) for n, item in enumerate(batch))))
@@ -1736,6 +1736,77 @@ async def test_after_client_add_requires_successful_injection(job, server, routi
         await run("TEST", hook=hook, http=http)
     hook.assert_awaited_once_with(meta)
     assert upload.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["connect", "add", None])
+async def test_transmission_hook_and_stats_require_successful_add(job, routing_upload, failure):
+    clients, meta, _ = job
+    run, _, add, _ = routing_upload
+    meta.client = "Transmission"
+    clients.config["TORRENT_CLIENTS"] = {
+        meta.client: {
+            "torrent_client": "transmission",
+            "transmission_protocol": "http",
+            "transmission_host": "transmission.invalid",
+            "transmission_port": 9091,
+            "transmission_username": "",
+            "transmission_password": "",
+        }
+    }
+    hook = AsyncMock()
+    add.side_effect = Clients.add_to_client.__get__(clients)
+    with patch("src.torrent_clients.transmission.transmission_rpc.Client") as connect, patch("src.clients.record_event_async", new=AsyncMock()) as record:
+        if failure == "connect":
+            connect.side_effect = ConnectionError("offline")
+        elif failure == "add":
+            connect.return_value.add_torrent.side_effect = RuntimeError("rejected")
+        await run("TEST", hook=hook)
+    assert meta.tracker_status["TEST"]["upload_success"] is True
+    assert connect.return_value.add_torrent.call_count == int(failure != "connect")
+    assert hook.await_count == int(failure is None)
+    assert record.await_count == 1
+    assert record.await_args.kwargs["outcome"] == ("error" if failure else "success")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["uploading", "stalledUP", "forcedUP", "queuedUP", "pausedUP", "stoppedUP"])
+async def test_after_client_add_for_existing_verified_seed(job, server, routing_upload, state):
+    clients, meta, _ = job
+    run, _, add, _ = routing_upload
+    meta.client = "qui:7"
+    hook = AsyncMock()
+    add.side_effect = Clients.add_to_client.__get__(clients)
+
+    async def external_add(*_args):
+        server.rows[7] = [{**server.row(), "state": state}]
+
+    with patch.object(clients, "inject_delay", external_add), patch("src.clients.record_event_async", new=AsyncMock()):
+        await run("TEST", hook=hook)
+    assert meta.tracker_status["TEST"]["upload_success"] is True
+    assert hook.await_count == int(state in {"uploading", "stalledUP", "forcedUP"})
+    assert server.file_reads == [job[2].infohash]
+    assert not server.posts and not json.loads(snapshot(meta).read_bytes()).get("intents")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after", "ready"), [("stalledUP", "stoppedUP", False), ("pausedUP", "uploading", True)])
+async def test_existing_seed_hook_uses_state_after_manifest(job, server, before, after, ready):
+    target = AsyncMock()
+    target.inventory.side_effect = [[{**server.row(), "state": state}] for state in (before, after)]
+    target.files.return_value = [{"name": job[2].name, "size": job[2].size, "progress": 1}]
+    assert await verify_add(target, job[2], "/films", "Original", False, existing=True) is ready
+    target.action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_running_cross_seed_from_another_client_is_not_counted_as_an_add(job, server):
+    clients, meta, _ = job
+    server.rows[7] = [{**server.row(), "state": "stalledUP"}]
+    with patch("src.clients.record_event_async", new=AsyncMock()) as record:
+        assert not await clients.add_to_client(meta, "TEST", cross=True)
+    assert all(call.args[0] != "post_upload" for call in record.await_args_list)
+    assert not server.posts
 
 
 def test_retry_without_routing_cards_offers_only_eligible_named_qbit(job):

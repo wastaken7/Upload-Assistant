@@ -219,8 +219,8 @@ async def verify_add(
     verified: bool = False,
     start_cross_seeds: bool = False,
     check_add: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
-) -> None:
-    """Never start a missing, checking, relocated or incomplete torrent."""
+) -> bool:
+    """Return whether the verified torrent is running or a resume was accepted."""
     next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
     loop = asyncio.get_running_loop()
@@ -256,7 +256,8 @@ async def verify_add(
                 stopped = {"stoppedUP", "pausedUP"}
                 if (not cross or start_cross_seeds) and not existing and state in stopped and latest[0]["state"] in stopped:
                     await target.action(torrent.infohash, recheck=False)
-                return
+                    return True
+                return latest[0]["state"] in {"uploading", "stalledUP", "forcedUP"}
             elif existing:
                 raise RouteHold("This hash already exists but is not verified complete. Check it in the client.")
             elif state in {"stoppedDL", "pausedDL"}:
