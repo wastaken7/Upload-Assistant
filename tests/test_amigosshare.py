@@ -47,6 +47,7 @@ def _movie_meta(tmp_path: Path, **values: Any) -> Meta:
         "filelist": [str(tmp_path / "Fictional.Film.2001.mkv")],
         "ua_name": "Upload Assistant",
         "current_version": "v1.0",
+        "ua_signature": "Upload-Assistant v1.0",
     }
     defaults.update(values)
     return Meta(**defaults)
@@ -276,7 +277,7 @@ def test_movie_upload_sends_the_mediainfo_imdb_and_files(tmp_path: Path, monkeyp
     assert fields["year"] == "2001"
     assert fields["anonymous"] == "0"
     assert fields["mediainfo"] == "General\nComplete name : Fictional.Film.2001.mkv"
-    assert "Compartilhado com Upload Assistant v1.0 (fork)" in fields["description"]
+    assert "Upload-Assistant v1.0" in fields["description"]
     # The site titles movies and series itself.
     assert "name" not in fields
     assert [value for name, value in parts if name == "attributes[genre][]"] == ["Drama", "Ficção Científica", "Faroeste"]

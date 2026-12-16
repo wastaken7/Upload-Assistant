@@ -889,9 +889,7 @@ class BJShare:
             return payload_preview.Later(payload_preview.DESCRIPTION_NOTE)
         builder = DescriptionBuilder(self.tracker, self.config, "pt-BR")
         meta.episode_tmdb_data = self.episode_tmdb_data
-        signature = (
-            f"[align=right][url=https://github.com/wastaken7/Upload-Assistant][size=1]Compartilhado com {meta.ua_name} {meta.current_version} (fork)[/size][/url][/align]"
-        )
+        signature = f"[align=right][url=https://github.com/wastaken7/Upload-Assistant][size=1]{meta.ua_signature}[/size][/url][/align]"
         sheet_links = self.get_animated_sheet_links(meta)
 
         description = await builder.general_description_generator(
@@ -1103,7 +1101,7 @@ class BJShare:
         description_node = description_node or next((quote for quote in quotes if "fullSize" in (quote.get("class") or [])), None)
         description = ""
         if description_node:
-            # Drop the "Shared with Upload-Assistant" style signatures of other uploads.
+            # Drop the Upload-Assistant signatures of other uploads.
             for link in description_node.find_all("a", href=re.compile(r"github\.com/[^/]+/Upload-Assistant", re.IGNORECASE)):
                 parent = link.parent
                 link.decompose()
