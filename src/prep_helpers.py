@@ -5,7 +5,7 @@ import ntpath
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, TypeIs, cast
@@ -1127,6 +1127,21 @@ def _should_fetch_bluray_info(meta: Meta, get_bluray_info: bool, add_bluray_link
     )
 
 
+def _log_arr_ids(source: str, ids: Mapping[str, Any]) -> None:
+    """Show which IDs Sonarr or Radarr supplied, since they can replace the tracker data search."""
+    parts: list[str] = []
+    if ids.get("tmdb_id"):
+        parts.append(f"TMDB {ids['tmdb_id']}")
+    if ids.get("imdb_id"):
+        parts.append(f"IMDb tt{int(ids['imdb_id']):07d}")
+    if ids.get("tvdb_id"):
+        parts.append(f"TVDB {ids['tvdb_id']}")
+    if ids.get("tvmaze_id"):
+        parts.append(f"TVmaze {ids['tvmaze_id']}")
+    if parts:
+        logger.info(f"[green]{source} IDs: {' / '.join(parts)}[/green]")
+
+
 def _should_lookup_torrent_properties(meta: Meta, ids: dict[str, Any] | None) -> bool:
     """Avoid repeating a client lookup after a reusable torrent was resolved."""
     return bool(meta.infohash is not None and not meta.base_torrent_created and not meta.we_checked_them_all and not meta.reuse_torrent_path and not ids)
@@ -1231,6 +1246,7 @@ async def search_metadata(
         if meta.category == "TV" and use_sonarr and meta.tvdb_id == 0:
             ids = await prep_instance.sonarr_manager.get_sonarr_data(filename=meta.path, title=meta.filename)
             if ids:
+                _log_arr_ids("Sonarr", ids)
                 logger.debug(f"TVDB ID: {ids['tvdb_id']}")
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TVMAZE ID: {ids['tvmaze_id']}")
@@ -1256,6 +1272,7 @@ async def search_metadata(
         if meta.category == "MOVIE" and use_radarr and meta.tmdb_id == 0:
             ids = await prep_instance.radarr_manager.get_radarr_data(filename=meta.uuid)
             if ids:
+                _log_arr_ids("Radarr", ids)
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TMDB ID: {ids['tmdb_id']}")
                 logger.debug(f"Genres: {ids['genres']}")
@@ -1285,10 +1302,14 @@ async def search_metadata(
             await prep_instance.tracker_data_manager.get_tracker_data(
                 videopath, meta, search_term, search_file_folder, meta.category, skip_tracker_descriptions=skip_tracker_descriptions
             )
+        elif not meta.edit:
+            source = "Sonarr" if meta.category == "TV" else "Radarr"
+            logger.info(f"[yellow]IDs found via {source}; skipping the tracker data search. Pass a tracker torrent ID to use tracker data.[/yellow]")
 
         if meta.category == "TV" and use_sonarr and meta.tvdb_id != 0 and ids is None and not meta.matched_tracker:
             ids = await prep_instance.sonarr_manager.get_sonarr_data(tvdb_id=meta.tvdb_id)
             if ids:
+                _log_arr_ids("Sonarr", ids)
                 logger.debug(f"TVDB ID: {ids['tvdb_id']}")
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TVMAZE ID: {ids['tvmaze_id']}")
@@ -1312,6 +1333,7 @@ async def search_metadata(
         if meta.category == "MOVIE" and use_radarr and meta.tmdb_id != 0 and ids is None and not meta.matched_tracker:
             ids = await prep_instance.radarr_manager.get_radarr_data(tmdb_id=meta.tmdb_id)
             if ids:
+                _log_arr_ids("Radarr", ids)
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TMDB ID: {ids['tmdb_id']}")
                 logger.debug(f"Genres: {ids['genres']}")

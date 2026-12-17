@@ -78,6 +78,7 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "AITHER": "unit3d_api",
     "ALPHARATIO": "cookies",
     "AMIGOSSHARE": "other_api",
+    "ANIMECOVE": "unit3d_api",
     "ANTHELION": "other_api",
     "ASIANCINEMA": "unit3d_api",
     "AVISTAZ": "cookies",
@@ -155,6 +156,7 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "REELFLIX": "unit3d_api",
     "RETROFLIX": "other_api",
     "RETROMOVIESCLUB": "unit3d_api",
+    "RETROTOON": "other_api",
     "ROCKETHD": "unit3d_api",
     "SAMARITANO": "unit3d_api",
     "SEEDCORE": "unit3d_api",
@@ -498,7 +500,7 @@ class TrackerSetup:
         if "taoe" in group_tags:
             group_tags = "taoe"
 
-        if tracker.upper() in ("AITHER", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
+        if tracker.upper() in ("AITHER", "ANIMECOVE", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
             file_path = await self.get_banned_groups(meta, tracker)
             if file_path == "empty":
                 logger.info(f"[bold red]No banned groups found for '{tracker}'.")
@@ -509,6 +511,8 @@ class TrackerSetup:
                     return False
                 # Keep checking against the tracker's built-in list.
                 logger.info(f"[bold yellow]Failed to load banned groups for '{tracker}', using the built-in list.")
+
+            built_in_groups = list(banned_group_list)
 
             # Load the banned groups from the file
             try:
@@ -524,6 +528,11 @@ class TrackerSetup:
                         banned_group_list = with_reasons
                     elif banned_groups:
                         banned_group_list = banned_groups.split(", ")
+
+                    if tracker.upper() == "LUMINARR":
+                        # The synced TRaSH list misses groups that the site bans, so check the built-in list too.
+                        synced = {str(item[0] if isinstance(item, list) else item).lower() for item in banned_group_list}
+                        banned_group_list = [*banned_group_list, *(group for group in built_in_groups if str(group).lower() not in synced)]
 
             except (FileNotFoundError, json.JSONDecodeError) as e:
                 problem = "not found" if isinstance(e, FileNotFoundError) else "could not be parsed"
@@ -1197,6 +1206,7 @@ tracker_class_map: Any = LazyTrackerDict(
         "AITHER": ("src.trackers.UNIT3D.aither", "Aither"),
         "ALPHARATIO": ("src.trackers.GAZELLE.alpharatio", "AlphaRatio"),
         "AMIGOSSHARE": ("src.trackers.amigosshare", "AmigosShare"),
+        "ANIMECOVE": ("src.trackers.UNIT3D.animecove", "AnimeCove"),
         "ANTHELION": ("src.trackers.GAZELLE.anthelion", "Anthelion"),
         "ASIANCINEMA": ("src.trackers.UNIT3D.asiancinema", "AsianCinema"),
         "AVISTAZ": ("src.trackers.AVISTAZ.avistaz", "AvistaZ"),
@@ -1274,6 +1284,7 @@ tracker_class_map: Any = LazyTrackerDict(
         "REELFLIX": ("src.trackers.UNIT3D.reelflix", "ReelFlix"),
         "RETROFLIX": ("src.trackers.retroflix", "RetroFlix"),
         "RETROMOVIESCLUB": ("src.trackers.UNIT3D.retromoviesclub", "RetroMoviesClub"),
+        "RETROTOON": ("src.trackers.retrotoon", "RetroToon"),
         "ROCKETHD": ("src.trackers.UNIT3D.rockethd", "RocketHD"),
         "SAMARITANO": ("src.trackers.UNIT3D.samaritano", "Samaritano"),
         "SEEDCORE": ("src.trackers.UNIT3D.seedcore", "SeedCore"),

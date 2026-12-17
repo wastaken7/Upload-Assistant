@@ -8,7 +8,7 @@ from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 
 HEADER = "[h2]Screenshots[/h2]"
-SIGNATURE = "Shared with Upload-Assistant 1.2.3 (fork)"
+SIGNATURE = "Upload-Assistant 1.2.3"
 IMAGE = {
     "web_url": "https://example.test/page",
     "raw_url": "https://example.test/image.jpg",

@@ -177,6 +177,14 @@ def test_language_slot_before_resolution() -> None:
     assert _build(meta, rules) == "Synthetic Feature 2024 Extended REPACK FRENCH 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP"
 
 
+def test_disc_language_labels_full_discs() -> None:
+    rules = VideoNameRules(language_slot="before_resolution")
+    meta = _meta(type="DISC", is_disc="BDMV", source="Blu-ray", region="FRA", audio="DTS-HD MA 5.1", audio_languages=["French"], original_language="fr")
+
+    assert _build(meta, rules) == "Synthetic Feature 2024 1080p FRA Blu-ray AVC DTS-HD MA 5.1-TESTGROUP"
+    assert _build(meta, VideoNameRules(language_slot="before_resolution", disc_language=True)) == "Synthetic Feature 2024 FRENCH 1080p FRA Blu-ray AVC DTS-HD MA 5.1-TESTGROUP"
+
+
 def test_blutopia_uses_imdb_title_aka_and_year() -> None:
     meta = _meta(type="ENCODE", source="BluRay", video_encode="x264", aka="AKA Tmdb Alternate", imdb_info={"title": "Imdb Feature", "aka": "Imdb Original", "year": 2023})
 

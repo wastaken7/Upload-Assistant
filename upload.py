@@ -3102,11 +3102,7 @@ async def do_the_thing(base_dir: str) -> None:
     meta.ua_name = "Upload-Assistant"
     meta.current_version = current_version
 
-    signature = f"Shared with {meta.ua_name}"
-    if meta.current_version:
-        signature += f" {meta.current_version}"
-    signature += " (fork)"
-    meta.ua_signature = signature
+    meta.ua_signature = f"{meta.ua_name} {meta.current_version}".strip()
     meta.base_dir = base_dir
 
     cleanup_only = any(arg in ("--cleanup", "-cleanup") for arg in sys.argv) and len(sys.argv) <= 2
