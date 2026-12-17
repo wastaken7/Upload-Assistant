@@ -2,6 +2,7 @@
 """UNIT3D native slot-check helpers (mocked HTTP, fictional titles)."""
 
 import asyncio
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -50,7 +51,9 @@ class Client:
 
 
 @pytest.fixture(autouse=True)
-def _reset() -> None:
+def _reset() -> Iterator[None]:
+    reset_unsupported_slot_urls()
+    yield
     reset_unsupported_slot_urls()
 
 
@@ -159,6 +162,18 @@ def test_gather_reraises_base_exception_from_slot_coroutine(exc_type: type[BaseE
 
     with pytest.raises(exc_type):
         asyncio.run(gather_with_slot(ok(), abort()))
+
+
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_gather_prioritizes_fatal_slot_base_exception_over_search_exception(exc_type: type[BaseException]) -> None:
+    async def search_boom() -> str:
+        raise RuntimeError("search failed")
+
+    async def slot_abort() -> None:
+        raise exc_type()
+
+    with pytest.raises(exc_type):
+        asyncio.run(gather_with_slot(search_boom(), slot_abort()))
 
 
 def _seedcore() -> SeedCore:

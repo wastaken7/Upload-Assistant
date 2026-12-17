@@ -67,11 +67,13 @@ async def gather_with_slot[T](search: Awaitable[T], slot: Awaitable[Any]) -> tup
     """Run the dupe search and the slot check together; a slot failure never fails the search."""
     results = await asyncio.gather(search, slot, return_exceptions=True)
     search_result, slot_result = results
+    if isinstance(search_result, BaseException) and not isinstance(search_result, Exception):
+        raise search_result
+    if isinstance(slot_result, BaseException) and not isinstance(slot_result, Exception):
+        raise slot_result
     if isinstance(search_result, BaseException):
         raise search_result
     if isinstance(slot_result, BaseException):
-        if not isinstance(slot_result, Exception):
-            raise slot_result
         logger.info(f"Slot check raised {type(slot_result).__name__}; using the basic dupe check.")
         slot_result = None
     return cast(T, search_result), slot_result
