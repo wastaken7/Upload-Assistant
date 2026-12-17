@@ -536,10 +536,22 @@ class TrackerSetup:
                     elif banned_groups:
                         banned_group_list = banned_groups.split(", ")
 
-                    if tracker.upper() == "LUMINARR":
-                        # The synced TRaSH list misses groups that the site bans, so check the built-in list too.
-                        synced = {str(item[0] if isinstance(item, list) else item).lower() for item in banned_group_list}
-                        banned_group_list = [*banned_group_list, *(group for group in built_in_groups if str(group).lower() not in synced)]
+                    if tracker.upper() in ("LUMINARR", "ULCX"):
+                        # Keep built-in published bans alongside synced/API entries, preserving API reasons.
+                        synced = {
+                            self._normalize_banned_group_name(str(item[0] if isinstance(item, list) else item), ulcx)
+                            for item in banned_group_list
+                            if not isinstance(item, list) or item
+                        }
+                        banned_group_list = [
+                            *banned_group_list,
+                            *(
+                                group
+                                for group in built_in_groups
+                                if (not isinstance(group, list) or group)
+                                and self._normalize_banned_group_name(str(group[0] if isinstance(group, list) else group), ulcx) not in synced
+                            ),
+                        ]
 
             except (FileNotFoundError, json.JSONDecodeError) as e:
                 problem = "not found" if isinstance(e, FileNotFoundError) else "could not be parsed"
@@ -595,10 +607,15 @@ class TrackerSetup:
         return False
 
     @staticmethod
-    def _matches_banned_group(group: str, listed_name: str, meta: Meta, ulcx: bool) -> bool:
+    def _normalize_banned_group_name(listed_name: str, ulcx: bool) -> str:
         name = listed_name.strip().casefold()
-        if ulcx and name.removesuffix(" (encodes)") in {"edge2020", "nubz", "ralphy"}:
-            return group == name.removesuffix(" (encodes)") and (meta.type or "").upper() in {"ENCODE", "WEBRIP", "DVDRIP"}
+        return name.removesuffix(" (encodes)") if ulcx else name
+
+    @classmethod
+    def _matches_banned_group(cls, group: str, listed_name: str, meta: Meta, ulcx: bool) -> bool:
+        name = cls._normalize_banned_group_name(listed_name, ulcx)
+        if ulcx and name in {"edge2020", "nubz", "ralphy"}:
+            return group == name and (meta.type or "").upper() in {"ENCODE", "WEBRIP", "DVDRIP"}
         return group == name
 
     async def write_internal_claims_to_file(self, file_path: str | Path, data: list[JsonDict]) -> None:

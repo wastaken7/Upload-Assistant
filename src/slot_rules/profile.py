@@ -261,10 +261,11 @@ def group_from_name(name: str) -> str | None:
 
 
 def repack_level(name: str) -> int:
-    match = re.search(r"\b(?:repack|rerip|proper|re[. -]?issue)(\d?)\b", name, re.IGNORECASE)
-    if not match:
-        return 0
-    return int(match.group(1)) if match.group(1) else 1
+    explicit = [int(digit) if digit else 1 for digit in re.findall(r"\b(?:repack|rerip|proper)(\d?)\b", name, re.IGNORECASE)]
+    if explicit:
+        return max(explicit)
+    reissues = [int(digit) if digit else 1 for digit in re.findall(r"\bre[. -]?issue(\d?)\b", name, re.IGNORECASE)]
+    return max(reissues, default=0)
 
 
 def language_code(value: str | None) -> str | None:

@@ -143,11 +143,14 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
             existing.append(profile_from_entry(entry, provider=await _provider(name), exact=exact))
 
         rules = rules_cls(meta)
+        if ulcx:
+            meta["ULCX_season_pack_exception"] = False
         if season_packs and rules.PACK_CLOSES_EPISODES:
             if ulcx:
                 from src.trackers.UNIT3D.ulcx import has_staff_approval
 
                 if has_staff_approval(meta, "4.5.4"):
+                    meta["ULCX_season_pack_exception"] = True
                     season_packs = []
             if season_packs:
                 return rules.decision(Verdict.BLOCK, "A season pack that contains this episode is already on the site.", season_packs)

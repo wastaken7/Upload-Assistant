@@ -3,7 +3,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeIs
+from typing import Any, ClassVar, TypeIs
 from urllib.parse import urlsplit
 
 import aiofiles
@@ -11,10 +11,11 @@ from torf import TorfError, Torrent
 
 from src.audio import parse_atmos_layout
 from src.console import logger
+from src.exceptions import TrackerRuleError
 from src.get_desc import DescriptionBuilder
 from src.get_name import build_name_components
 from src.meta import Meta
-from src.slot_rules.profile import AV1, ENCODE, SD, WEBRIP, codec_from_text, kind_from_name, language_code, normalize_resolution
+from src.slot_rules.profile import AV1, SD, codec_from_text, language_code, normalize_resolution
 from src.trackers.naming import BLU_NAME_RULES, add_incomplete_pack_marker, build_video_name, with_imdb_title
 from src.trackers.UNIT3D import UNIT3D, ParamsList
 from src.trump_reports import SEASON_PACK, TrumpPlan, TrumpSupport
@@ -28,11 +29,24 @@ DISALLOWED_PAYLOAD_EXTENSIONS = {".rar", ".zip", ".7z", ".tar", ".gz", ".nfo", "
 DISC_FOLDERS = {"BDMV": "BDMV", "DVD": "VIDEO_TS", "HDDVD": "HVDVD_TS"}
 
 
+def _season_data_matches(meta: Meta, tmdb_id: str = "") -> bool:
+    season = meta.tmdb_season_data
+    if not _is_str_dict(season) or season.get("season_number") != meta.season_int:
+        return False
+    expected_tmdb = tmdb_id or ULCX._tmdb_id(meta)
+    if expected_tmdb:
+        for key in ("tmdb_id", "show_id"):
+            stored = season.get(key)
+            if stored not in (None, "") and str(stored).strip() != expected_tmdb:
+                return False
+    return True
+
+
 def season_finale_date(meta: Meta) -> date | None:
     """Use an explicitly identified finale, since an airing season may have a partial schedule."""
-    season = meta.tmdb_season_data or {}
-    if season.get("season_number") != meta.season_int:
+    if not _season_data_matches(meta):
         return None
+    season = meta.tmdb_season_data or {}
     raw_episodes: object = season.get("episodes")
     if not _is_obj_list(raw_episodes) or not raw_episodes:
         return None
@@ -104,10 +118,23 @@ LOSSLESS_CODECS = {"PCM", "LPCM", "TRUEHD", "FLAC", "DTS-HD MA", "ALAC", "WAVPAC
 
 def _description_note(description: str, label: str) -> str:
     text = re.sub(r"\[/?(?:b|i|u|code|list|center|\*)\]", "", description, flags=re.IGNORECASE)
-    match = re.search(rf"^\s*(?:{label})\s*:\s*(.*\S)", text, re.IGNORECASE | re.MULTILINE)
+    match = re.search(rf"^[ \t]*(?:{label})[ \t]*:[ \t]*([^\r\n]*\S)", text, re.IGNORECASE | re.MULTILINE)
     if not match:
         match = re.search(rf"\[(?:spoiler|hide)=(?:{label})\s*:?\]\s*([^\[]\S.*?)\[/(?:spoiler|hide)\]", text, re.IGNORECASE | re.DOTALL)
     return match.group(1).strip() if match else ""
+
+
+def _is_encode_source_note(source: str) -> bool:
+    """Return True when a free-form Sources note explicitly names an encode or re-encoded rip."""
+    if not source:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:bd[ .\-]?rip|br[ .\-]?rip|web[ .\-]?rip|dvd[ .\-]?rip|x\.?26[45]|xvid|divx|re-?encodes?|encodes?)\b",
+            source,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _description_notes(meta: Meta, label: str) -> list[str]:
@@ -188,10 +215,24 @@ class ULCX(UNIT3D):
 
     tracker = "ULCX"
     display_name = "ULCX"
-    strict_upload_checks = True
     search_whole_title = True
     allows_external_subtitles = False
     reject_english_original_bloat = True
+    _CATEGORY_IDS: ClassVar[dict[str, str]] = {"MOVIE": "1", "TV": "2"}
+    _TYPE_IDS: ClassVar[dict[str, str]] = {"DISC": "1", "REMUX": "2", "ENCODE": "3", "DVDRIP": "3", "WEBDL": "4", "WEBRIP": "5", "HDTV": "6"}
+    _RESOLUTION_IDS: ClassVar[dict[str, str]] = {
+        "8640p": "10",
+        "4320p": "1",
+        "2160p": "2",
+        "1440p": "3",
+        "1080p": "3",
+        "1080i": "4",
+        "720p": "5",
+        "576p": "6",
+        "576i": "7",
+        "480p": "8",
+        "480i": "9",
+    }
     base_url = "https://upload.cx"
     # Published list, supplemented by the blocked groups API.
     banned_groups = (
@@ -299,70 +340,61 @@ class ULCX(UNIT3D):
 
         tmdb_id = self._tmdb_id(meta)
         if not tmdb_id:
-            logger.info(f"{self.tracker}: [bold red]A TMDB page is required (2.11).[/bold red]")
-            return False
+            raise TrackerRuleError("A TMDB page is required (2.11).")
 
         forbidden = {"sport", "sports", "sporting event", "music video", "youtube video", "social media content"}
         if meta.category not in self.supported_categories or (meta.manual_category or "").lower() in forbidden | {"software"} or forbidden.intersection(genres):
-            logger.info(f"{self.tracker}: [bold red]This content category is forbidden (section 2).[/bold red]")
-            return False
+            raise TrackerRuleError("This content category is forbidden (section 2).")
 
         if (meta.adult_media or meta.tmdb_adult_media) and not has_staff_approval(meta, "2.7"):
-            logger.info(f"{self.tracker}: [bold red]Explicit content requires evidence of ULCX staff approval under the artistic-merit rule (2.7).[/bold red]")
-            return False
+            raise TrackerRuleError("Explicit content requires evidence of ULCX staff approval under the artistic-merit rule (2.7).")
 
         # A qualifying digital-source remux or WEB-DL is covered by 4.2 and 4.4.1.1.
         if meta.pre_release and not ((meta.source or "").upper() == "DCP" and meta.type in {"REMUX", "WEBDL"}):
-            logger.info(f"{self.tracker}: [bold red]Camera recordings and pre-release content are forbidden.[/bold red]")
-            return False
+            raise TrackerRuleError("Camera recordings and pre-release content are forbidden.")
 
         if meta.category == "TV" and meta.episode and not meta.tv_pack:
-            if not meta.tmdb_season_data and meta.season_int > 0:
+            if (meta.season_int or 0) > 0 and not _season_data_matches(meta, tmdb_id):
                 from src.tmdb import get_season_details
 
-                meta.tmdb_season_data = await get_season_details(int(tmdb_id), meta.season_int)
+                season_data = await get_season_details(int(tmdb_id), meta.season_int)
+                if _is_str_dict(season_data) and season_data:
+                    season_data = {**season_data, "tmdb_id": int(tmdb_id)}
+                meta.tmdb_season_data = season_data
             finale = season_finale_date(meta)
             if finale is not None and datetime.now(UTC).date() >= finale + timedelta(days=3) and not has_staff_approval(meta, "4.5.4"):
-                logger.info(f"{self.tracker}: [bold red]Single episodes close three days after the season finale (4.5.2).[/bold red]")
-                return False
+                raise TrackerRuleError("Single episodes close three days after the season finale (4.5.2).")
 
         if meta.hardcoded_subs and (meta.hardcoded_subs_language or "").lower().strip() not in {"en", "eng", "english"}:
-            logger.info(f"{self.tracker}: [bold red]Hardcoded subtitles must be identified as English (7.5).[/bold red]")
-            return False
+            raise TrackerRuleError("Hardcoded subtitles must be identified as English (7.5).")
 
         # Section 3.1.6 & 4.1.2.1: Disc Structure Checks
         if meta.is_disc == "BDMV" and meta.discs_missing_certificate:
-            logger.info(f"{self.tracker}: [bold red]Disc source(s) missing BD certificate, skipping upload.[/bold red]")
-            return False
+            raise TrackerRuleError("Disc source(s) missing BD certificate.")
 
         if meta.is_disc in {"DVD", "HDDVD"} and meta.filelist:
             required = DISC_FOLDERS[meta.is_disc]
             if not any(required in re.split(r"[/\\]", str(f).upper())[:-1] for f in meta.filelist):
-                logger.info(f"{self.tracker}: [bold red]This full disc must contain a {required} folder.[/bold red]")
-                return False
+                raise TrackerRuleError(f"This full disc must contain a {required} folder.")
 
         # Section 3.1.7: Container Format Check (.mkv except HDTV .ts)
         if not meta.is_disc and meta.container:
             container = meta.container.lower()
             if meta.type == "HDTV":
                 if container not in ("mkv", "ts"):
-                    logger.info(f"{self.tracker}: [bold red]HDTV uploads must be .mkv or .ts.[/bold red]")
-                    return False
+                    raise TrackerRuleError("HDTV uploads must be .mkv or .ts.")
             elif container != "mkv":
-                logger.info(f"{self.tracker}: [bold red]All non-disc files must be .mkv (found '.{container}').[/bold red]")
-                return False
+                raise TrackerRuleError(f"All non-disc files must be .mkv (found '.{container}').")
 
         if meta.type and "dvd" in meta.type.lower() and "rip" in meta.type.lower():
-            logger.info(f"{self.tracker}: [bold red]DVDRIPs are not allowed.[/bold red]")
-            return False
+            raise TrackerRuleError("DVDRIPs are not allowed.")
 
         # Section 4.3.1.1: Encodes min resolution 720p
         if is_encode:
             height = meta.video_height or 0
             width = meta.video_width or 0
             if normalize_resolution(meta.resolution) == SD or (0 < height < 720 and width < 1280) or (height == 720 and 0 < width < 1280):
-                logger.info(f"{self.tracker}: [bold red]Standard-definition encodes are forbidden (4.3.1.1).[/bold red]")
-                return False
+                raise TrackerRuleError("Standard-definition encodes are forbidden (4.3.1.1).")
 
         # Section 4.3.1.6 & 4.3.1.7: Codec Restrictions for Encodes
         if is_encode:
@@ -373,17 +405,14 @@ class ULCX(UNIT3D):
                 source = " ".join(_description_notes(meta, "sources?"))
                 uhd = meta.uhd or meta.resolution == "2160p" or (meta.video_height or 0) >= 2160
                 if not is_animation and not uhd and not re.search(r"\b(?:UHD|2160p|4K)\b", source, re.IGNORECASE):
-                    logger.info(f"{self.tracker}: [bold red]x265 (HEVC) for live-action encodes is permitted ONLY if source is UHD (2160p).[/bold red]")
-                    return False
+                    raise TrackerRuleError("x265 (HEVC) for live-action encodes is permitted ONLY if source is UHD (2160p).")
             elif v_codec == "AV1" and (not is_animation or stop_motion):
-                logger.info(f"{self.tracker}: [bold red]AV1 codec is permitted ONLY for animated content. Live-action AV1 encodes are forbidden.[/bold red]")
-                return False
+                raise TrackerRuleError("AV1 codec is permitted ONLY for animated content. Live-action AV1 encodes are forbidden.")
 
             # Encodes must use CRF or multi-pass rate control.
             rate_control = x26x_single_pass_rate_control(meta.mediainfo)
             if rate_control:
-                logger.info(f"{self.tracker}: [bold red]x264/x265 encodes must use CRF or multi-pass rate control ({rate_control} detected).[/bold red]")
-                return False
+                raise TrackerRuleError(f"x264/x265 encodes must use CRF or multi-pass rate control ({rate_control} detected).")
 
         # Section 4.2.1, 4.3.1.5, 6.3, 6.6, 6.8, 6.9, 6.12: Audio & Subtitle Mediainfo Checks
         if _is_str_dict(meta.mediainfo):
@@ -398,8 +427,7 @@ class ULCX(UNIT3D):
                     for a in audio_tracks:
                         fmt = str(a.get("Format", "")).upper()
                         if fmt in ("PCM", "LPCM"):
-                            logger.info(f"{self.tracker}: [bold red]LPCM audio tracks are not allowed on non-disc uploads.[/bold red]")
-                            return False
+                            raise TrackerRuleError("LPCM audio tracks are not allowed on non-disc uploads.")
 
                 # Section 6.9: FLAC mono/stereo only on non-disc
                 if not meta.is_disc:
@@ -408,8 +436,7 @@ class ULCX(UNIT3D):
                         if fmt == "FLAC" and _media_channels(a) > 2:
                             if meta.anime and has_staff_approval(meta, "6.9"):
                                 continue
-                            logger.info(f"{self.tracker}: [bold red]FLAC audio is allowed ONLY for Mono or Stereo (1 or 2 channels) content.[/bold red]")
-                            return False
+                            raise TrackerRuleError("FLAC audio is allowed ONLY for Mono or Stereo (1 or 2 channels) content.")
 
                 # Section 4.2.1: Remux Audio Rules
                 if meta.type == "REMUX":
@@ -420,26 +447,22 @@ class ULCX(UNIT3D):
 
                         # 4.2.1.1: Lossless stereo must be FLAC 2.0
                         if is_lossless and ch == 2 and fmt != "FLAC":
-                            logger.info(f"{self.tracker}: [bold red]Remux lossless stereo track ({fmt}) must be converted to FLAC 2.0.[/bold red]")
-                            return False
+                            raise TrackerRuleError(f"Remux lossless stereo track ({fmt}) must be converted to FLAC 2.0.")
 
                         # 4.2.1.2: Lossless mono must be FLAC 1.0 or DTS-HD MA 1.0
                         if is_lossless and ch == 1 and fmt not in {"FLAC", "DTS-HD MA"}:
-                            logger.info(f"{self.tracker}: [bold red]Remux lossless mono track ({fmt}) must be converted to FLAC 1.0 or DTS-HD MA 1.0.[/bold red]")
-                            return False
+                            raise TrackerRuleError(f"Remux lossless mono track ({fmt}) must be converted to FLAC 1.0 or DTS-HD MA 1.0.")
 
                         # 4.2.1.3: Multi-channel lossless (>2ch) must be DTS-HD MA or TrueHD + core
                         if is_lossless and ch > 2 and fmt not in {"DTS-HD MA", "TRUEHD"}:
-                            logger.info(f"{self.tracker}: [bold red]Remux multi-channel lossless track cannot be {fmt} (must be DTS-HD MA or TrueHD).[/bold red]")
-                            return False
+                            raise TrackerRuleError(f"Remux multi-channel lossless track cannot be {fmt} (must be DTS-HD MA or TrueHD).")
 
                 # Section 4.3.1.8: Encodes must not use the DD+ 5.1.2 channel layout
                 if is_encode:
                     for a in audio_tracks:
                         layouts = (_mi_text(a, "ChannelLayout"), _mi_text(a, "ChannelLayout_Original"))
                         if _audio_codec(a) == "E-AC-3" and any(layout == "5.1.2" or parse_atmos_layout(layout) == (5, 1, 2) for layout in layouts):
-                            logger.info(f"{self.tracker}: [bold red]Encodes must not use the DD+ 5.1.2 channel layout.[/bold red]")
-                            return False
+                            raise TrackerRuleError("Encodes must not use the DD+ 5.1.2 channel layout.")
 
                 # Section 4.3.1.5: No multi-channel lossless audio on <= 1080p encodes; concert films are exempt
                 is_concert = any("concert" in k for k in keywords)
@@ -449,10 +472,7 @@ class ULCX(UNIT3D):
                     if res in {"720p", "1080p", SD} or (res in {None, "OTHER"} and 0 < height <= 1080):
                         for a in audio_tracks:
                             if _audio_codec(a) in LOSSLESS_CODECS and _media_channels(a) > 2:
-                                logger.info(
-                                    f"{self.tracker}: [bold red]Lossless multi-channel audio ({_audio_codec(a)}) is not permitted on 1080p or lower encodes.[/bold red]"
-                                )
-                                return False
+                                raise TrackerRuleError(f"Lossless multi-channel audio ({_audio_codec(a)}) is not permitted on 1080p or lower encodes.")
 
                 # Section 6.3: TrueHD compatibility track check
                 if not meta.is_disc:
@@ -462,11 +482,9 @@ class ULCX(UNIT3D):
                         language = language_code(_mi_text(track, "Language"))
                         embedded = any(re.search(r"\bAC-?3\b", _mi_text(track, field), re.IGNORECASE) for field in ("Format", "Format_AdditionalFeatures", "MuxingMode"))
                         if not embedded and not any(not language or language_code(_mi_text(a, "Language")) in {None, language} for a in ac3_tracks):
-                            logger.info(f"{self.tracker}: [bold red]TrueHD audio tracks must include an AC3 compatibility track.[/bold red]")
-                            return False
+                            raise TrackerRuleError("TrueHD audio tracks must include an AC3 compatibility track.")
                     if not truehd_tracks and any("compatibility" in _mi_text(a, "Title").lower() for a in ac3_tracks):
-                        logger.info(f"{self.tracker}: [bold red]AC3 compatibility tracks are only permitted for TrueHD (6.3).[/bold red]")
-                        return False
+                        raise TrackerRuleError("AC3 compatibility tracks are only permitted for TrueHD (6.3).")
 
                 if not meta.is_disc and not self.check_track_languages(meta, audio_tracks, sub_tracks):
                     return False
@@ -480,17 +498,14 @@ class ULCX(UNIT3D):
             return False
 
         if is_encode and not meta.valid_mi_settings and not has_description_note(meta, "encode settings|encoding settings|encode log|encoding log"):
-            logger.info(f"{self.tracker}: [bold red]No encoding settings in mediainfo, skipping upload.[/bold red]")
-            return False
+            raise TrackerRuleError("No encoding settings in mediainfo or description (4.3.1.4).")
 
         if meta.personalrelease:
             if meta.has_multiple_default_audio_tracks:
-                logger.info(f"{self.tracker}: [bold red]Multiple default audio tracks detected, skipping upload.[/bold red]")
-                return False
+                raise TrackerRuleError("Multiple default audio tracks detected.")
 
             if meta.has_multiple_default_subtitle_tracks:
-                logger.info(f"{self.tracker}: [bold red]Multiple default subtitle tracks detected, skipping upload.[/bold red]")
-                return False
+                raise TrackerRuleError("Multiple default subtitle tracks detected.")
 
         # Section 3.4.1: Hybrid Remux note
         if self.needs_hybrid_grade_check(meta):
@@ -503,14 +518,12 @@ class ULCX(UNIT3D):
         allowed: set[str | None] = {"en", original, None}
         audio_languages = {language_code(_mi_text(track, "Language")) for track in audio}
         if original and audio_languages - allowed:
-            logger.info(f"{self.tracker}: [bold red]Audio must be in the original language or English (6.1).[/bold red]")
-            return False
+            raise TrackerRuleError("Audio must be in the original language or English (6.1).")
         forced_languages: set[str | None] = {original, None}
         if "en" in audio_languages:
             forced_languages.add("en")
         if original and any(_mi_text(track, "Forced").lower() == "yes" and language_code(_mi_text(track, "Language")) not in forced_languages for track in subtitles):
-            logger.info(f"{self.tracker}: [bold red]Forced subtitles must match the original language or an included English dub (6.6).[/bold red]")
-            return False
+            raise TrackerRuleError("Forced subtitles must match the original language or an included English dub (6.6).")
         if not original:
             return True
 
@@ -520,8 +533,9 @@ class ULCX(UNIT3D):
         missing_default = original != "en" and english_subtitles and not any(_mi_text(track, "Default").lower() == "yes" for track in english_subtitles)
         missing_original = original != "en" and None not in audio_languages and "en" in audio_languages and original not in audio_languages
         if wrong_default or missing_default or missing_original:
+            if meta.personalrelease:
+                raise TrackerRuleError("Audio and default subtitles must follow the original-language rules for personal releases (6.10 and 6.12).")
             logger.info(f"{self.tracker}: Audio and default subtitles should follow the original-language rules (6.10 and 6.12).")
-            return not meta.personalrelease
         return True
 
     async def get_additional_data(self, meta: Meta) -> dict[str, Any]:
@@ -537,6 +551,14 @@ class ULCX(UNIT3D):
             return "The submitted TMDB ID must match the release used for the slot check."
         if "internal" in (meta.payload_edits or {}).get(self.tracker, {}) and str(data.get("internal", "0")) != str(int(self.is_internal_release(meta))):
             return "Internal status must match the release used for the slot check."
+        expected_classification = (
+            ("category_id", self._CATEGORY_IDS.get(meta.category, "0"), "Category"),
+            ("type_id", self._TYPE_IDS.get(meta.type or "", "0"), "Type"),
+            ("resolution_id", self._RESOLUTION_IDS.get(meta.resolution, "10"), "Resolution"),
+        )
+        for field, expected, label in expected_classification:
+            if field in data and str(data[field]) != expected:
+                return f"{label} must match the release used for preflight and slot checks."
         try:
             torrent = Torrent.read_stream(torrent_bytes)
         except TorfError:
@@ -582,7 +604,7 @@ class ULCX(UNIT3D):
         if meta.filelist and sorted(path.name for path in paths) != sorted(Path(file).name for file in meta.filelist):
             return "The torrent's media filenames differ from the prepared release (3.2.2)."
         if meta.category == "TV":
-            seasons = {int(match) for path in paths for match in re.findall(r"\bS(\d{1,3})(?=E\d|\b)", str(path), re.IGNORECASE)}
+            seasons = {int(match) for path in paths for match in re.findall(r"(?<![a-z0-9])S(\d{1,3})(?=E\d|[^a-z0-9]|$)", str(path), re.IGNORECASE)}
             if len(seasons) > 1:
                 return "Multi-season packs are limited to official Full Disc sets (3.1.4)."
             if not meta.tv_pack and meta.tvdb_season_int is not None and meta.tvdb_episode_int is not None:
@@ -608,6 +630,13 @@ class ULCX(UNIT3D):
             return "Remove the embedded trailer or synopsis from the description (7.4)."
         if meta.hardcoded_subs and language_code(_description_note(description, "hardcoded subtitles")) != "en":
             return "Declare the English hardcoded subtitles in the description (7.5)."
+        if (meta.adult_media or meta.tmdb_adult_media) and not has_staff_approval(meta, "2.7", description=description):
+            return "Explicit content requires evidence of ULCX staff approval in the description (2.7)."
+        if meta.category == "TV" and meta.episode and not meta.tv_pack:
+            finale = season_finale_date(meta)
+            needs_episode_approval = (finale is not None and datetime.now(UTC).date() >= finale + timedelta(days=3)) or bool(meta.get("ULCX_season_pack_exception"))
+            if needs_episode_approval and not has_staff_approval(meta, "4.5.4", description=description):
+                return "Single-episode exception uploads require ULCX staff approval in the description (4.5.4)."
 
         personal = meta.personalrelease or str(data.get("personal_release")) == "1"
         source = _description_note(description, "sources?")
@@ -631,9 +660,15 @@ class ULCX(UNIT3D):
                 return "HandBrake encodes are discouraged and this is a personal release (4.3.1.12)."
             logger.info(f"{self.tracker}: HandBrake encodes are discouraged (4.3.1.12).")
         has_comparison = any(len(set(re.findall(r"https?://[^\s,\[\]]+", block))) >= 2 for block in COMPARISON.findall(description))
-        if is_encode and kind_from_name(source) in {ENCODE, WEBRIP} and (not has_staff_approval(meta, "4.3.1.3", description=description) or not has_comparison):
+        if is_encode and _is_encode_source_note(source) and (not has_staff_approval(meta, "4.3.1.3", description=description) or not has_comparison):
             return "An encode sourced from another encode requires staff pre-approval and comparisons (4.3.1.3)."
         audio = _audio_tracks(meta)
+        if (
+            not meta.is_disc
+            and any(_audio_codec(track) == "FLAC" and _media_channels(track) > 2 for track in audio)
+            and not (meta.anime and has_staff_approval(meta, "6.9", description=description))
+        ):
+            return "Multi-channel FLAC audio requires anime eligibility and ULCX staff approval in the description (6.9)."
         if not meta.is_disc and any(not language_code(_mi_text(track, "Language")) for track in audio) and not _description_note(description, "audio languages?"):
             return "Identify any unlabelled audio languages in the description (6.2)."
         lossless_web = meta.type == "WEBDL" and any(_audio_codec(track) in LOSSLESS_CODECS and _media_channels(track) > 2 for track in audio)
@@ -655,8 +690,6 @@ class ULCX(UNIT3D):
     def needs_hybrid_grade_check(meta: Meta, *, description: str | None = None) -> bool:
         if meta.type != "REMUX":
             return False
-        if meta.webdv:
-            return True
         name_and_edition = f"{meta.edition or ''} {meta.name or ''}"
         details = f"{name_and_edition} {meta.hdr or ''}"
         notes = (
@@ -670,7 +703,7 @@ class ULCX(UNIT3D):
         has_dynamic_hdr = bool(re.search(r"\b(?:DV\b|DOLBY\s+VISION\b|HDR10\+)", details, re.IGNORECASE))
         if not has_dynamic_hdr:
             return False
-        has_hybrid = bool(re.search(r"\bHYBRID\b", details, re.IGNORECASE))
+        has_hybrid = bool(meta.webdv) or bool(re.search(r"\bHYBRID\b", details, re.IGNORECASE))
         has_web_evidence = (
             (meta.source or "").upper() in {"WEB", "WEB-DL", "WEBDL"}
             or bool(meta.service)

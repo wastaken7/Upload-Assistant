@@ -33,7 +33,9 @@ class UlcxSlotRules(SlotRules):
         if ceiling is None:
             raise UnknownTraitError(f"ULCX does not define size tiers for {res} encodes.")
         bitrate = self.require(profile.video_bitrate_kbps, "video bitrate (it decides between the Compact and Transparent slots)")
-        return "Compact" if bitrate <= ceiling else "Transparent"
+        # MediaInfo shows bitrates >= 10 Mb/s to 0.1 Mb/s, so align exact JSON values with site text ("12.0 Mb/s" is Compact).
+        shown = (bitrate + 50) // 100 * 100
+        return "Compact" if shown <= ceiling else "Transparent"
 
     def key(self, profile: ReleaseProfile) -> SlotKey:
         res = self.require(profile.resolution, "resolution")
@@ -99,11 +101,13 @@ class UlcxSlotRules(SlotRules):
                 and old.audio_languages
                 and "en" in new.audio_languages
                 and len(new.audio_languages) == 2
-                and (not original or new.audio_languages == {"en", original})
                 and len(old.audio_languages) == 1
                 and old.audio_languages < new.audio_languages
             ):
-                return Verdict.ALLOW, "Original-language and English dual audio replaces the single-audio release in this slot."
+                if original and new.audio_languages == {"en", original}:
+                    return Verdict.ALLOW, "Original-language and English dual audio replaces the single-audio release in this slot."
+                if not original:
+                    return Verdict.REVIEW, "Original language is unknown; confirm this dual-audio release pairs the original language with English."
             if old.entry.get("trumpable"):
                 return (
                     Verdict.REVIEW,
