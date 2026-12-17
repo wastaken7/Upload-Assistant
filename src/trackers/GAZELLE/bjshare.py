@@ -499,9 +499,42 @@ class BJShare:
 
         return category_map.get(category, 0)
 
-    def get_languages(self) -> str:
+    @staticmethod
+    def _portuguese_origin(countries: set[str]) -> str | None:
+        """Read Brazil/Portugal from one source's countries: "BR", "PT", "BOTH" or None."""
+        has_brazil = "BR" in countries
+        has_portugal = "PT" in countries
+        if has_brazil and has_portugal:
+            return "BOTH"
+        if has_brazil:
+            return "BR"
+        if has_portugal:
+            return "PT"
+        return None
+
+    def get_portuguese_origin(self, meta: Meta) -> str | None:
+        """Decide whether a Portuguese-language title is Brazilian ("BR") or Portuguese ("PT").
+
+        IMDb and TMDb countries of origin decide when they agree. When they disagree, or a
+        source lists both countries, an audio track tagged only pt-BR or only pt-PT breaks
+        the tie; without one, IMDb wins.
+        """
+        imdb_names = str(dict(meta.imdb_info or {}).get("country_list") or "").split(",")
+        imdb = self._portuguese_origin({{"Brazil": "BR", "Portugal": "PT"}.get(name.strip(), "") for name in imdb_names})
+        tmdb_countries = cast(list[Any], self.main_tmdb_data.get("origin_country") or [])
+        tmdb = self._portuguese_origin({str(code).upper() for code in tmdb_countries})
+
+        sources = {origin for origin in (imdb, tmdb) if origin}
+        if sources in ({"BR"}, {"PT"}):
+            return sources.pop()
+
+        audio = {"pt-BR": "BR", "pt-PT": "PT"}.get(languages_manager.explicit_portuguese_audio_variant(meta) or "")
+        if audio:
+            return audio
+        return next((origin for origin in (imdb, tmdb) if origin in ("BR", "PT")), None)
+
+    def get_languages(self, meta: Meta) -> str:
         lang_code = self.main_tmdb_data.get("original_language")
-        origin_countries = self.main_tmdb_data.get("origin_country", [])
 
         if not lang_code:
             return "Outro"
@@ -509,7 +542,7 @@ class BJShare:
         language_name = None
 
         if lang_code == "pt":
-            language_name = "Português (pt)" if "PT" in origin_countries else "Português"
+            language_name = "Português (pt)" if self.get_portuguese_origin(meta) == "PT" else "Português"
         else:
             try:
                 language_name = language_names.display_name(langcodes.Language.make(lang_code), "pt").capitalize()
@@ -638,11 +671,16 @@ class BJShare:
     async def get_subtitle(self, meta: Meta) -> str:
         if not meta.language_checked:
             await languages_manager.process_desc_language(meta, tracker=self.tracker)
-        found_language_strings = meta.subtitle_languages
+        found_language_strings = meta.subtitle_languages or []
+        if isinstance(found_language_strings, str):
+            found_language_strings = [found_language_strings]
+        # A typed hardcoded-subtitle language arrives as written, e.g. "portuguese" or "pt-BR".
+        portuguese_names = {"portuguese", "português", "portugues", "pt", "pt-br"}
+        has_portuguese = any(str(lang).strip().casefold() in portuguese_names for lang in found_language_strings)
 
         subtitle_type = "Nenhuma"
 
-        if found_language_strings is not None and "Portuguese" in found_language_strings:
+        if has_portuguese:
             subtitle_type = "Embutida"
             if meta.hardcoded_subs:
                 subtitle_type = "Queimada no vídeo"
@@ -856,9 +894,7 @@ class BJShare:
             return payload_preview.Later(payload_preview.DESCRIPTION_NOTE)
         builder = DescriptionBuilder(self.tracker, self.config, "pt-BR")
         meta.episode_tmdb_data = self.episode_tmdb_data
-        signature = (
-            f"[align=right][url=https://github.com/wastaken7/Upload-Assistant][size=1]Compartilhado com {meta.ua_name} {meta.current_version} (fork)[/size][/url][/align]"
-        )
+        signature = f"[align=right][url=https://github.com/wastaken7/Upload-Assistant][size=1]{meta.ua_signature}[/size][/url][/align]"
         sheet_links = self.get_animated_sheet_links(meta)
 
         description = await builder.general_description_generator(
@@ -1070,7 +1106,7 @@ class BJShare:
         description_node = description_node or next((quote for quote in quotes if "fullSize" in (quote.get("class") or [])), None)
         description = ""
         if description_node:
-            # Drop the "Shared with Upload-Assistant" style signatures of other uploads.
+            # Drop the Upload-Assistant signatures of other uploads.
             for link in description_node.find_all("a", href=re.compile(r"github\.com/[^/]+/Upload-Assistant", re.IGNORECASE)):
                 parent = link.parent
                 link.decompose()
@@ -1218,6 +1254,10 @@ class BJShare:
         """The upload is sent as INTERNAL when its group is one of the configured internal groups."""
         settings = self.config["TRACKERS"][self.tracker]
         return bool(meta.tag) and settings.get("internal", False) is True and meta.tag[1:] in settings.get("internal_groups", [])
+
+    def uses_internal_dupe_exemption(self, meta: Meta) -> bool:
+        """An INTERNAL upload competes only with INTERNAL releases, unless ``internal_dupe_exemption`` is off."""
+        return self.is_internal_upload(meta) and self.config["TRACKERS"][self.tracker].get("internal_dupe_exemption", True) is not False
 
     @staticmethod
     def audio_label(text: str) -> str | None:
@@ -1417,7 +1457,7 @@ class BJShare:
 
         if torrent_details_table:
             if category in ("TV", "MOVIE"):
-                setattr(meta, INTERNAL_UPLOAD_KEY, self.is_internal_upload(meta))
+                setattr(meta, INTERNAL_UPLOAD_KEY, self.uses_internal_dupe_exemption(meta))
                 existing_audio = self.get_existing_audio(torrent_details_table, meta, category)
                 if existing_audio:
                     upload_audio = await self.get_audio(meta)
@@ -2348,7 +2388,7 @@ class BJShare:
                     "duracaoMIN": str(minutes),
                     "duracaotipo": "selectbox",
                     "fichatecnica": await self.build_description(meta),
-                    "idioma": self.get_languages(),
+                    "idioma": self.get_languages(meta),
                     "imdblink": self.get_imdblink(meta),
                     "qualidade": self.get_bitrate(meta),
                     "release": meta.service_longname,

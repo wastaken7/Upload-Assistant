@@ -542,6 +542,23 @@ def test_get_subtitle_hardcoded_portuguese():
     assert result == "Queimada no vídeo"  # noqa: S101
 
 
+@pytest.mark.parametrize("language", ["portuguese", "Português", "pt-BR", "pt"])
+def test_get_subtitle_hardcoded_language_as_typed(language):
+    tracker = object.__new__(BJShare)
+    tracker.tracker = "BJSHARE"
+    meta = Meta(
+        {
+            "language_checked": True,
+            "subtitle_languages": [language],
+            "hardcoded_subs": True,
+            "hardcoded_subs_language": language,
+        }
+    )
+
+    result = asyncio.run(tracker.get_subtitle(meta))
+    assert result == "Queimada no vídeo"  # noqa: S101
+
+
 def test_get_subtitle_embedded_portuguese():
     tracker = object.__new__(BJShare)
     tracker.tracker = "BJSHARE"
@@ -589,6 +606,52 @@ def test_get_audio_european_portuguese_is_outro(audio_tags, is_disc, expected):
     )
 
     assert asyncio.run(tracker.get_audio(meta)) == expected  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "imdb_countries, tmdb_countries, audio_tags, is_disc, expected",
+    [
+        # IMDb and TMDb agree: the audio tag is ignored.
+        ("Brazil", ["BR"], ["pt-PT"], "", "Português"),
+        ("Portugal", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        # They disagree: an audio tag with only one variant breaks the tie.
+        ("Brazil", ["PT"], ["pt-BR"], "", "Português"),
+        ("Brazil", ["PT"], ["pt-PT"], "", "Português (pt)"),
+        # They disagree and the audio has no single variant: IMDb wins.
+        ("Brazil", ["PT"], ["pt"], "", "Português"),
+        ("Portugal", ["BR"], ["pt-BR", "pt-PT"], "", "Português (pt)"),
+        ("Portugal", ["BR"], ["pt-BR"], "BDMV", "Português (pt)"),
+        # Only one source names a country: it decides alone.
+        ("", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        ("Brazil", [], ["pt-PT"], "", "Português"),
+        ("United States", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        # Neither source names Brazil or Portugal: the audio tag decides.
+        ("", [], ["pt-PT"], "", "Português (pt)"),
+        ("", [], ["pt"], "", "Português"),
+        # A co-production listing both countries is a doubt the audio tag settles.
+        ("Brazil, Portugal", [], ["pt-PT"], "", "Português (pt)"),
+        ("Brazil, Portugal", ["PT"], ["pt-BR"], "", "Português"),
+        ("Brazil, Portugal", [], ["pt"], "", "Português"),
+    ],
+)
+def test_get_languages_portuguese_origin(imdb_countries, tmdb_countries, audio_tags, is_disc, expected):
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = {"original_language": "pt", "origin_country": tmdb_countries}
+    tracks = [{"@type": "General"}, *({"@type": "Audio", "Language": tag} for tag in audio_tags)]
+    meta = Meta(
+        imdb_info={"country_list": imdb_countries},
+        is_disc=is_disc,
+        mediainfo={"media": {"track": tracks}},
+    )
+
+    assert tracker.get_languages(meta) == expected  # noqa: S101
+
+
+def test_get_languages_without_imdb_info_uses_tmdb():
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = {"original_language": "pt", "origin_country": ["PT"]}
+
+    assert tracker.get_languages(Meta()) == "Português (pt)"  # noqa: S101
 
 
 FRAGMENT_HTML = (
@@ -796,6 +859,20 @@ def test_search_existing_records_internal_upload(tag, internal):
     asyncio.run(tracker.search_existing(meta))
 
     assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+
+
+@pytest.mark.parametrize("exemption, internal", [(True, True), (False, False)])
+def test_search_existing_internal_dupe_exemption_can_be_turned_off(exemption, internal):
+    from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
+
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    tracker.config["TRACKERS"]["BJSHARE"]["internal_dupe_exemption"] = exemption
+    meta.tag = "-Mine"
+
+    asyncio.run(tracker.search_existing(meta))
+
+    assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+    assert tracker.is_internal_upload(meta) is True  # noqa: S101
 
 
 def test_release_details_reads_open_matte():

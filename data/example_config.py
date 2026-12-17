@@ -313,6 +313,9 @@ config: dict[str, Any] = {
         # Apply PAR scaling to DVD screenshots and DVD menu captures by default.
         # Set to False to keep their coded dimensions instead.
         "scale_dvd_screenshots_for_par": True,
+        # Maximum seconds per DVD screenshot attempt or single-pass VOB batch.
+        # Increase for slow storage or long titles that require sequential decoding.
+        "dvd_screenshot_timeout": 1800,
         # Maximum number of FFmpeg processes that can run at once.
         # The effective limit is the lower of this value and the number of screenshots.
         "process_limit": "4",
@@ -626,7 +629,7 @@ config: dict[str, Any] = {
         #   IMMORTALSEED, INFINITYHD, IPTORRENTS, ITATORRENTS, KUFIRC, LAJIDUI, LASTDIGITALUNDERGROUND, LATTEAM, LEMONHD, LOCADORA, LONGPT, LST,
         #   LUMINARR, MAKINGOFF, MIDNIGHTSCENE, MTEAM, NEBULANCE, NIGHTBLOOM, NORDICQUALITY, NZBGEEK, NZBNEST, OLDTOONSWORLD, ONLYENCODES, ORPHEUS, PASSTHEPOPCORN,
         #   PEERGARDEN, POLISHTORRENT, PORTUGAS, PRIVATEHD, PTCAFE, PTERCLUB, PTFANS, PTGTK, PTSKIT, PTZONE, QINGWA, RACING4EVERYONE, RAILGUNPT,
-        #   RASTASTUGAN, REELFLIX, RETROFLIX, RETROMOVIESCLUB, ROCKETHD, SAMARITANO, SEEDCORE, SEEDPOOL, SHADOW, SHAREISLAND, SIMURG, SKIPTHECOMMERCIALS, SPEEDAPP,
+        #   RASTASTUGAN, REELFLIX, RETROFLIX, RETROMOVIESCLUB, RETROTOON, ROCKETHD, SAMARITANO, SEEDCORE, SEEDPOOL, SHADOW, SHAREISLAND, SIMURG, SKIPTHECOMMERCIALS, SPEEDAPP,
         #   SUIO, SWARMAZON, THELEACHZONE, THEOLDSCHOOL, TORRENTEROS, TORRENTHAVEN, TORRENTHR, TORRENTLEECH, TOTHEGLORY, TVCHAOSUK, ULCX, UTOPIA,
         #   VULTU, XINGYUNGEPT, YUSCENE, ZENITH, ZMPT
         # This list is validated against the tracker blocks below by the test suite.
@@ -985,6 +988,9 @@ config: dict[str, Any] = {
             "show_group_if_anon": True,
             # Set this to True if you want to allow external subtitles to be included in the upload
             "allow_ext_subtitles": True,
+            # INTERNAL uploads (your release group in "internal_groups" with "internal": True) are dupes only of other INTERNAL releases.
+            # Set to False to check dupes like a regular user, against every release on the site. The upload is still sent as INTERNAL.
+            "internal_dupe_exemption": True,
             # The configurations below override the DEFAULT configuration
             "add_logo": True,
             "thumbnail_size": "",
@@ -1100,7 +1106,7 @@ config: dict[str, Any] = {
             "use_for_search": False,
             "api_key": "",
             "anon": True,
-            # BiOMA Zipline API key/token for rehosting screenshots when uploading releases with tag 'BiOMA' (Host: https://img.thebioma.space/)
+            # BiOMA Zipline API key/token for rehosting screenshots when uploading releases with tag 'BiOMA' (Host: https://img.thebioma.online/)
             "bioma_api_key": "",
             # Send uploads to the moderation queue for staff review and approval
             "modq": False,
@@ -3076,6 +3082,15 @@ config: dict[str, Any] = {
             "bluray_image_size": "",
             "add_audio_spectrogram": True,
             "inject_delay": 0,
+        },
+        "RETROTOON": {
+            "cli_alias": "RTW",
+            # RetroToon World upload API key and separate torrent/RSS passkey for duplicate searches.
+            "api_key": "",
+            "passkey": "",
+            # For non-anime TV use 1 for Retro Cartoons or 2 for Modern Cartoons. No assumed era cutoff.
+            "tv_category": "",
+            "anon": False,
         },
         "ROCKETHD": {
             "cli_alias": "RHD",

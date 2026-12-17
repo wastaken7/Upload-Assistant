@@ -12,6 +12,7 @@ from src.get_name import NameComponents, build_name_components
 from src.languages import languages_manager
 from src.meta import Meta
 from src.tmdb import get_tmdb_localized_data
+from src.unit3d_catalogs import distributor_label
 
 DVD_SOURCES = ("PAL DVD", "NTSC DVD", "DVD")
 
@@ -45,6 +46,8 @@ class VideoNameRules:
     # DVD-sourced releases: whether resolution and video codec appear (most guides omit both).
     dvd_resolution: bool = False
     dvd_video_codec: bool = False
+    # Full discs name the distributor before the region.
+    disc_distributor: bool = False
     # "cut": next to the cut (generic order); "source": right before the source; "source_on_discs": only full discs move.
     three_d_slot: Literal["cut", "source", "source_on_discs"] = "source"
     aka: bool = True
@@ -138,6 +141,7 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
     language_before_cut = language if rules.language_slot == "before_cut" else ""
     language_before_resolution = language if rules.language_slot == "before_resolution" else ""
     region = meta.region or ""
+    distributor = distributor_label(meta.distributor) if rules.disc_distributor and is_disc else ""
     video_codec = meta.video_codec
     dvd_video_codec = video_codec if rules.dvd_video_codec else ""
     video_encode = meta.video_encode
@@ -145,11 +149,11 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
 
     details: list[str]
     if is_disc and meta.is_disc == "BDMV":
-        details = [hybrid, parts.repack, language_before_resolution, resolution, region, three_d_source, uhd, source, parts.hdr, video_codec, audio]
+        details = [hybrid, parts.repack, language_before_resolution, resolution, distributor, region, three_d_source, uhd, source, parts.hdr, video_codec, audio]
     elif is_disc and meta.is_disc == "DVD":
-        details = [parts.repack, language_before_resolution, resolution, region, source, meta.dvd_size, dvd_video_codec, audio]
+        details = [parts.repack, language_before_resolution, resolution, distributor, region, source, meta.dvd_size, dvd_video_codec, audio]
     elif is_disc and meta.is_disc == "HDDVD":
-        details = [parts.repack, language_before_resolution, resolution, region, source, video_codec, audio]
+        details = [parts.repack, language_before_resolution, resolution, distributor, region, source, video_codec, audio]
     elif name_type == "REMUX" and source in ("BluRay", "HDDVD"):
         details = [hybrid, parts.repack, language_before_resolution, resolution, three_d_source, uhd, source, "REMUX", parts.hdr, video_codec, audio]
     elif name_type == "REMUX" and source in DVD_SOURCES:

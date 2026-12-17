@@ -564,7 +564,7 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                 api_key = config.get("DEFAULT", {}).get("midnightscene_api_key")
                 host_name = "MidnightScene"
             elif img_host == "bioma":
-                url = "https://img.thebioma.space/api/upload"
+                url = "https://img.thebioma.online/api/upload"
                 api_key = config.get("TRACKERS", {}).get("CAPYBARABR", {}).get("bioma_api_key")
                 host_name = "BiOMA"
             else:
