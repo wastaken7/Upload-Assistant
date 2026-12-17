@@ -196,6 +196,14 @@ def test_item_notifications_group_events() -> None:
     assert notes["dupes_found"].lines == ("Example.Release.2024.1080p", "LST: 2 possible duplicates")
 
 
+@pytest.mark.parametrize("choices", [[], ["[red]", "my [box]"]])
+def test_preflight_notification_preserves_literal_clients(choices):
+    message = "Upload held before posting. Already on [red], routed to my [box] (MOVIE)."
+    status = {"upload_success": False, "status_message": message, "retry_clients": choices}
+    (note,) = notifications.item_notifications(_meta(tracker_status={"TEST": status}))
+    assert note.lines[1] == f"TEST: {message}"
+
+
 def test_debug_run_sends_no_success() -> None:
     events = {note.event for note in notifications.item_notifications(_meta(debug=True))}
 

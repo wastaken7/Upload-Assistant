@@ -15,8 +15,11 @@ import traceback
 from pathlib import Path
 from typing import cast
 
+from src.meta import Meta
+from src.torrent_clients.qui import RouteHold, torrent_endpoint
 from src.webui_events import GUI_ITEM_POSITION_ENV, GUI_RETRY_TRACKERS_ENV
 from src.webui_paths import MAX_UPLOAD_PATHS, QUEUE_ENV, QUEUE_HASH_ENV, ROOTS_ENV, InspectedDirectories
+from web_ui import config_store
 from web_ui import context as context_mod
 from web_ui import paths as paths_mod
 from web_ui import processes as processes_mod
@@ -730,6 +733,26 @@ def retry_session_trackers():
     data = _request_json_dict()
     session_id = str(data.get("session_id", "")).strip()
     item = data.get("item", 1)
+    client = data.get("client")
+    if client is not None:
+        names = Meta(client=client).requested_clients() if isinstance(client, str) else None
+        try:
+            if not names or any(n.startswith("-") or not n.isprintable() for n in names):
+                raise ValueError
+            named = {n for n in names if not n.startswith("qui:")}
+            if named and not named.issubset(config_store.configured_client_names()):
+                raise ValueError
+            if len(named) != len(names):
+                config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+                routing = config.get("TORRENT_ROUTING")
+                if not isinstance(routing, dict) or routing.get("enabled") is not True:
+                    raise ValueError
+                for name in names:
+                    if name.startswith("qui:"):
+                        torrent_endpoint(name)
+            client = ",".join(names)
+        except ValueError, RouteHold:
+            return jsonify({"error": "Invalid retry client", "success": False}), 400
     raw_trackers = data.get("trackers")
     if not session_id:
         return jsonify({"error": "Missing session_id", "success": False}), 400
@@ -767,7 +790,7 @@ def retry_session_trackers():
         paths_mod._assert_safe_resolved_path(validated_path)
         if paths_mod._is_generated_queue(validated_path):
             raise ValueError("Nested queues are not allowed")
-        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon)
+        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon, client=client)
         validated_args = paths_mod._validate_upload_assistant_args(retry_args)
     except (OSError, ValueError, TypeError) as err:
         console.print(f"Refusing tracker retry for session {session_id}: {err}", markup=False)

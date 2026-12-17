@@ -289,11 +289,12 @@ def _replace_config_value_in_source(source: str, key_path: list[str], new_value:
     if lineno is None or end_lineno is None:
         raise ValueError("Unable to locate config value position")
 
-    lines = source.splitlines(keepends=True)
+    raw = source.encode("utf-8")  # AST column offsets count UTF-8 bytes.
+    lines = raw.splitlines(keepends=True)
     start = sum(len(line) for line in lines[: lineno - 1]) + col_offset
     end = sum(len(line) for line in lines[: end_lineno - 1]) + end_col_offset
 
-    updated_source = f"{source[:start]}{new_value}{source[end:]}"
+    updated_source = (raw[:start] + new_value.encode("utf-8") + raw[end:]).decode("utf-8")
 
     # Reformat the entire config to ensure consistent styling
     updated_tree = ast.parse(updated_source)
@@ -909,6 +910,12 @@ def _parse_example_metadata(source: str) -> tuple[dict[str, list[str]], dict[str
     return comment_map, subsection_map
 
 
+def configured_client_names() -> list[str]:
+    user = _load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+    example = _load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
+    return _configured_torrent_client_names(user, example)
+
+
 def _configured_torrent_client_names(
     user_config: Mapping[str, Any],
     example_config: Mapping[str, Any],
@@ -918,7 +925,9 @@ def _configured_torrent_client_names(
     example_clients = _as_dict(example_config.get("TORRENT_CLIENTS")) or {}
     example_by_name = {str(name).casefold(): _as_dict(value) or {} for name, value in example_clients.items()}
 
-    referenced: set[str] = set()
+    routing = _as_dict(user_config.get("TORRENT_ROUTING")) or {}
+    cards = _as_dict(routing.get("instances")) or {}
+    referenced = {name.casefold() for name in cards if not name.startswith("qui:")}
     default_section = _as_dict(user_config.get("DEFAULT")) or {}
     for key in ("default_torrent_client", "injecting_client_list", "searching_client_list"):
         value = default_section.get(key)
@@ -950,6 +959,8 @@ def _apply_config_update(source: str, example_config: dict[str, Any], data: dict
 
     if not path:
         raise ValueError("Invalid path")
+    if path[0] == "TORRENT_ROUTING":
+        raise ValueError("Use the automatic routing editor")
     example_value = _get_nested_value(example_config, path)
 
     if example_value is None and len(path) >= 3 and path[0] == "TORRENT_CLIENTS":

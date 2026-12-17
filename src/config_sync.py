@@ -20,6 +20,7 @@ _USER_MANAGED_PATHS = frozenset(
     {
         ("TRACKERS",),
         ("TORRENT_CLIENTS",),
+        ("TORRENT_ROUTING",),
         ("DEFAULT", "metadata_cache_services"),
         ("DEFAULT", "tag_overrides"),
     }

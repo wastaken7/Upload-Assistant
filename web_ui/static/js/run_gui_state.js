@@ -183,7 +183,22 @@
           artwork: artworkUrl(data.artwork),
         });
         items.sort((a, b) => a.index - b.index);
-        return { ...state, items, currentItem: data.index };
+        const next = { ...state, items, currentItem: data.index };
+        const hold = data.routing_hold;
+        if (!hold?.reason) return next;
+        return addNotice(
+          next,
+          {
+            level: "warning",
+            tracker: hold.tracker,
+            text:
+              "Torrent injection held for " +
+              text(hold.client) +
+              ". " +
+              text(hold.reason),
+          },
+          data.index,
+        );
       }
       case "stage": {
         const key = text(data.key);
@@ -340,6 +355,10 @@
               status,
               link: text(data.link) || previous.link || "",
               torrentId: text(data.torrent_id) || previous.torrentId || "",
+              retryClients:
+                status === "failed"
+                  ? (data.retry_clients ?? previous.retryClients)
+                  : undefined,
               message:
                 data.status === "success"
                   ? text(data.message)
@@ -419,6 +438,7 @@
             link: "",
             torrentId: "",
             message: "Retrying",
+            retryClients: undefined,
             duration: null,
           };
         }
@@ -525,6 +545,17 @@
           )
           .map((entry) => entry.tracker)
       : [];
+
+  // Never override a normal failure alongside a routing hold, or send a
+  // client that one of the selected trackers excludes.
+  const retryClientChoices = (rows, failed) => {
+    const choices = rows
+      .filter((row) => failed.includes(row.tracker))
+      .map((row) => row.retryClients || []);
+    return (choices[0] || []).filter((name) =>
+      choices.every((list) => list.includes(name)),
+    );
+  };
 
   /** Derive the lists each GUI block renders. */
   const selectRunGuiView = (state) => {
@@ -937,6 +968,7 @@
     markRunGuiPromptAnswered,
     selectRunGuiView,
     getRetryableTrackers,
+    retryClientChoices,
     getDebugRunRows,
   };
   window.UARunGui = api;

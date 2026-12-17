@@ -1,7 +1,8 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import ast
 import os
-from pathlib import Path, PureWindowsPath
+import posixpath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import cast
 
 
@@ -24,8 +25,22 @@ def coerce_str_list(value: object) -> list[str]:
     return [str(value)] if value is not None else []
 
 
-def is_path_under(path: str | Path, root: str | Path) -> bool:
+def client_path(path: str) -> str:
+    """Preserve literal backslashes in absolute POSIX paths."""
+    if PureWindowsPath(path).drive or path.startswith("\\"):
+        return PureWindowsPath(path).as_posix()
+    return PurePosixPath(path).as_posix()
+
+
+def clean(path: str) -> str:
+    normalized = client_path(path)
+    return normalized.casefold() if PureWindowsPath(path).drive else normalized
+
+
+def is_path_under(path: str | Path, root: str | Path, *, client_path: bool = False) -> bool:
     """Return whether path is within root using case-insensitive boundaries."""
+    if client_path:
+        return PurePosixPath(posixpath.normpath(clean(str(path)))).is_relative_to(posixpath.normpath(clean(str(root))))
     return _relative_path_parts(path, root) is not None
 
 

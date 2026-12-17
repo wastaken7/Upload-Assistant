@@ -54,7 +54,9 @@
 
 ## Torrent Clients
 
-**This field is REQUIRED and only ONE is needed, but if you have more, you can switch easily by changing the `default_torrent_client` or calling --client [NAME] while uploading.**
+For automatic injection, see [Automatic torrent routing](automatic-routing.md). One Qui server and native key can cover all authorized qBittorrent instances.
+
+For manual selection, set `default_torrent_client` or pass `--client NAME` when uploading.
 
 If you wish to add to your client manually use `none`.
 

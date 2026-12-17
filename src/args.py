@@ -19,6 +19,7 @@ from src.bluray_com import normalize_bluray_url
 from src.meta import Meta
 from src.upload_schedule import parse_duration, resolve_upload_at
 
+CATEGORY_CHOICES = ("movie", "tv", "sports", "fanres", "book", "game", "music", "xxx")
 MUSIC_MEDIA_CHOICES = ("cd", "web", "vinyl", "dvd", "bd", "soundboard", "sacd", "dat", "cassette")
 MUSIC_RELEASE_TYPE_CHOICES = (
     "album",
@@ -632,7 +633,7 @@ class Args:
             nargs=1,
             required=False,
             help="Category [movie, tv, sports, fanres, book, game, music, xxx]",
-            choices=["movie", "tv", "sports", "fanres", "book", "game", "music", "xxx"],
+            choices=CATEGORY_CHOICES,
             dest="manual_category",
         )
         _set_completer(action_c, category_completer)
@@ -1180,7 +1181,7 @@ class Args:
             "--client",
             nargs=1,
             required=False,
-            help="Use these torrent clients instead of the configured ones (comma-separated, e.g. qbit,rtorrent; 'none' to skip)",
+            help="Use these torrent clients instead of the configured ones (comma-separated, e.g. qbit,rtorrent or qui:7 with routing enabled, 'none' to skip)",
         )
         parser.add_argument("-qbt", "--qbit-tag", dest="qbit_tag", nargs=1, required=False, help="Add to qbit with this tag")
         parser.add_argument("-qbc", "--qbit-cat", dest="qbit_cat", nargs=1, required=False, help="Add to qbit with this category")
