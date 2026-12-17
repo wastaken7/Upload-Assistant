@@ -244,7 +244,7 @@ class TrackerStatusManager:
                         local_tracker_status["skip_reason"] = "missing_fields"
 
                 # Check for missing required GAME fields in unattended mode
-                elif local_meta.get("category") == "GAME" and local_meta.get("unattended", False):
+                elif local_meta.category == "GAME" and (local_meta.manual_category or "").upper() != "SOFTWARE" and local_meta.unattended:
                     game_required_fields = ["title", "year", "platform"]
                     game_missing: list[str] = []
                     for f in game_required_fields:

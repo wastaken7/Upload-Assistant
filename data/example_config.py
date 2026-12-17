@@ -1245,8 +1245,8 @@ config: dict[str, Any] = {
             "use_for_search": False,
             "api_key": "",
             "anon": True,
-            # Send uploads to the moderation queue for staff review and approval
-            "modq": False,
+            # DarkPeers uploads always enter the moderation queue.
+            "modq": True,
             # For authorized users only. Do not change this unless you know what you are doing
             # Upload as featured
             "featured": False,

@@ -62,6 +62,7 @@ async def provision_tracker_torrents(
                 continue
             tracker_settings: object = tracker_configs.get(tracker, {})
             allow_subs = _is_str_mapping(tracker_settings) and bool(tracker_settings.get("allow_ext_subtitles", False))
+            allow_subs = allow_subs and getattr(factory, "allows_external_subtitles", True)
             layout: TorrentLayout = "base_subs" if allow_subs and manifest.default_path("base_subs") is not None else "base"
             policy = cast(TorrentPolicy | None, getattr(factory, "torrent_policy", None))
             if manifest.select(tracker, layout, policy, preferred=_preferred_variants(meta, manifest, layout)) is not None:

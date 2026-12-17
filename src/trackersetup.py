@@ -207,7 +207,7 @@ class TrackerSetup:
         return tracker_class(self.config)
 
     def filter_unsupported_trackers(self, meta: Meta) -> None:
-        category = meta.category
+        category = "SOFTWARE" if (meta.manual_category or "").upper() == "SOFTWARE" else meta.category
         if not category:
             return
 
@@ -562,7 +562,7 @@ class TrackerSetup:
                     result = True
 
         if result:
-            if not meta.unattended or meta.unattended_confirm:
+            if tracker.upper() != "DARKPEERS" and (not meta.unattended or meta.unattended_confirm):
                 try:
                     with webui_events.field_prompt(
                         "Banned release group",
