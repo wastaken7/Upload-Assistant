@@ -1,9 +1,13 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import asyncio
 import json
+import math
 import platform
 import re
+import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -274,6 +278,93 @@ class UNIT3D:
 
         return has_slot_rules(self.tracker) and slot_rules_apply(meta, self.config)
 
+    # Pacing of per-torrent detail requests (seconds unless noted).
+    DETAIL_REQUEST_SPACING = 0.5  # when the tracker sends no rate-limit headers, or few requests remain
+    DETAIL_RATE_LIMIT_HEADROOM = 5  # X-RateLimit-Remaining at or above this skips the spacing
+    DETAIL_MAX_BACKOFF = 10.0  # longest Retry-After / X-RateLimit-Reset wait honoured inline
+    DETAIL_FALLBACK_BACKOFF = 2.0  # when rate limited without a usable wait header
+
+    @staticmethod
+    def _header_seconds(value: str | None) -> float | None:
+        """Seconds from now encoded by a Retry-After or X-RateLimit-Reset value (delta, epoch or HTTP date)."""
+        if not value or not value.strip():
+            return None
+        try:
+            number = float(value.strip())
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(value.strip())
+            except TypeError, ValueError, IndexError:
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            return max(0.0, when.timestamp() - time.time())
+        if not math.isfinite(number) or number < 0:
+            return None
+        if number > 1_000_000_000:  # Laravel sends X-RateLimit-Reset as a Unix timestamp
+            return max(0.0, number - time.time())
+        return number
+
+    @classmethod
+    def _requested_wait(cls, response: Any) -> float | None:
+        """Uncapped wait the tracker asked for via Retry-After, then X-RateLimit-Reset."""
+        response_headers = getattr(response, "headers", None) or {}
+        for name in ("Retry-After", "X-RateLimit-Reset"):
+            seconds = cls._header_seconds(response_headers.get(name))
+            if seconds is not None:
+                return seconds
+        return None
+
+    @staticmethod
+    def _rate_limit_remaining(response: Any) -> int | None:
+        """Remaining requests advertised by X-RateLimit-Remaining, or None when absent or unreadable."""
+        response_headers = getattr(response, "headers", None) or {}
+        raw = response_headers.get("X-RateLimit-Remaining")
+        if raw is None:
+            return None
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            return None
+
+    @classmethod
+    def _detail_request_delay(cls, response: Any) -> float:
+        """Spacing before the next detail request, adapted to the tracker's rate-limit headers."""
+        response_headers = getattr(response, "headers", None) or {}
+        backoff = cls._requested_wait(response)
+        capped_backoff = cls.DETAIL_FALLBACK_BACKOFF if backoff is None else min(backoff, cls.DETAIL_MAX_BACKOFF)
+        if getattr(response, "status_code", None) == 429 or response_headers.get("Retry-After") is not None:
+            return capped_backoff
+        remaining = cls._rate_limit_remaining(response)
+        if remaining is None:
+            return cls.DETAIL_REQUEST_SPACING  # header absent or unreadable: keep the conservative spacing
+        if remaining >= cls.DETAIL_RATE_LIMIT_HEADROOM:
+            return 0.0
+        if remaining <= 0:
+            return capped_backoff
+        return cls.DETAIL_REQUEST_SPACING
+
+    async def _retry_rate_limited_detail(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], error: Exception) -> tuple[Any, Any] | Exception | None:
+        """Retry a 429'd detail request once when the tracker asks for a short wait.
+
+        Returns (response, data) on success, the retry's own error when the retry fails, or None when no retry was made.
+        """
+        if not isinstance(error, httpx.HTTPStatusError) or error.response.status_code != 429:
+            return None
+        wait = self._requested_wait(error.response)
+        wait = self.DETAIL_FALLBACK_BACKOFF if wait is None else wait
+        if wait > self.DETAIL_MAX_BACKOFF:
+            return None
+        logger.debug(f"{self.tracker}: rate limited, retrying torrent detail in {wait:.1f}s")
+        await asyncio.sleep(wait)
+        try:
+            response = await client.get(url, headers=headers)
+            response.raise_for_status()
+            return response, response.json()
+        except (httpx.HTTPError, ValueError) as e:
+            logger.debug(f"{self.tracker}: retry of {url} failed: {e}")
+            return e
+
     async def _fill_torrent_details(self, client: httpx.AsyncClient, headers: dict[str, str], entries: list[dict[str, Any]]) -> None:
         """Fetch MediaInfo/BDInfo per torrent when the search results leave them out."""
         detail_base = self.search_url.rsplit("/filter", 1)[0]
@@ -281,25 +372,58 @@ class UNIT3D:
             return
         if len(entries) > MAX_TORRENT_DETAIL_REQUESTS:
             logger.debug(f"{self.tracker}: fetching details for the first {MAX_TORRENT_DETAIL_REQUESTS} of {len(entries)} results")
-        for index, entry in enumerate(entries[:MAX_TORRENT_DETAIL_REQUESTS]):
-            if index:
-                # Sequential and spaced out to stay well within API rate limits.
-                await asyncio.sleep(0.5)
+        detail_entries = entries[:MAX_TORRENT_DETAIL_REQUESTS]
+        delay = self.DETAIL_REQUEST_SPACING
+        for index, entry in enumerate(detail_entries):
+            if index and delay > 0:
+                # Sequential; spacing adapts to X-RateLimit-Remaining / Retry-After when the tracker sends them.
+                await asyncio.sleep(delay)
             try:
                 response = await client.get(f"{detail_base}/{entry['id']}", headers=headers)
                 response.raise_for_status()
                 data = response.json()
             except (httpx.HTTPError, ValueError) as e:
-                logger.debug(f"{self.tracker}: could not fetch details for torrent {entry['id']}: {e}")
-                continue
-            if not isinstance(data, dict):
-                continue
-            payload = cast(dict[str, Any], data)
-            nested = cast(dict[str, Any], payload.get("data") or {})
-            attributes = cast(dict[str, Any], payload.get("attributes") or nested.get("attributes") or {})
-            for key in ("media_info", "bd_info", "description"):
-                if key in entry and key in attributes:
-                    entry[key] = attributes.get(key)
+                retried = await self._retry_rate_limited_detail(client, f"{detail_base}/{entry['id']}", headers, e)
+                if not isinstance(retried, tuple):
+                    # A failed retry carries the freshest rate-limit headers; base the stop/backoff decision on it.
+                    error = e if retried is None else retried
+                    logger.debug(f"{self.tracker}: could not fetch details for torrent {entry['id']}: {error}")
+                    failed = error.response if isinstance(error, httpx.HTTPStatusError) else None
+                    if failed is not None:
+                        failed_headers = getattr(failed, "headers", None) or {}
+                        requested_wait = self._requested_wait(failed) or 0.0
+                        remaining = self._rate_limit_remaining(failed)
+                        if failed.status_code == 429:
+                            if requested_wait > self.DETAIL_MAX_BACKOFF:
+                                logger.debug(f"{self.tracker}: rate limited for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                                break
+                            if retried is not None:
+                                logger.debug(f"{self.tracker}: still rate limited after retry, skipping remaining detail requests")
+                                break
+                        elif failed_headers.get("Retry-After") is not None and requested_wait > self.DETAIL_MAX_BACKOFF:
+                            logger.debug(
+                                f"{self.tracker}: HTTP {failed.status_code} asked to retry after longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests"
+                            )
+                            break
+                        elif remaining is not None and remaining <= 0 and requested_wait > self.DETAIL_MAX_BACKOFF:
+                            logger.debug(f"{self.tracker}: rate limit exhausted for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                            break
+                    delay = self.DETAIL_REQUEST_SPACING if failed is None else self._detail_request_delay(failed)
+                    continue
+                response, data = retried
+            if isinstance(data, dict):
+                payload = cast(dict[str, Any], data)
+                nested = cast(dict[str, Any], payload.get("data") or {})
+                attributes = cast(dict[str, Any], payload.get("attributes") or nested.get("attributes") or {})
+                for key in ("media_info", "bd_info", "description"):
+                    if key in entry and key in attributes:
+                        entry[key] = attributes.get(key)
+            if index + 1 < len(detail_entries):
+                remaining = self._rate_limit_remaining(response)
+                if remaining is not None and remaining <= 0 and (self._requested_wait(response) or 0.0) > self.DETAIL_MAX_BACKOFF:
+                    logger.debug(f"{self.tracker}: rate limit exhausted for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                    break
+            delay = self._detail_request_delay(response)
 
     async def get_name(self, meta: Meta) -> dict[str, str]:
         if meta.manual_name is not None:
