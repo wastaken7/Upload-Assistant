@@ -17,7 +17,7 @@ from torf import Torrent
 from src.clients import Clients
 from src.meta import Meta
 from src.torrent_clients.injection import inject, prepare_routing, snapshot
-from src.torrent_clients.payload import Payload, verify_add
+from src.torrent_clients.payload import Payload, manual_placement, verify_add
 from src.torrent_clients.qbittorrent import QbitAccess
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold
 from src.torrent_clients.routed_qbit import Target
@@ -2018,3 +2018,54 @@ def test_conflict_message_identifies_distinct_owners_without_connection_details(
     message = str(caught.value)
     assert "qui:8, qui:9" in message and message.count("qui:9") == 1 and "qui:7 (MOVIE)" in message
     assert not any(value in message for value in ("secret", "example.invalid", "private-category", str(meta.path)))
+
+
+@pytest.mark.parametrize(
+    ("remote_path", "expected_root", "expected_child"),
+    [
+        ("D:\\", "D:/", "D:/sub"),
+        ("D:/", "D:/", "D:/sub"),
+        ("/", "/", "/sub"),
+        ("/data/movies/", "/data/movies", "/data/movies/sub"),
+        ("\\\\server\\share\\", "//server/share/", "//server/share/sub"),
+        ("\\\\server\\share\\dir\\", "//server/share/dir", "//server/share/dir/sub"),
+    ],
+)
+def test_mapped_preserves_canonical_root_when_suffix_is_empty(remote_path, expected_root, expected_child):
+    client = {"local_path": "/mnt/movies", "remote_path": remote_path}
+    assert mapped("/mnt/movies", client) == expected_root
+    assert mapped("/mnt/movies/sub", client) == expected_child
+
+
+@pytest.mark.parametrize("remote_path", ["D:\\", "D:/"])
+@pytest.mark.parametrize("reported_save_path", ["D:\\", "D:/", "d:\\", "d:/"])
+def test_windows_drive_root_placement_and_manual_placement(job, tmp_path, remote_path, reported_save_path):
+    _clients, meta, torrent = job
+    payload = Payload.inspect(meta, torrent)
+    client = {"local_path": str(Path(meta.path).parent), "remote_path": remote_path}
+    save, layout = payload.placement(client)
+    assert (save, layout) == ("D:/", "Original")
+    assert manual_placement({"save_path": reported_save_path, "auto_tmm": False}, save)
+
+    show = tmp_path / "Shows" / "Orbital S01"
+    show.mkdir(parents=True)
+    (show / "Ep1.mkv").write_bytes(b"episode" * 200)
+    multi_torrent = Torrent(path=show)
+    multi_torrent.generate(threads=1)
+    multi_payload = Payload.inspect(Meta(path=str(show)), multi_torrent)
+    multi_save, multi_layout = multi_payload.placement({"local_path": str(show.parent), "remote_path": remote_path})
+    assert (multi_save, multi_layout) == ("D:/", "Original")
+    assert manual_placement({"save_path": reported_save_path, "auto_tmm": False}, multi_save)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote_path", ["D:\\", "D:/"])
+@pytest.mark.parametrize("reported_save_path", ["D:\\", "D:/"])
+async def test_windows_drive_root_injection_verifies_save_path(job, server, remote_path, reported_save_path):
+    clients, meta, torrent = job
+    clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["remote_path"] = remote_path
+    original_row = server.row
+    server.row = lambda: {**original_row(), "save_path": reported_save_path, "content_path": f"{reported_save_path}{torrent.name}"}
+    assert await inject(clients, meta, "TEST", False, torrent, None)
+    assert b'name="savepath"\r\n\r\nD:/\r\n' in server.posts[0].content
+    assert json.loads(server.posts[1].content) == {"action": "resume", "hashes": [torrent.infohash]}

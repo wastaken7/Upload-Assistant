@@ -131,6 +131,8 @@ def mapped(path: str | Path, client: dict[str, Any]) -> str:
         raise RouteHold("Conflicting storage paths.")
     normalized = PurePosixPath(posixpath.normpath(client_path(str(path))))
     suffix = normalized.parts[len(PurePosixPath(clean(root)).parts) :]
+    if not suffix:
+        return client_path(destination)
     return PurePosixPath(client_path(destination), *suffix).as_posix()
 
 
