@@ -344,6 +344,7 @@ test("file-browser persistence, restoration, refresh and execution outcomes", as
     "readSessionStream",
     "followSession",
     "finishTabSession",
+    "getDescriptionArgsError",
     "executeSinglePath",
   ])
     load(name);
