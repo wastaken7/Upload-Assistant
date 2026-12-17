@@ -671,11 +671,16 @@ class BJShare:
     async def get_subtitle(self, meta: Meta) -> str:
         if not meta.language_checked:
             await languages_manager.process_desc_language(meta, tracker=self.tracker)
-        found_language_strings = meta.subtitle_languages
+        found_language_strings = meta.subtitle_languages or []
+        if isinstance(found_language_strings, str):
+            found_language_strings = [found_language_strings]
+        # A typed hardcoded-subtitle language arrives as written, e.g. "portuguese" or "pt-BR".
+        portuguese_names = {"portuguese", "português", "portugues", "pt", "pt-br"}
+        has_portuguese = any(str(lang).strip().casefold() in portuguese_names for lang in found_language_strings)
 
         subtitle_type = "Nenhuma"
 
-        if found_language_strings is not None and "Portuguese" in found_language_strings:
+        if has_portuguese:
             subtitle_type = "Embutida"
             if meta.hardcoded_subs:
                 subtitle_type = "Queimada no vídeo"

@@ -542,6 +542,23 @@ def test_get_subtitle_hardcoded_portuguese():
     assert result == "Queimada no vídeo"  # noqa: S101
 
 
+@pytest.mark.parametrize("language", ["portuguese", "Português", "pt-BR", "pt"])
+def test_get_subtitle_hardcoded_language_as_typed(language):
+    tracker = object.__new__(BJShare)
+    tracker.tracker = "BJSHARE"
+    meta = Meta(
+        {
+            "language_checked": True,
+            "subtitle_languages": [language],
+            "hardcoded_subs": True,
+            "hardcoded_subs_language": language,
+        }
+    )
+
+    result = asyncio.run(tracker.get_subtitle(meta))
+    assert result == "Queimada no vídeo"  # noqa: S101
+
+
 def test_get_subtitle_embedded_portuguese():
     tracker = object.__new__(BJShare)
     tracker.tracker = "BJSHARE"
