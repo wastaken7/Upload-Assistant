@@ -255,6 +255,60 @@ def test_server_error_keeps_default_spacing(monkeypatch: pytest.MonkeyPatch) -> 
     assert sleeps == [0.5]  # noqa: S101
 
 
+def test_503_with_long_retry_after_stops_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, headers={"Retry-After": "60"})
+
+    items = entries(4)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1"]  # noqa: S101
+    assert sleeps == []  # noqa: S101
+    assert all(item["media_info"] is None for item in items)  # noqa: S101
+
+
+def test_503_with_short_retry_after_waits_and_continues(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        if torrent_id == "1":
+            return httpx.Response(503, headers={"Retry-After": "2"})
+        return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "50"})
+
+    items = entries(2)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "2"]  # noqa: S101
+    assert sleeps == [2.0]  # noqa: S101
+    assert items[0]["media_info"] is None  # noqa: S101
+    assert items[1]["media_info"] == "Video\nFormat : AVC (2)"  # noqa: S101
+
+
+def test_non_429_error_with_exhausted_remaining_and_long_reset_stops_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    reset = str(int(time.time()) + 3600)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
+
+    items = entries(4)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1"]  # noqa: S101
+    assert sleeps == []  # noqa: S101
+    assert all(item["media_info"] is None for item in items)  # noqa: S101
+
+
+def test_non_429_error_with_exhausted_remaining_and_short_reset_waits_and_continues(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        if torrent_id == "1":
+            return httpx.Response(500, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "4"})
+        return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "50"})
+
+    items = entries(2)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "2"]  # noqa: S101
+    assert sleeps == [4.0]  # noqa: S101
+    assert items[0]["media_info"] is None  # noqa: S101
+    assert items[1]["media_info"] == "Video\nFormat : AVC (2)"  # noqa: S101
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [(None, None), ("", None), ("7", 7.0), ("-1", None), ("nan", None), ("soon", None)],

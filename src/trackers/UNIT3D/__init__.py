@@ -389,12 +389,24 @@ class UNIT3D:
                     error = e if retried is None else retried
                     logger.debug(f"{self.tracker}: could not fetch details for torrent {entry['id']}: {error}")
                     failed = error.response if isinstance(error, httpx.HTTPStatusError) else None
-                    if failed is not None and failed.status_code == 429:
-                        if (self._requested_wait(failed) or 0.0) > self.DETAIL_MAX_BACKOFF:
-                            logger.debug(f"{self.tracker}: rate limited for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                    if failed is not None:
+                        failed_headers = getattr(failed, "headers", None) or {}
+                        requested_wait = self._requested_wait(failed) or 0.0
+                        remaining = self._rate_limit_remaining(failed)
+                        if failed.status_code == 429:
+                            if requested_wait > self.DETAIL_MAX_BACKOFF:
+                                logger.debug(f"{self.tracker}: rate limited for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
+                                break
+                            if retried is not None:
+                                logger.debug(f"{self.tracker}: still rate limited after retry, skipping remaining detail requests")
+                                break
+                        elif failed_headers.get("Retry-After") is not None and requested_wait > self.DETAIL_MAX_BACKOFF:
+                            logger.debug(
+                                f"{self.tracker}: HTTP {failed.status_code} asked to retry after longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests"
+                            )
                             break
-                        if retried is not None:
-                            logger.debug(f"{self.tracker}: still rate limited after retry, skipping remaining detail requests")
+                        elif remaining is not None and remaining <= 0 and requested_wait > self.DETAIL_MAX_BACKOFF:
+                            logger.debug(f"{self.tracker}: rate limit exhausted for longer than {self.DETAIL_MAX_BACKOFF:.0f}s, skipping remaining detail requests")
                             break
                     delay = self.DETAIL_REQUEST_SPACING if failed is None else self._detail_request_delay(failed)
                     continue
