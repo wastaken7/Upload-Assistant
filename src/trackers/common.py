@@ -44,6 +44,15 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
     return isinstance(val, list)
 
 
+_UNSUPPORTED_INFO_HASH_URLS: set[tuple[str, str]] = set()
+_UNSUPPORTED_INFO_HASH_STATUS_CODES: frozenset[int] = frozenset({400, 404, 405, 422, 500, 501})
+
+
+def reset_unit3d_info_hash_cache() -> None:
+    """Clear the session cache of UNIT3D search URLs that reject or ignore info_hash."""
+    _UNSUPPORTED_INFO_HASH_URLS.clear()
+
+
 class Common:
     PORTUGUESE_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".ass", ".ssa", ".srt", ".sub", ".vtt"})
     PORTUGUESE_SUBTITLE_WORDS: frozenset[str] = frozenset(
@@ -683,6 +692,48 @@ class Common:
             logger.info(f"[yellow]Invalid Response from {tracker} API. Error: {e!s}[/yellow]")
             return
 
+    async def _unit3d_exact_torrent(
+        self,
+        client: httpx.AsyncClient,
+        tracker: str,
+        url: str,
+        meta: Meta,
+        headers: dict[str, str],
+        api_key: str,
+        info_hash: str,
+    ) -> tuple[httpx.Response, dict[str, Any]] | None:
+        cache_key = (tracker.upper(), url)
+        if cache_key in _UNSUPPORTED_INFO_HASH_URLS:
+            return None
+        response = await client.get(url=url, params={"api_token": api_key, "info_hash": info_hash, "perPage": 1}, headers=headers)
+        if response.status_code in {401, 403}:
+            try:
+                error_payload: object = response.json()
+            except ValueError:
+                error_payload = None
+            observe_tracker_response(self.config, meta, tracker, response, error_payload)
+            response.raise_for_status()
+        if response.status_code in _UNSUPPORTED_INFO_HASH_STATUS_CODES:
+            _UNSUPPORTED_INFO_HASH_URLS.add(cache_key)
+            return None
+        if not 200 <= response.status_code < 300:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(rows, list):
+            for row in rows:
+                attributes = row.get("attributes") if isinstance(row, dict) else None
+                returned_hash = attributes.get("info_hash") if isinstance(attributes, dict) else None
+                # Some sites ignore the query parameter or omit hashes from search results.
+                if isinstance(returned_hash, str) and returned_hash.casefold() == info_hash:
+                    return response, {"data": [row]}
+            if rows:
+                _UNSUPPORTED_INFO_HASH_URLS.add(cache_key)
+        return None
+
     async def unit3d_torrent_info(
         self,
         tracker: str,
@@ -736,10 +787,21 @@ class Common:
                     logger.info(f"Searching for information on [bold cyan]{tracker.title()}[/bold cyan] ({public_torrent_url.rstrip('/')}/{id})")
                 else:
                     logger.info(f"Searching for information on [bold cyan]{tracker}[/bold cyan]")
-                response = await client.get(url=url, params=params, headers=headers)
-                json_response = response.json()
+                exact = None
+                supplied_hash = meta.get("torrenthash")
+                # Only the explicitly supplied torrent hash refers to the requested source.
+                if file_name and not id and url.endswith("/filter") and isinstance(supplied_hash, str) and re.fullmatch(r"[0-9a-fA-F]{40}", supplied_hash):
+                    exact = await self._unit3d_exact_torrent(client, tracker, url, meta, headers, api_key, supplied_hash.lower())
+                if exact is not None:
+                    response, json_response = exact
+                else:
+                    response = await client.get(url=url, params=params, headers=headers)
+                    json_response = response.json()
                 observe_tracker_response(self.config, meta, tracker, response, json_response)
-        except (httpx.RequestError, httpx.TimeoutException) as e:
+        except httpx.HTTPStatusError as e:
+            logger.info(f"[yellow]{tracker} metadata lookup returned HTTP {e.response.status_code}[/yellow]")
+            return None, None, None, None, None, None, None, [], None
+        except httpx.RequestError as e:
             logger.info(f"[yellow]Request error in unit3d_torrent_info: {e}[/yellow]")
             return None, None, None, None, None, None, None, [], None
         except ValueError:
