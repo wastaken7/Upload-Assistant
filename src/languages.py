@@ -429,7 +429,7 @@ class LanguagesManager:
                                     Question(
                                         key="release.hardcoded_sub_language",
                                         kind="text",
-                                        prompt="What language/s are the hardcoded subtitles?",
+                                        prompt="What language are the hardcoded subtitles in?",
                                         title="Hardcoded subtitles",
                                         hint="The language of the subtitles burned into the video. Leaving it blank skips this upload.",
                                         placeholder="e.g. English",
