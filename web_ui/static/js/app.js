@@ -7477,6 +7477,12 @@ function AudionutsUAGUI() {
     // If a process is running, kill it first
     if (isExecuting && sessionId) {
       const killedSessionId = sessionId;
+      // The run can end on its own and another can start while Kill is pending.
+      const isStaleKill = () =>
+        getTabRuntime(tabId) !== runtime ||
+        (runtime.run.isExecuting &&
+          runtime.run.sessionId !== killedSessionId) ||
+        runtime.sessionRecord !== killedSessionId;
       try {
         const response = await apiFetch(`${API_BASE}/kill`, {
           method: "POST",
@@ -7484,12 +7490,7 @@ function AudionutsUAGUI() {
           body: JSON.stringify({ session_id: killedSessionId }),
         });
 
-        // The run can end on its own and another can start while Kill is pending.
-        const newerRun =
-          (runtime.run.isExecuting &&
-            runtime.run.sessionId !== killedSessionId) ||
-          runtime.sessionRecord !== killedSessionId;
-        if (getTabRuntime(tabId) !== runtime || newerRun) return;
+        if (isStaleKill()) return;
         // The server did not stop it: keep the tab and what it shows.
         if (!response?.ok) {
           appendSystemMessage(
@@ -7531,7 +7532,7 @@ function AudionutsUAGUI() {
       } catch (error) {
         console.error("Failed to kill process:", error);
         // The process may still be running: keep the tab and what it shows.
-        if (getTabRuntime(tabId) === runtime)
+        if (!isStaleKill())
           appendSystemMessage(
             `Error: Could not stop the process: ${error.message}`,
             "error",
@@ -7545,6 +7546,7 @@ function AudionutsUAGUI() {
 
     // Clear this tab's output; it no longer shows a run of its paths.
     runtime.paths = [];
+    runtime.result = "";
     runtime.output.replaceChildren();
     resetRunGui(tabId);
     updateTabRun(tabId, { progressItems: [] });

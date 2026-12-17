@@ -966,3 +966,93 @@ for (const result of ["done", "error"]) {
     assert.equal(context.selectedArgumentPreset, "");
   });
 }
+
+for (const result of ["done", "error"]) {
+  test(`clearing a ${result} tab resets its status and lets it accept carried form data`, async () => {
+    const context = setup();
+    context.addUploadTab();
+    ranPaths(context, "tab-2", ["/media/finished.mkv"], result);
+    context.refreshUploadTabStatus("tab-2");
+    assert.equal(statusOf(context, "tab-2"), result);
+
+    await context.clearTerminal();
+    const cleared = context.getTabRuntime("tab-2");
+    assert.equal(cleared.result, "");
+    assert.equal(statusOf(context, "tab-2"), "idle");
+    assert.equal(
+      context.canTakeTabForm(
+        "tab-2",
+        {
+          selectedPath: "/media/a.mkv",
+          selectedPaths: [{ path: "/media/a.mkv", args: "" }],
+          manualPathsText: null,
+        },
+        { customArgs: "--anon", selectedArgumentPreset: "my-preset" },
+      ),
+      true,
+    );
+
+    // Killing tab-1 now closes it and carries its form into the cleared neighbour.
+    context.switchUploadTab("tab-1");
+    context.selectedPath = "/media/a.mkv";
+    context.selectedPaths = [{ path: "/media/a.mkv", args: "" }];
+    context.customArgs = "--anon";
+    context.selectedArgumentPreset = "my-preset";
+    ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+
+    await context.clearTerminal();
+    assert.deepEqual(plain(context.uploadTabs.map((tab) => tab.id)), ["tab-2"]);
+    assert.equal(context.activeTabIdRef.current, "tab-2");
+    assert.equal(context.selectedPath, "/media/a.mkv");
+    assert.deepEqual(plain(context.selectedPaths), [
+      { path: "/media/a.mkv", args: "" },
+    ]);
+    assert.equal(context.customArgs, "--anon");
+    assert.equal(context.selectedArgumentPreset, "my-preset");
+  });
+}
+
+test("a late kill rejection does not append an error into a newer run in the same tab", async () => {
+  for (const transition of [
+    (context) => {
+      context.updateTabRun("tab-1", { isExecuting: false, sessionId: "" });
+      context.updateTabRun("tab-1", { isExecuting: true, sessionId: "" });
+    },
+    (context) => {
+      context.updateTabRun("tab-1", { isExecuting: false, sessionId: "" });
+      context.updateTabRun("tab-1", {
+        isExecuting: true,
+        sessionId: "tab-1-newer",
+      });
+    },
+    (context) => {
+      context.updateTabRun("tab-1", { isExecuting: false, sessionId: "" });
+      const runtime = context.getTabRuntime("tab-1");
+      runtime.sessionRecord = "tab-1-newer";
+      runtime.result = "done";
+    },
+  ]) {
+    const context = setup();
+    context.console = { ...console, error: () => {} };
+    ranPaths(context, "tab-1", ["/media/a.mkv"], "running");
+    let failKill;
+    context.apiFetch = () =>
+      new Promise((_resolve, reject) => {
+        failKill = () => reject(new Error("network timeout"));
+      });
+
+    const killing = context.clearTerminal();
+    transition(context);
+    const runtime = context.getTabRuntime("tab-1");
+    runtime.output.replaceChildren();
+    runtime.output.appendChild({ textContent: "newer run output" });
+
+    failKill();
+    await killing;
+
+    assert.deepEqual(
+      runtime.output.children.map((child) => child.textContent),
+      ["newer run output"],
+    );
+  }
+});
