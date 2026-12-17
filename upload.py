@@ -3825,6 +3825,17 @@ def check_python_version() -> None:
 
 
 async def main() -> None:
+    try:
+        await _run_upload()
+    finally:
+        if "src.http_client" in sys.modules:
+            from src.http_client import close_shared_async_clients
+
+            with contextlib.suppress(Exception):
+                await close_shared_async_clients()
+
+
+async def _run_upload() -> None:
     # Reset global state for clean in-process runs (when called from web UI)
     pending_webui_session_id = _webui_session_id
     pending_webui_run_token = _webui_run_token

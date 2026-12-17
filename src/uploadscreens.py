@@ -16,6 +16,7 @@ import httpx
 import pyimgbox
 
 from src.console import logger
+from src.http_client import stateless_async_client
 from src.meta import Meta
 from src.screenshot_manifest import files as manifest_files
 from src.stats import record_event_async
@@ -202,9 +203,11 @@ async def upload_luminapix(image: str, config: dict[str, Any], request_timeout: 
         logger.info("[red]LuminaPix API key not found in config.")
         return {"status": "failed", "reason": "Missing LuminaPix API key"}
     try:
-        async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+        async with aiofiles.open(image, "rb") as img_file:
             files = {"source": (Path(image).name, await img_file.read())}
+        async with stateless_async_client() as client:
             response = await client.post("https://luminapix.eu/api/1/upload", headers={"X-API-Key": api_key}, data={"format": "json"}, files=files, timeout=request_timeout)
+        del files
     except httpx.TimeoutException:
         logger.info("[red]Request to LuminaPix timed out")
         return {"status": "failed", "reason": "Request timed out"}
@@ -250,10 +253,12 @@ async def upload_freeimage(image: str, config: dict[str, Any], request_timeout: 
         logger.info("[red]freeimage.host API key not found in config.")
         return {"status": "failed", "reason": "Missing freeimage.host API key"}
     try:
-        async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+        async with aiofiles.open(image, "rb") as img_file:
             files = {"source": (Path(image).name, await img_file.read())}
-            data = {"key": api_key, "action": "upload", "format": "json"}
+        data = {"key": api_key, "action": "upload", "format": "json"}
+        async with stateless_async_client() as client:
             response = await client.post("https://freeimage.host/api/1/upload", data=data, files=files, timeout=request_timeout)
+        del files
     except httpx.TimeoutException:
         logger.info("[red]Request to freeimage.host timed out")
         return {"status": "failed", "reason": "Request timed out"}
@@ -304,13 +309,16 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             if userhash:
                 data["userhash"] = userhash
             try:
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+                async with aiofiles.open(image, "rb") as img_file:
+                    files = {"fileToUpload": (Path(image).name, await img_file.read())}
+                async with stateless_async_client() as client:
                     response = await client.post(
                         "https://catbox.moe/user/api.php",
                         data=data,
-                        files={"fileToUpload": (Path(image).name, await img_file.read())},
+                        files=files,
                         timeout=timeout,
                     )
+                del files
                 url = response.text.strip()
                 parsed = urlparse(url)
                 if response.status_code != 200 or parsed.scheme != "https" or parsed.hostname != "files.catbox.moe" or not parsed.path.strip("/"):
@@ -325,27 +333,28 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             url = "https://api.imgbb.com/1/upload"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    encoded_image = base64.b64encode(await img_file.read()).decode("utf8")
-
+                    raw_bytes = await img_file.read()
                 data = {
                     "key": config["DEFAULT"]["imgbb_api"],
-                    "image": encoded_image,
+                    "image": base64.b64encode(raw_bytes).decode("ascii"),
                 }
+                del raw_bytes
 
-                async with httpx.AsyncClient() as client:
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, timeout=timeout)
-                    response_data = response.json()
-                    if response.status_code != 200 or not response_data.get("success"):
-                        logger.info("[yellow]imgbb failed, trying next image host")
-                        return {"status": "failed", "reason": "imgbb upload failed"}
+                del data
+                response_data = response.json()
+                if response.status_code != 200 or not response_data.get("success"):
+                    logger.info("[yellow]imgbb failed, trying next image host")
+                    return {"status": "failed", "reason": "imgbb upload failed"}
 
-                    img_url = response_data["data"].get("medium", {}).get("url") or response_data["data"]["thumb"]["url"]
-                    raw_url = response_data["data"]["image"]["url"]
-                    web_url = response_data["data"]["url_viewer"]
+                img_url = response_data["data"].get("medium", {}).get("url") or response_data["data"]["thumb"]["url"]
+                raw_url = response_data["data"]["image"]["url"]
+                web_url = response_data["data"]["url_viewer"]
 
-                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
-                    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url}
+                return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
@@ -363,26 +372,27 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             url = "https://dalexni.com/1/upload"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    encoded_image = base64.b64encode(await img_file.read()).decode("utf8")
-
+                    raw_bytes = await img_file.read()
                 data = {
                     "key": config["DEFAULT"]["dalexni_api"],
-                    "image": encoded_image,
+                    "image": base64.b64encode(raw_bytes).decode("ascii"),
                 }
-                async with httpx.AsyncClient() as client:
+                del raw_bytes
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, timeout=timeout)
-                    response_data = response.json()
-                    if response.status_code != 200 or not response_data.get("success"):
-                        logger.info("[yellow]DALEXNI failed, trying next image host")
-                        return {"status": "failed", "reason": "DALEXNI upload failed"}
+                del data
+                response_data = response.json()
+                if response.status_code != 200 or not response_data.get("success"):
+                    logger.info("[yellow]DALEXNI failed, trying next image host")
+                    return {"status": "failed", "reason": "DALEXNI upload failed"}
 
-                    img_url = response_data["data"].get("medium", {}).get("url") or response_data["data"]["thumb"]["url"]
-                    raw_url = response_data["data"]["image"]["url"]
-                    web_url = response_data["data"]["url_viewer"]
+                img_url = response_data["data"].get("medium", {}).get("url") or response_data["data"]["thumb"]["url"]
+                raw_url = response_data["data"]["image"]["url"]
+                web_url = response_data["data"]["url_viewer"]
 
-                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
-                    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url}
+                return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
@@ -401,21 +411,23 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             try:
                 headers = {"X-API-Key": config["DEFAULT"]["ptscreens_api"]}
 
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as file:
+                async with aiofiles.open(image, "rb") as file:
                     files = {"source": ("file-upload[0]", await file.read())}
 
+                async with stateless_async_client() as client:
                     response = await client.post(url, headers=headers, files=files, timeout=timeout)
-                    response_data = response.json()
+                del files
+                response_data = response.json()
 
-                    if response.status_code != 200:
-                        logger.info(f"[yellow]ptscreens upload failed: {response_data.get('error', {}).get('message', 'Unknown error')} {(response.status_code)}")
-                        return {"status": "failed", "reason": f"ptscreens upload failed: {response_data.get('error', {}).get('message', 'Unknown error')}"}
+                if response.status_code != 200:
+                    logger.info(f"[yellow]ptscreens upload failed: {response_data.get('error', {}).get('message', 'Unknown error')} {(response.status_code)}")
+                    return {"status": "failed", "reason": f"ptscreens upload failed: {response_data.get('error', {}).get('message', 'Unknown error')}"}
 
-                    img_url = response_data["image"]["medium"]["url"]
-                    raw_url = response_data["image"]["url"]
-                    web_url = response_data["image"]["url_viewer"]
+                img_url = response_data["image"]["medium"]["url"]
+                raw_url = response_data["image"]["url"]
+                web_url = response_data["image"]["url_viewer"]
 
-                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
@@ -431,26 +443,27 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             url = "https://utp.pm/api/1/upload"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    encoded_image = base64.b64encode(await img_file.read()).decode("utf8")
-
-                data = {"source": encoded_image}
+                    raw_bytes = await img_file.read()
+                data = {"source": base64.b64encode(raw_bytes).decode("ascii")}
+                del raw_bytes
                 headers = {
                     "X-API-Key": config["DEFAULT"]["utppm_api"],
                 }
 
-                async with httpx.AsyncClient() as client:
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, headers=headers, timeout=timeout)
-                    response_data = response.json()
+                del data
+                response_data = response.json()
 
-                    if response.status_code != 200:
-                        logger.info("[yellow]utppm failed, trying next image host")
-                        return {"status": "failed", "reason": "utppm upload failed"}
+                if response.status_code != 200:
+                    logger.info("[yellow]utppm failed, trying next image host")
+                    return {"status": "failed", "reason": "utppm upload failed"}
 
-                    img_url = response_data["image"]["medium"]["url"]
-                    raw_url = response_data["image"]["url"]
-                    web_url = response_data["image"]["url_viewer"]
+                img_url = response_data["image"]["medium"]["url"]
+                raw_url = response_data["image"]["url"]
+                web_url = response_data["image"]["url_viewer"]
 
-                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
@@ -466,26 +479,27 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             url = "https://onlyimage.org/api/1/upload"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    encoded_image = base64.b64encode(await img_file.read()).decode("utf8")
-
-                data = {"image": encoded_image}
+                    raw_bytes = await img_file.read()
+                data = {"image": base64.b64encode(raw_bytes).decode("ascii")}
+                del raw_bytes
                 headers = {
                     "X-API-Key": config["DEFAULT"]["onlyimage_api"],
                 }
 
-                async with httpx.AsyncClient() as client:
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, headers=headers, timeout=timeout)
-                    response_data = response.json()
+                del data
+                response_data = response.json()
 
-                    if response.status_code != 200 or not response_data.get("success"):
-                        logger.info("[yellow]OnlyImage failed, trying next image host")
-                        return {"status": "failed", "reason": "OnlyImage upload failed"}
+                if response.status_code != 200 or not response_data.get("success"):
+                    logger.info("[yellow]OnlyImage failed, trying next image host")
+                    return {"status": "failed", "reason": "OnlyImage upload failed"}
 
-                    img_url = response_data["data"]["medium"]["url"]
-                    raw_url = response_data["data"]["image"]["url"]
-                    web_url = response_data["data"]["url_viewer"]
+                img_url = response_data["data"]["medium"]["url"]
+                raw_url = response_data["data"]["image"]["url"]
+                web_url = response_data["data"]["url_viewer"]
 
-                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
@@ -502,30 +516,32 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             try:
                 data = {"content_type": "0", "max_th_size": 350}
 
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as file:
+                async with aiofiles.open(image, "rb") as file:
                     files = {"img": ("file-upload[0]", await file.read())}
 
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, files=files, timeout=timeout)
+                del files
 
-                    if response.status_code != 200:
-                        logger.info(f"[yellow]pixhost failed with status code {response.status_code}, trying next image host")
-                        return {"status": "failed", "reason": f"pixhost upload failed with status code {response.status_code}"}
+                if response.status_code != 200:
+                    logger.info(f"[yellow]pixhost failed with status code {response.status_code}, trying next image host")
+                    return {"status": "failed", "reason": f"pixhost upload failed with status code {response.status_code}"}
 
-                    try:
-                        response_data = response.json()
-                        if "th_url" not in response_data:
-                            logger.info("[yellow]pixhost failed: Invalid response format")
-                            return {"status": "failed", "reason": "Invalid response from pixhost"}
+                try:
+                    response_data = response.json()
+                    if "th_url" not in response_data:
+                        logger.info("[yellow]pixhost failed: Invalid response format")
+                        return {"status": "failed", "reason": "Invalid response from pixhost"}
 
-                        raw_url = response_data["th_url"].replace("https://t", "https://img").replace("/thumbs/", "/images/")
-                        img_url = response_data["th_url"]
-                        web_url = response_data["show_url"]
+                    raw_url = response_data["th_url"].replace("https://t", "https://img").replace("/thumbs/", "/images/")
+                    img_url = response_data["th_url"]
+                    web_url = response_data["show_url"]
 
-                        logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
-                    except ValueError as e:
-                        logger.info(f"[red]Invalid JSON response from pixhost: {e}")
-                        return {"status": "failed", "reason": "Invalid JSON response"}
+                except ValueError as e:
+                    logger.info(f"[red]Invalid JSON response from pixhost: {e}")
+                    return {"status": "failed", "reason": "Invalid JSON response"}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request to pixhost timed out. The server took too long to respond.")
@@ -539,15 +555,18 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             url = "https://lensdump.com/api/1/upload"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    data = {"image": base64.b64encode(await img_file.read()).decode("utf8")}
+                    raw_bytes = await img_file.read()
+                data = {"image": base64.b64encode(raw_bytes).decode("ascii")}
+                del raw_bytes
                 headers = {"X-API-Key": config["DEFAULT"]["lensdump_api"]}
-                async with httpx.AsyncClient() as client:
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, headers=headers, timeout=timeout)
-                    response_data = response.json()
-                    if response_data.get("status_code") == 200:
-                        img_url = response_data["data"]["image"]["url"]
-                        raw_url = response_data["data"]["image"]["url"]
-                        web_url = response_data["data"]["url_viewer"]
+                del data
+                response_data = response.json()
+                if response_data.get("status_code") == 200:
+                    img_url = response_data["data"]["image"]["url"]
+                    raw_url = response_data["data"]["image"]["url"]
+                    web_url = response_data["data"]["url_viewer"]
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
                 return {"status": "failed", "reason": "Request timed out"}
@@ -584,36 +603,37 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                     "Authorization": f"{api_key}",
                 }
 
-                async with httpx.AsyncClient() as client:
+                async with stateless_async_client() as client:
                     response = await client.post(url, files={"file": (filename, file_bytes)}, headers=headers, timeout=timeout)
-                    if response.status_code == 200:
-                        zipline_response_data: object = response.json()
-                        zipline_response_mapping = cast(dict[str, Any], zipline_response_data) if isinstance(zipline_response_data, dict) else {}
-                        zipline_files_value = zipline_response_mapping.get("files")
-                        if not isinstance(zipline_files_value, list) or not zipline_files_value:
-                            return {"status": "failed", "reason": f"No valid URL returned from {host_name}"}
+                del file_bytes
+                if response.status_code == 200:
+                    zipline_response_data: object = response.json()
+                    zipline_response_mapping = cast(dict[str, Any], zipline_response_data) if isinstance(zipline_response_data, dict) else {}
+                    zipline_files_value = zipline_response_mapping.get("files")
+                    if not isinstance(zipline_files_value, list) or not zipline_files_value:
+                        return {"status": "failed", "reason": f"No valid URL returned from {host_name}"}
 
-                        file_entry: object = cast(list[object], zipline_files_value)[0]
-                        zipline_img_url: str | None = None
-                        if isinstance(file_entry, dict):
-                            file_entry_dict = cast(dict[str, object], file_entry)
-                            candidate_url = file_entry_dict.get("url")
-                            if isinstance(candidate_url, str):
-                                zipline_img_url = candidate_url
-                        elif isinstance(file_entry, str):
-                            zipline_img_url = file_entry
-                        if not zipline_img_url:
-                            return {"status": "failed", "reason": f"No valid URL returned from {host_name}"}
-                        zipline_raw_url = zipline_img_url.replace("/u/", "/r/")
-                        zipline_web_url = zipline_img_url.replace("/u/", "/r/")
-                        return {
-                            "status": "success",
-                            "img_url": zipline_img_url,
-                            "raw_url": zipline_raw_url,
-                            "web_url": zipline_web_url,
-                        }
+                    file_entry: object = cast(list[object], zipline_files_value)[0]
+                    zipline_img_url: str | None = None
+                    if isinstance(file_entry, dict):
+                        file_entry_dict = cast(dict[str, object], file_entry)
+                        candidate_url = file_entry_dict.get("url")
+                        if isinstance(candidate_url, str):
+                            zipline_img_url = candidate_url
+                    elif isinstance(file_entry, str):
+                        zipline_img_url = file_entry
+                    if not zipline_img_url:
+                        return {"status": "failed", "reason": f"No valid URL returned from {host_name}"}
+                    zipline_raw_url = zipline_img_url.replace("/u/", "/r/")
+                    zipline_web_url = zipline_img_url.replace("/u/", "/r/")
+                    return {
+                        "status": "success",
+                        "img_url": zipline_img_url,
+                        "raw_url": zipline_raw_url,
+                        "web_url": zipline_web_url,
+                    }
 
-                    return {"status": "failed", "reason": f"{host_name} upload failed: {response.text}"}
+                return {"status": "failed", "reason": f"{host_name} upload failed: {response.text}"}
             except httpx.TimeoutException:
                 logger.info("[red]Request timed out. The server took too long to respond.")
                 return {"status": "failed", "reason": "Request timed out"}
@@ -632,20 +652,22 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             response: httpx.Response | None = None
             response_data: dict[str, Any] = {}
             try:
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as image_file:
+                async with aiofiles.open(image, "rb") as image_file:
                     files = {"source": (Path(image).name, await image_file.read())}
 
+                async with stateless_async_client() as client:
                     response = await client.post(url, data=data, files=files, timeout=timeout)
-                    response.raise_for_status()
-                    response_data = response.json()
+                del files
+                response.raise_for_status()
+                response_data = response.json()
 
-                    img_data: object = response_data.get("image") if _is_str_dict(response_data) else None
-                    image_url = img_data.get("url") if _is_str_dict(img_data) else None
-                    if not isinstance(image_url, str) or not image_url.strip():
-                        return {"status": "failed", "reason": f"THR img response was missing a valid image URL for {Path(image).name}"}
-                    img_url = image_url.strip()
-                    raw_url = img_url
-                    web_url = img_url
+                img_data: object = response_data.get("image") if _is_str_dict(response_data) else None
+                image_url = img_data.get("url") if _is_str_dict(img_data) else None
+                if not isinstance(image_url, str) or not image_url.strip():
+                    return {"status": "failed", "reason": f"THR img response was missing a valid image URL for {Path(image).name}"}
+                img_url = image_url.strip()
+                raw_url = img_url
+                web_url = img_url
             except httpx.TimeoutException:
                 logger.info("[red]Request to THR img timed out after 60 seconds")
                 return {"status": "failed", "reason": "Request timed out"}
@@ -682,32 +704,34 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
 
                 headers = {"X-API-Key": pass_api_key}
 
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+                async with aiofiles.open(image, "rb") as img_file:
                     files = {"source": (Path(image).name, await img_file.read())}
+                async with stateless_async_client() as client:
                     response = await client.post(url, headers=headers, files=files, timeout=timeout)
+                del files
 
-                    if "application/json" in response.headers.get("Content-Type", ""):
-                        response_data = response.json()
-                    else:
-                        logger.info(f"[red]Passtheimage did not return JSON. Status: {response.status_code}, Response: {response.text[:200]}")
-                        return {"status": "failed", "reason": f"Non-JSON response from passtheimage: {response.status_code}"}
+                if "application/json" in response.headers.get("Content-Type", ""):
+                    response_data = response.json()
+                else:
+                    logger.info(f"[red]Passtheimage did not return JSON. Status: {response.status_code}, Response: {response.text[:200]}")
+                    return {"status": "failed", "reason": f"Non-JSON response from passtheimage: {response.status_code}"}
 
-                    if response.status_code != 200 or response_data.get("status_code") != 200:
-                        error_message = response_data.get("error", {}).get("message", "Unknown error")
-                        error_code = response_data.get("error", {}).get("code", "Unknown code")
-                        logger.info(f"[yellow]Passtheimage failed (code: {error_code}): {error_message}")
-                        return {"status": "failed", "reason": f"passtheimage upload failed: {error_message}"}
+                if response.status_code != 200 or response_data.get("status_code") != 200:
+                    error_message = response_data.get("error", {}).get("message", "Unknown error")
+                    error_code = response_data.get("error", {}).get("code", "Unknown code")
+                    logger.info(f"[yellow]Passtheimage failed (code: {error_code}): {error_message}")
+                    return {"status": "failed", "reason": f"passtheimage upload failed: {error_message}"}
 
-                    if "image" in response_data:
-                        img_url = response_data["image"]["url"]
-                        raw_url = response_data["image"]["url"]
-                        web_url = response_data["image"]["url_viewer"]
+                if "image" in response_data:
+                    img_url = response_data["image"]["url"]
+                    raw_url = response_data["image"]["url"]
+                    web_url = response_data["image"]["url_viewer"]
 
-                    if not img_url or not raw_url or not web_url:
-                        logger.info(f"[yellow]Incomplete URL data from passtheimage response: {response_data}")
-                        return {"status": "failed", "reason": "Incomplete URL data from passtheimage"}
+                if not img_url or not raw_url or not web_url:
+                    logger.info(f"[yellow]Incomplete URL data from passtheimage response: {response_data}")
+                    return {"status": "failed", "reason": "Incomplete URL data from passtheimage"}
 
-                    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
+                return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request to passtheimage timed out after 60 seconds")
@@ -733,37 +757,39 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
             try:
                 headers = {"Authorization": f"Bearer {api_key}"}
 
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+                async with aiofiles.open(image, "rb") as img_file:
                     files = {"files[]": (Path(image).name, await img_file.read())}
 
+                async with stateless_async_client() as client:
                     response = await client.post(url, headers=headers, files=files, timeout=timeout)
+                del files
 
-                    if response.status_code not in (200, 201):
-                        logger.info(f"[yellow]SEEDPOOL CDN failed with status code {response.status_code}, trying next image host")
-                        return {"status": "failed", "reason": f"SEEDPOOL CDN upload failed with status code {response.status_code}"}
+                if response.status_code not in (200, 201):
+                    logger.info(f"[yellow]SEEDPOOL CDN failed with status code {response.status_code}, trying next image host")
+                    return {"status": "failed", "reason": f"SEEDPOOL CDN upload failed with status code {response.status_code}"}
 
-                    response_data = response.json()
+                response_data = response.json()
 
-                    if "files" in response_data and len(response_data["files"]) > 0:
-                        file_data = response_data["files"][0]
+                if "files" in response_data and len(response_data["files"]) > 0:
+                    file_data = response_data["files"][0]
 
-                        # Use medium variant as primary, fallback to base URL
-                        img_url = file_data.get("variants", {}).get("medium", file_data["url"])
-                        raw_url = file_data["url"]
-                        web_url = file_data["url"]
+                    # Use medium variant as primary, fallback to base URL
+                    img_url = file_data.get("variants", {}).get("medium", file_data["url"])
+                    raw_url = file_data["url"]
+                    web_url = file_data["url"]
 
-                        # Use thumbnail_url if available, otherwise use thumb variant
-                        if "thumbnail_url" in file_data:
-                            img_url = file_data["thumbnail_url"]
-                        elif "thumb" in file_data.get("variants", {}):
-                            img_url = file_data["variants"]["thumb"]
+                    # Use thumbnail_url if available, otherwise use thumb variant
+                    if "thumbnail_url" in file_data:
+                        img_url = file_data["thumbnail_url"]
+                    elif "thumb" in file_data.get("variants", {}):
+                        img_url = file_data["variants"]["thumb"]
 
-                        logger.debug(f"[green]SEEDPOOL CDN upload successful: {file_data['cdn_id']}")
-                        logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
+                    logger.debug(f"[green]SEEDPOOL CDN upload successful: {file_data['cdn_id']}")
+                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
-                        return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url}
-                    logger.info("[yellow]SEEDPOOL CDN returned empty files array")
-                    return {"status": "failed", "reason": "No files in SEEDPOOL CDN response"}
+                    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url}
+                logger.info("[yellow]SEEDPOOL CDN returned empty files array")
+                return {"status": "failed", "reason": "No files in SEEDPOOL CDN response"}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request to SEEDPOOL CDN timed out.")
@@ -791,34 +817,36 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                 headers = {"Authorization": f"{api_key}"}
                 data = {"title": "Upload-Assistant screenshot"}
 
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+                async with aiofiles.open(image, "rb") as img_file:
                     files = {"file": (Path(image).name, await img_file.read())}
+                async with stateless_async_client() as client:
                     response = await client.post(url, headers=headers, data=data, files=files, timeout=timeout)
+                del files
 
-                    content_type = response.headers.get("Content-Type", "")
-                    if "application/json" in content_type:
-                        response_data = response.json()
-                    else:
-                        logger.info(f"[red]ShareX image host did not return JSON. Status: {response.status_code}, Response: {response.text[:200]}[/red]")
-                        return {"status": "failed", "reason": f"Non-JSON response from sharex image host: {response.status_code}"}
+                content_type = response.headers.get("Content-Type", "")
+                if "application/json" in content_type:
+                    response_data = response.json()
+                else:
+                    logger.info(f"[red]ShareX image host did not return JSON. Status: {response.status_code}, Response: {response.text[:200]}[/red]")
+                    return {"status": "failed", "reason": f"Non-JSON response from sharex image host: {response.status_code}"}
 
-                    if response.status_code not in (200, 201):
-                        message = response_data.get("message") or response_data.get("error") or response.text[:200]
-                        logger.info(f"[yellow]ShareX image host upload failed ({response.status_code}): {message}[/yellow]")
-                        return {"status": "failed", "reason": f"sharex upload failed: {message}"}
+                if response.status_code not in (200, 201):
+                    message = response_data.get("message") or response_data.get("error") or response.text[:200]
+                    logger.info(f"[yellow]ShareX image host upload failed ({response.status_code}): {message}[/yellow]")
+                    return {"status": "failed", "reason": f"sharex upload failed: {message}"}
 
-                    link = response_data.get("data", {}).get("link") or response_data.get("link")
-                    if not link:
-                        logger.info(f"[yellow]ShareX image host response missing link: {response_data}[/yellow]")
-                        return {"status": "failed", "reason": "No link in sharex response"}
+                link = response_data.get("data", {}).get("link") or response_data.get("link")
+                if not link:
+                    logger.info(f"[yellow]ShareX image host response missing link: {response_data}[/yellow]")
+                    return {"status": "failed", "reason": "No link in sharex response"}
 
-                    img_url = link
-                    raw_url = link
-                    web_url = link
+                img_url = link
+                raw_url = link
+                web_url = link
 
-                    logger.debug(f"[green]ShareX image host upload successful: {link}[/green]")
+                logger.debug(f"[green]ShareX image host upload successful: {link}[/green]")
 
-                    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
+                return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request to ShareX image host timed out.[/red]")
@@ -843,9 +871,11 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
 
             try:
                 headers = {"Authorization": f"Bearer {api_key.strip()}"}
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+                async with aiofiles.open(image, "rb") as img_file:
                     files = {"file": (Path(image).name, await img_file.read())}
+                async with stateless_async_client() as client:
                     response = await client.post(url, headers=headers, files=files, timeout=timeout)
+                del files
 
                 if response.status_code not in (200, 201):
                     logger.info(f"[yellow]Samaritano image host upload failed with status {response.status_code}.[/yellow]")
@@ -893,33 +923,35 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
 
                 headers = {"Authorization": f"Bearer {lostimg_api_key}"}
 
-                async with httpx.AsyncClient() as client, aiofiles.open(image, "rb") as img_file:
+                async with aiofiles.open(image, "rb") as img_file:
                     files = {"file[]": (Path(image).name, await img_file.read())}
+                async with stateless_async_client() as client:
                     response = await client.post(url, headers=headers, files=files, timeout=timeout)
+                del files
 
-                    content_type = response.headers.get("Content-Type", "")
-                    if "application/json" in content_type:
-                        response_data = response.json()
-                    else:
-                        logger.info(f"[red]Lostimg did not return JSON. Status: {response.status_code}, Response: {response.text[:200]}[/red]")
-                        return {"status": "failed", "reason": f"Non-JSON response from lostimg: {response.status_code}"}
+                content_type = response.headers.get("Content-Type", "")
+                if "application/json" in content_type:
+                    response_data = response.json()
+                else:
+                    logger.info(f"[red]Lostimg did not return JSON. Status: {response.status_code}, Response: {response.text[:200]}[/red]")
+                    return {"status": "failed", "reason": f"Non-JSON response from lostimg: {response.status_code}"}
 
-                    if response.status_code != 200:
-                        error_message = response_data.get("error", "Unknown error")
-                        logger.info(f"[yellow]Lostimg failed (status: {response.status_code}): {error_message}[/yellow]")
-                        return {"status": "failed", "reason": f"lostimg upload failed: {error_message}"}
+                if response.status_code != 200:
+                    error_message = response_data.get("error", "Unknown error")
+                    logger.info(f"[yellow]Lostimg failed (status: {response.status_code}): {error_message}[/yellow]")
+                    return {"status": "failed", "reason": f"lostimg upload failed: {error_message}"}
 
-                    img_url = response_data.get("url")
-                    if not img_url:
-                        logger.info(f"[yellow]Incomplete URL data from lostimg response: {response_data}[/yellow]")
-                        return {"status": "failed", "reason": "Incomplete URL data from lostimg"}
+                img_url = response_data.get("url")
+                if not img_url:
+                    logger.info(f"[yellow]Incomplete URL data from lostimg response: {response_data}[/yellow]")
+                    return {"status": "failed", "reason": "Incomplete URL data from lostimg"}
 
-                    raw_url = img_url
-                    web_url = img_url
+                raw_url = img_url
+                web_url = img_url
 
-                    logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}[/green]")
+                logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}[/green]")
 
-                    return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
+                return {"status": "success", "img_url": img_url, "raw_url": raw_url, "web_url": web_url, "local_file_path": image}
 
             except httpx.TimeoutException:
                 logger.info("[red]Request to Lostimg timed out.[/red]")
