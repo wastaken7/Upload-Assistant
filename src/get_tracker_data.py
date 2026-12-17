@@ -503,6 +503,40 @@ class TrackerDataManager:
 
         # Check if we have stored torrent comments
         if meta.torrent_comments:
+            # Dynamically build tracker hosts once before checking comments
+            tracker_hosts: dict[str, str] = {}
+            trackers_cfg = self.config.get("TRACKERS", {})
+            for name in api_trackers:
+                hostname: str = ""
+                tracker_cls = tracker_class_map.get(name)
+                if tracker_cls is not None:
+                    base_url = getattr(tracker_cls, "base_url", "")
+                    if isinstance(base_url, str) and base_url:
+                        hostname = urlparse(base_url).hostname or ""
+                    if not hostname:
+                        with contextlib.suppress(Exception):
+                            tracker_instance = tracker_cls(self.config)
+                            base_url = getattr(tracker_instance, "base_url", "")
+                            if isinstance(base_url, str) and base_url:
+                                hostname = urlparse(base_url).hostname or ""
+                if not hostname:
+                    announce_url = trackers_cfg.get(name, {}).get("announce_url", "") if isinstance(trackers_cfg, Mapping) else ""
+                    if isinstance(announce_url, str) and announce_url:
+                        hostname = urlparse(announce_url).hostname or ""
+                if hostname:
+                    tracker_hosts[name] = hostname.lower()
+
+            # Fallbacks for safety
+            for k, v in {
+                "BLUTOPIA": "blutopia.cc",
+                "AITHER": "aither.cc",
+                "LST": "lst.gg",
+                "ONLYENCODES": "onlyencodes.cc",
+                "ULCX": "upload.cx",
+            }.items():
+                if k not in tracker_hosts:
+                    tracker_hosts[k] = v
+
             # Try to extract tracker IDs from stored comments
             for tracker_name in tracker_order:
                 # Skip if we already have region and distributor
@@ -512,39 +546,11 @@ class TrackerDataManager:
 
                 tracker_id: str = ""
                 tracker_key = tracker_name.lower()
+                expected_host = tracker_hosts.get(tracker_name)
                 # Check each stored comment for matching tracker URL
                 for comment_data in meta.torrent_comments:
                     is_tracker_comment = False
                     comment = str(comment_data.get("comment", ""))
-                    # Dynamically build tracker hosts
-                    tracker_hosts: dict[str, str] = {}
-                    for name in api_trackers:
-                        hostname: str = ""
-                        if name in tracker_class_map:
-                            with contextlib.suppress(Exception):
-                                tracker_instance = tracker_class_map[name](self.config)
-                                base_url = getattr(tracker_instance, "base_url", "")
-                                if isinstance(base_url, str) and base_url:
-                                    hostname = urlparse(base_url).hostname or ""
-                        if not hostname:
-                            announce_url = self.config.get("TRACKERS", {}).get(name, {}).get("announce_url", "")
-                            if isinstance(announce_url, str) and announce_url:
-                                hostname = urlparse(announce_url).hostname or ""
-                        if hostname:
-                            tracker_hosts[name] = hostname.lower()
-
-                    # Fallbacks for safety
-                    for k, v in {
-                        "BLUTOPIA": "blutopia.cc",
-                        "AITHER": "aither.cc",
-                        "LST": "lst.gg",
-                        "ONLYENCODES": "onlyencodes.cc",
-                        "ULCX": "upload.cx",
-                    }.items():
-                        if k not in tracker_hosts:
-                            tracker_hosts[k] = v
-
-                    expected_host = tracker_hosts.get(tracker_name)
                     if expected_host and expected_host in comment:
                         candidate_urls: list[str] = re.findall(r"https?://[^\s\"'<>]+", comment)
                         for url in candidate_urls:
