@@ -628,6 +628,17 @@ class DescriptionBuilder:
             if not self._get_bool_config("add_logo", False, meta):
                 return logo, logo_size
 
+            if self.tracker == "RETROFLIX":
+                # RetroFlix renders images at native size. Only use a TMDB rendition.
+                filename = (meta.tmdb_logo or "").lstrip("/")
+                if not filename:
+                    match = re.fullmatch(r"https://image\.tmdb\.org/t/p/(?:original|w\d+)/([^/]+)", meta.logo or "")
+                    filename = match[1] if match else ""
+                if not re.fullmatch(r"[\w.-]+\.(?:png|jpe?g|svg)", filename, re.IGNORECASE):
+                    return "", ""
+                filename = re.sub(r"\.svg$", ".png", filename, flags=re.IGNORECASE)
+                return f"https://image.tmdb.org/t/p/w300/{filename}", "300"
+
             if self.tracker in ("BJSHARE", "ANTHELION", "GREATPOSTERWALL", "BRASILTRACKER", "FUNFILE", "HDSPACE", "HDTORRENTS", "SPEEDAPP"):
                 logo_resize_url = meta.tmdb_logo
                 if logo_resize_url:
@@ -1754,14 +1765,14 @@ class DescriptionBuilder:
         screenshots: bool = True,
         tonemapped_header: bool = True,
         tv_info: bool = True,
-        ua_signature: bool = True,  # ci: ua_signature v5.2
+        ua_signature: bool = True,  # ci: ua_signature v5.3
         user_description: bool = True,
         music: bool = True,
         xxx: bool = True,
         dynamic_hdr_plot: bool = True,
         approved_image_hosts: Sequence[str] | None = None,
         image_host_mapping: Mapping[str, str] | None = None,
-        signature: str = "",  # ci: ua_signature v5.2
+        signature: str = "",  # ci: ua_signature v5.3
         desc_header: str = "",
         *,
         main_screenshots: bool = True,
@@ -2069,7 +2080,7 @@ class DescriptionBuilder:
                 await description_file.write(self.tracker_specific_formats(self.tracker, "\n".join(part for part in (description_str, ((signature or (f"[right][url=https://github.com/wastaken7/Upload-Assistant][size=4]{meta.ua_signature}[/size][/url][/right]" if meta.ua_signature else "")) if ua_signature else "")) if part.strip())))  # fmt: off
 
         # fmt: off
-        return self.tracker_specific_formats(self.tracker, "\n".join(part for part in (description_str, ((signature or (f"[right][url=https://github.com/wastaken7/Upload-Assistant][size=4]{meta.ua_signature}[/size][/url][/right]" if meta.ua_signature else "")) if ua_signature else "")) if part.strip()))  # ci: ua_signature v5.2
+        return self.tracker_specific_formats(self.tracker, "\n".join(part for part in (description_str, ((signature or (f"[right][url=https://github.com/wastaken7/Upload-Assistant][size=4]{meta.ua_signature}[/size][/url][/right]" if meta.ua_signature else "")) if ua_signature else "")) if part.strip()))  # ci: ua_signature v5.3
         # fmt: on
 
     @staticmethod

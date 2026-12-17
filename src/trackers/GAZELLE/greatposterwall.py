@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import aiofiles
 import httpx
+import langcodes
 from bs4 import BeautifulSoup
 from rich.markup import escape
 
@@ -23,6 +24,41 @@ from src.slot_rules.trackers.greatposterwall import EMPTY_SLOTS_KEY
 from src.tmdb import TmdbManager
 from src.tracker_images import get_tracker_image_collection, set_tracker_image_collection
 from src.trackers.common import Common
+
+_CHINESE_SUBTITLE_TAGS = {"zh", "chi", "zho", "cmn", "yue"}
+_CHINESE_SUBTITLE_LANGUAGES = _CHINESE_SUBTITLE_TAGS | {"chinese", "mandarin", "cantonese"}
+_CHINESE_SUBTITLE_SCRIPTS = {
+    "hans": "chinese_simplified",
+    "hant": "chinese_traditional",
+    "simplified": "chinese_simplified",
+    "traditional": "chinese_traditional",
+}
+_CHINESE_SUBTITLE_SEPARATOR = re.compile(r"[\s(),_-]+")
+
+
+def _chinese_subtitle_variant(language: object, title: object = None) -> str | None:
+    if not isinstance(language, str):
+        return None
+
+    language = language.strip().lower()
+    name, *qualifiers = _CHINESE_SUBTITLE_SEPARATOR.split(language, maxsplit=2)
+    if name not in _CHINESE_SUBTITLE_LANGUAGES:
+        return None
+
+    if qualifiers:
+        script = qualifiers[0]
+        if name in _CHINESE_SUBTITLE_TAGS:
+            try:
+                script = (langcodes.Language.get(language).script or "").lower()
+            except ValueError:
+                script = ""
+        if value := _CHINESE_SUBTITLE_SCRIPTS.get(script):
+            return value
+
+    if isinstance(title, str):
+        title = title.strip().lower().removeprefix("chinese ").removesuffix(" chinese").strip("() ")
+        return _CHINESE_SUBTITLE_SCRIPTS.get(title)
+    return None
 
 
 def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:
@@ -165,13 +201,34 @@ class GreatPosterWall:
         if not meta.language_checked:
             await languages_manager.process_desc_language(meta, tracker=self.tracker)
 
-        found_language_strings_raw = meta.subtitle_languages
-        if not isinstance(found_language_strings_raw, list):
-            return []
+        languages = meta.subtitle_languages
+        if isinstance(languages, str):
+            languages = [languages] if languages else []
+        subtitles = [_chinese_subtitle_variant(lang) or lang.strip().lower() for lang in languages if isinstance(lang, str)] if isinstance(languages, list) else []
+        if meta.hardcoded_subs or meta.is_disc == "BDMV":
+            return list(dict.fromkeys(subtitles))
 
-        found_language_strings_list = found_language_strings_raw
-        found_language_strings = [lang for lang in found_language_strings_list if isinstance(lang, str)]
-        return [lang.lower() for lang in found_language_strings]
+        media = meta.mediainfo.get("media")
+        tracks = media.get("track") if _is_str_dict(media) else None
+        variants: list[str] = []
+        for track in tracks if _is_obj_list(tracks) else []:
+            if not _is_str_dict(track) or track.get("@type") != "Text":
+                continue
+            if variant := _chinese_subtitle_variant(track.get("Language"), track.get("Title")):
+                variants.append(variant)
+
+        # The shared language list keeps only the first word of these answers.
+        answers = meta.manual_answers.get("release.subtitle_languages") if meta.write_subtitle_languages else None
+        if _is_obj_list(answers):
+            variants.extend(variant for answer in answers if (variant := _chinese_subtitle_variant(answer)))
+
+        if variants:
+            subtitles = [
+                lang
+                for lang in subtitles
+                if lang in _CHINESE_SUBTITLE_SCRIPTS.values() or _CHINESE_SUBTITLE_SEPARATOR.split(lang, maxsplit=1)[0] not in _CHINESE_SUBTITLE_LANGUAGES
+            ]
+        return list(dict.fromkeys(subtitles + variants))
 
     async def get_ch_dubs(self, meta: Meta) -> bool:
         if not meta.language_checked:
@@ -1112,7 +1169,7 @@ class GreatPosterWall:
         return "Other"
 
     async def fetch_data(self, meta: Meta, preview: bool = False) -> dict[str, Any]:
-        """Build the upload form; a ``preview`` skips the group lookup, the description and MediaInfo."""
+        """Build the upload form; a ``preview`` skips the group lookup and the attached reports."""
         await self.load_localized_data(meta)  #  keep this line FIRST to ensure localized data is loaded before proceeding
         if not preview:
             await self.get_groupid(meta)
@@ -1125,6 +1182,7 @@ class GreatPosterWall:
         if not preview and not GreatPosterWall.group_id:
             data.update(await self.get_additional_data(meta))
 
+        subtitles = await self.get_subtitle(meta)
         data.update(
             {
                 "codec_other": meta.video_codec if codec == "Other" else "",
@@ -1145,8 +1203,8 @@ class GreatPosterWall:
                 "source_other": "",
                 "source": self.get_source(meta),
                 "submit": "true",
-                "subtitle_type": ("2" if meta.hardcoded_subs else "1" if meta.subtitle_languages else "3"),
-                "subtitles[]": await self.get_subtitle(meta),
+                "subtitle_type": "2" if meta.hardcoded_subs else "1" if subtitles else "3",
+                "subtitles[]": subtitles,
             }
         )
         if not preview and GreatPosterWall.group_id:

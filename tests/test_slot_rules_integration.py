@@ -211,6 +211,16 @@ async def test_interactive_review_with_conflicts_asks_even_without_basic_dupes(m
 
 
 @pytest.mark.asyncio
+async def test_mteam_season_pack_blocks_its_episodes() -> None:
+    name = "Fictional Show S01E02 1080p AMZN WEB-DL DDP 5.1 H.264-NOGRPA"
+    meta = make_meta(category="TV", name=name, season="S01", episode="E02", tv_pack=0)
+    result = await evaluate_slots([{"name": "Fictional Show S01 2160p NF WEB-DL DDP 5.1 H.265-NOGRPB"}], meta, "MTEAM", {"DEFAULT": {}})
+    assert result is not None
+    assert result.verdict is Verdict.BLOCK
+    assert result.conflicts == [{"name": "Fictional Show S01 2160p NF WEB-DL DDP 5.1 H.265-NOGRPB"}]
+
+
+@pytest.mark.asyncio
 async def test_episode_holding_the_slot_blocks_even_with_a_season_pack() -> None:
     name = "Fictional Show S01E02 1080p AMZN WEB-DL DDP 5.1 H.264-NOGRPA"
     meta = make_meta(category="TV", name=name, season="S01", episode="E02", tv_pack=0)

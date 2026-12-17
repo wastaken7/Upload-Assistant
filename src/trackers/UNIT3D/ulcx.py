@@ -5,6 +5,7 @@ from typing import Any, TypeIs
 
 import aiofiles
 
+from src.audio import parse_atmos_layout
 from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.get_name import build_name_components
@@ -23,6 +24,77 @@ def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:
 
 def _is_obj_list(val: object) -> TypeIs[list[object]]:
     return isinstance(val, list)
+
+
+def _mi_text(track: dict[str, Any], key: str) -> str:
+    """A MediaInfo field as text; exported MediaInfo stores missing fields as ``{}``."""
+    value = track.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _primary_video_track(mediainfo: object) -> dict[str, Any] | None:
+    if not _is_str_dict(mediainfo):
+        return None
+    media = mediainfo.get("media")
+    tracks = media.get("track") if _is_str_dict(media) else None
+    if not _is_obj_list(tracks):
+        return None
+    return next((t for t in tracks if _is_str_dict(t) and t.get("@type") == "Video"), None)
+
+
+def _x26x_encoder(video: dict[str, Any]) -> str | None:
+    """Return ``x264``/``x265`` when the track names that encoder, else None."""
+    for key in ("Encoded_Library_Name", "Encoded_Library", "Writing_library"):
+        match = re.match(r"(x26[45])\b", _mi_text(video, key).lower())
+        if match:
+            return match.group(1)
+    return None
+
+
+def _parse_encoder_settings(settings: str) -> dict[str, str] | None:
+    """Split ``key=value / key=value`` settings into a dict.
+
+    Returns None when a key is repeated with different values, so ambiguous settings never fail a rule.
+    """
+    parsed: dict[str, str] = {}
+    for part in settings.split(" / "):
+        key, sep, value = part.partition("=")
+        key, value = key.strip().lower(), value.strip().lower()
+        if not sep or not key:
+            continue
+        if key in parsed and parsed[key] != value:
+            return None
+        parsed[key] = value
+    return parsed
+
+
+def x26x_single_pass_rate_control(mediainfo: object) -> str | None:
+    """Name the rate-control mode when an x264/x265 encode is confirmed single-pass ABR or CBR.
+
+    Returns None for CRF, multi-pass, other encoders, and missing, stripped or ambiguous settings.
+    """
+    video = _primary_video_track(mediainfo)
+    if video is None:
+        return None
+    encoder = _x26x_encoder(video)
+    if encoder is None:
+        return None
+    settings = _parse_encoder_settings(_mi_text(video, "Encoded_Library_Settings"))
+    if not settings:
+        return None
+    rc = settings.get("rc", "")
+    if rc not in ("abr", "cbr"):
+        # crf, 2pass/3pass (x264 multi-pass), cqp or unknown values are not a confirmed violation.
+        return None
+    # x265 reports the final pass of a multi-pass encode as rc=abr with stats-read > 0, so read it first.
+    # x264 reports multi-pass as rc=2pass and does not write stats-read.
+    stats_read = settings.get("stats-read")
+    if stats_read is not None:
+        if not stats_read.isdigit() or int(stats_read) > 0:
+            return None
+    elif encoder == "x265":
+        return None
+    return "single-pass ABR" if rc == "abr" else "CBR"
 
 
 class ULCX(UNIT3D):
@@ -173,6 +245,12 @@ class ULCX(UNIT3D):
                 logger.info(f"{self.tracker}: [bold red]AV1 codec is permitted ONLY for animated content. Live-action AV1 encodes are forbidden.[/bold red]")
                 return False
 
+            # Encodes must use CRF or multi-pass rate control.
+            rate_control = x26x_single_pass_rate_control(meta.mediainfo)
+            if rate_control:
+                logger.info(f"{self.tracker}: [bold red]x264/x265 encodes must use CRF or multi-pass rate control ({rate_control} detected).[/bold red]")
+                return False
+
         # Section 4.2.1, 4.3.1.5, 6.3, 6.6, 6.8, 6.9, 6.12: Audio & Subtitle Mediainfo Checks
         if _is_str_dict(meta.mediainfo):
             media = meta.mediainfo.get("media")
@@ -245,8 +323,17 @@ class ULCX(UNIT3D):
                             logger.info(f"{self.tracker}: [bold red]Remux multi-channel lossless track cannot be {fmt} (must be DTS-HD MA or TrueHD).[/bold red]")
                             return False
 
-                # Section 4.3.1.5: No multi-channel lossless audio on <= 1080p encodes
+                # Section 4.3.1.8: Encodes must not use the DD+ 5.1.2 channel layout
                 if meta.type == "ENCODE":
+                    for a in audio_tracks:
+                        layout = _mi_text(a, "ChannelLayout") or _mi_text(a, "ChannelLayout_Original")
+                        if get_audio_codec(a) == "E-AC-3" and parse_atmos_layout(layout) == (5, 1, 2):
+                            logger.info(f"{self.tracker}: [bold red]Encodes must not use the DD+ 5.1.2 channel layout.[/bold red]")
+                            return False
+
+                # Section 4.3.1.5: No multi-channel lossless audio on <= 1080p encodes; concert films are exempt
+                is_concert = any("concert" in k for k in keywords)
+                if meta.type == "ENCODE" and not is_concert:
                     res = (meta.resolution or "").lower()
                     height = meta.video_height or 0
                     if res in ("720p", "1080p", "1080i") or (height > 0 and height <= 1080):

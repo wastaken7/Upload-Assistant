@@ -1,11 +1,11 @@
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers import retroflix as rtf_module
 from src.trackers.retroflix import RetroFlix, bearer_authorization
@@ -66,50 +66,45 @@ def test_search_includes_dead_torrents_and_sends_a_bearer_token(tmp_path: Path, 
     assert dupes[0]["download"] == "https://retroflix.club/api/torrent/7/download"
 
 
-def test_valid_token_does_not_log_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    requests = _mock_http(monkeypatch, lambda _request: httpx.Response(200, json={}))
+def test_valid_key_passes_and_never_logs_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = _mock_http(monkeypatch, lambda _request: httpx.Response(200, json={"message": "ok", "scopes": []}))
 
     assert asyncio.run(RetroFlix(_config(api_key="tok", username="user", password="pw")).api_test(_meta(tmp_path))) is True
     assert [request.url.path for request in requests] == ["/api/test"]
+    assert requests[0].headers["Authorization"] == "Bearer tok"
 
 
-def test_rejected_token_is_renewed_in_memory_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/test":
-            return httpx.Response(401, json={"error": True, "message": "Unauthorized"})
-        return httpx.Response(201, json={"token": "fresh"})
-
-    requests = _mock_http(monkeypatch, handler)
+@pytest.mark.parametrize("status", [401, 403])
+def test_rejected_key_skips_the_tracker_without_logging_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    requests = _mock_http(monkeypatch, lambda _request: httpx.Response(status, json={"message": "Unauthorized"}))
     config = _config(api_key="old", username="user", password="pw")
+    meta = _meta(tmp_path)
 
-    assert asyncio.run(RetroFlix(config).api_test(_meta(tmp_path))) is True
-    assert [request.url.path for request in requests] == ["/api/test", "/api/login"]
-    assert json.loads(requests[1].content) == {"username": "user", "password": "pw"}
-    assert config["TRACKERS"]["RETROFLIX"]["api_key"] == "fresh"
-    assert list(tmp_path.iterdir()) == []
+    assert asyncio.run(RetroFlix(config).api_test(meta)) is False
+    assert [request.url.path for request in requests] == ["/api/test"]
+    assert config["TRACKERS"]["RETROFLIX"]["api_key"] == "old"
+    message = meta.tracker_status["RETROFLIX"]["status_message"]
+    assert "rejected" in message
+    assert "https://retroflix.club/profile/api-keys" in message
 
 
-def test_missing_token_logs_in_directly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_key_sends_nothing_even_with_a_username_and_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests = _mock_http(monkeypatch, lambda _request: httpx.Response(201, json={"token": "fresh"}))
+    meta = _meta(tmp_path)
 
-    assert asyncio.run(RetroFlix(_config(username="user", password="pw")).api_test(_meta(tmp_path))) is True
-    assert [request.url.path for request in requests] == ["/api/login"]
-
-
-@pytest.mark.parametrize("status", [400, 401, 429])
-def test_failed_login_skips_the_tracker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
-    _mock_http(monkeypatch, lambda _request: httpx.Response(status, json={"message": "nope"}))
-    config = _config(username="user", password="pw")
-
-    assert asyncio.run(RetroFlix(config).api_test(_meta(tmp_path))) is False
-    assert config["TRACKERS"]["RETROFLIX"]["api_key"] == ""
+    assert asyncio.run(RetroFlix(_config(api_key="  ", username="user", password="pw")).api_test(meta)) is False
+    assert requests == []
+    assert "No API key configured" in meta.tracker_status["RETROFLIX"]["status_message"]
 
 
-def test_no_token_and_no_credentials_sends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unexpected_status_fails_without_logging_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests = _mock_http(monkeypatch, lambda _request: httpx.Response(500))
 
-    assert asyncio.run(RetroFlix(_config()).api_test(_meta(tmp_path))) is False
-    assert requests == []
+    meta = _meta(tmp_path)
+
+    assert asyncio.run(RetroFlix(_config(api_key="tok")).api_test(meta)) is False
+    assert [request.url.path for request in requests] == ["/api/test"]
+    assert "HTTP 500" in meta.tracker_status["RETROFLIX"]["status_message"]
 
 
 def test_network_error_does_not_log_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,23 +117,70 @@ def test_network_error_does_not_log_in(tmp_path: Path, monkeypatch: pytest.Monke
     assert [request.url.path for request in requests] == ["/api/test"]
 
 
-def test_upload_form_sends_the_description_without_screenshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[dict[str, Any]] = []
+def test_the_tracker_class_has_no_login(tmp_path: Path) -> None:
+    assert not hasattr(RetroFlix, "generate_new_api")
+    assert not getattr(RetroFlix, "optional_setup_keys", frozenset())
 
-    async def fake_generator(_self: Any, _meta: Meta, **kwargs: Any) -> str:
-        calls.append(kwargs)
-        return "[b]Notes[/b]"
 
-    monkeypatch.setattr(rtf_module.DescriptionBuilder, "general_description_generator", fake_generator)
-    meta = _meta(tmp_path)
-    (tmp_path / "tmp" / "release").mkdir(parents=True)
+LOGO = "https://image.tmdb.org/t/p/original/fictional-logo.png"
+POSTER = "https://image.tmdb.org/t/p/original/fictional-poster.jpg"
+SCREENSHOT = {"web_url": "https://img.example/page/1", "raw_url": "https://img.example/raw/1.png", "img_url": "https://img.example/thumb/1.png"}
+
+
+def _rendered_meta(tmp_path: Path, **values: Any) -> Meta:
+    (tmp_path / "tmp" / "release").mkdir(parents=True, exist_ok=True)
     (tmp_path / "tmp" / "release" / "MEDIAINFO.txt").write_text("Width : 1 920 pixels", encoding="utf-8")
+    defaults: dict[str, Any] = {
+        "description": "[b]Uploader note[/b]",
+        "logo": LOGO,
+        "artwork_url": POSTER,
+        "image_list": [SCREENSHOT],
+        "screens": 1,
+        "filelist": ["Fictional.Film.mkv"],
+        "language_checked": True,
+        "ua_signature": "Created by Upload Assistant",
+    }
+    defaults.update(values)
+    return _meta(tmp_path, **defaults)
 
-    data = asyncio.run(RetroFlix(_config()).get_data(meta))
 
-    assert data["descr"] == "[b]Notes[/b]"
-    assert calls[0]["screenshots"] is False
+def test_upload_form_renders_a_description_retroflix_can_show(tmp_path: Path) -> None:
+    meta = _rendered_meta(tmp_path)
+
+    data = asyncio.run(RetroFlix(_config(add_logo=True, logo_size="")).get_data(meta))
+
+    descr = data["descr"]
+    assert "[b]Uploader note[/b]" in descr
+    assert "topicid=3619" not in descr
+    assert "retroflix.club" not in descr
+    assert "[img=" not in descr.lower()
+    assert LOGO not in descr
+    assert "Created by Upload Assistant" not in descr
+    assert SCREENSHOT["raw_url"] not in descr
+    assert data["poster"] == POSTER
+    assert data["screenshots"] == [SCREENSHOT["raw_url"]]
     assert data["mediaInfo"] == "Width : 1,920 pixels"
+
+
+def test_upload_form_keeps_a_custom_signature_and_drops_image_sizes(tmp_path: Path) -> None:
+    plot = {"web_url": "https://img.example/page/plot", "raw_url": "https://img.example/raw/plot.png"}
+    meta = _rendered_meta(tmp_path, dynamic_hdr_plot=True, dynamic_hdr_plot_images=[plot])
+    config = _config(add_logo=True, custom_signature="[i]Thanks for seeding[/i]")
+
+    descr = asyncio.run(RetroFlix(config).get_data(meta))["descr"]
+
+    assert "[i]Thanks for seeding[/i]" in descr
+    assert f"[url={plot['web_url']}][img]{plot['raw_url']}[/img][/url]" in descr
+    assert "[img=" not in descr.lower()
+
+
+def test_other_trackers_still_get_a_sized_logo(tmp_path: Path) -> None:
+    meta = _rendered_meta(tmp_path)
+    config = {"DEFAULT": {"add_logo": True}, "TRACKERS": {"AITHER": {}}}
+
+    descr = asyncio.run(DescriptionBuilder("AITHER", config).general_description_generator(meta, screenshots=False, mediainfo=False, nfo=False))
+
+    assert f"[center][img=300]{LOGO}[/img][/center]" in descr
 
 
 def test_preview_defers_the_description(tmp_path: Path) -> None:
@@ -146,3 +188,15 @@ def test_preview_defers_the_description(tmp_path: Path) -> None:
 
     descr = next(field for field in preview.fields if field.key == "descr")
     assert descr.kind == "deferred"
+
+
+def test_retroflix_uses_only_fixed_width_tmdb_logos(tmp_path: Path) -> None:
+    tracker = RetroFlix(_config(add_logo=True, logo_size="600"))
+    for meta in (_rendered_meta(tmp_path), _rendered_meta(tmp_path, tmdb_logo="/fictional-logo.svg", logo="")):
+        descr = asyncio.run(tracker.get_data(meta))["descr"]
+        assert "[center][img]https://image.tmdb.org/t/p/w300/fictional-logo.png[/img][/center]" in descr
+        assert "[img=" not in descr.lower()
+    external = _rendered_meta(tmp_path, logo="https://img.example/large.png")
+    assert external.logo not in asyncio.run(tracker.get_data(external))["descr"]
+    disabled = RetroFlix(_config(add_logo=False))
+    assert "/w300/" not in asyncio.run(disabled.get_data(_rendered_meta(tmp_path)))["descr"]
