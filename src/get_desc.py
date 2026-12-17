@@ -1814,7 +1814,11 @@ class DescriptionBuilder:
                 if meta.subtitle_languages and meta.write_subtitle_languages:
                     desc_parts.append(f"[code]{language_labels['subtitle_languages']}: {', '.join(meta.subtitle_languages)}[/code]\n")
                 if meta.subtitle_languages and meta.write_hc_languages:
-                    desc_parts.append(f"[code]{language_labels['hardcoded_subtitles']}: {', '.join(meta.subtitle_languages)}[/code]\n")
+                    from src.trackersetup import get_tracker_framework
+
+                    # UNIT3D renders [note] as a highlighted notice; other frameworks keep [code].
+                    hc_tag = "note" if get_tracker_framework(self.tracker) == "UNIT3D" else "code"
+                    desc_parts.append(f"[{hc_tag}]{language_labels['hardcoded_subtitles']}: {', '.join(meta.subtitle_languages)}[/{hc_tag}]\n")
             except Exception as e:
                 logger.warning(f"[yellow]Warning: Error processing language: {e!s}[/yellow]")
 
