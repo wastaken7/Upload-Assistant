@@ -212,6 +212,14 @@ def test_ulcx_omits_hybrid_for_webdl_and_aka_for_anime() -> None:
     assert _tracker_name(ULCX, meta) == "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP"
 
 
+@pytest.mark.parametrize("tracker_class", [Blutopia, LST, ULCX])
+@pytest.mark.parametrize("web_type", ["WEBDL", "WEBRIP"])
+def test_shared_names_omit_hardcoded_subtitle_marker(tracker_class: type, web_type: str) -> None:
+    name = _tracker_name(tracker_class, _meta(type=web_type, hardcoded_subs=True))
+
+    assert " HC " not in name
+
+
 def test_ulcx_keeps_hybrid_for_remux() -> None:
     meta = _meta(type="REMUX", source="BluRay", webdv=True, audio="TrueHD 7.1 Atmos")
 

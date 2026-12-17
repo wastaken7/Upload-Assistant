@@ -162,7 +162,7 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
         details = [hybrid, parts.repack, language_before_resolution, resolution, three_d_source, uhd, source, audio, parts.hdr, video_encode]
     elif name_type in ("WEBDL", "WEBRIP"):
         web_type = "WEB-DL" if name_type == "WEBDL" else "WEBRip"
-        details = [hybrid, parts.repack, language_before_resolution, resolution, uhd, parts.service, web_type, parts.hardcoded_subs, audio, parts.hdr, video_encode]
+        details = [hybrid, parts.repack, language_before_resolution, resolution, uhd, parts.service, web_type, audio, parts.hdr, video_encode]
     elif name_type == "HDTV":
         details = [parts.repack, language_before_resolution, resolution, source, audio, video_encode]
     elif name_type == "DVDRIP":
