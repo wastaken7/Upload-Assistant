@@ -55,7 +55,7 @@ pycountry==26.2.16
 pycparser==3.12 ; implementation_name != 'PyPy'
 pygments==2.21.0
 pyimgbox==1.0.7
-pymupdf==1.28.2
+pymupdf-lite==2.2
 pyotp==2.10.0
 pyparsing==3.3.3
 pytest==9.2.0
