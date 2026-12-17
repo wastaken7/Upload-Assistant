@@ -105,7 +105,7 @@ class TrackerStatusManager:
         """Let an attended user continue when a tracker's duplicate search fails."""
         message = f"Error searching for duplicates on {tracker_name}: {error}"
         logger.info(f"[bold red]{message}[/bold red]")
-        if meta.get("unattended", False):
+        if tracker_name == "ULCX" or meta.get("unattended", False):
             return False
         try:
             with webui_events.prompt_context(kind="tracker_checks", tracker=tracker_name, check_messages=[message]):
@@ -346,6 +346,8 @@ class TrackerStatusManager:
                         if is_dupe:
                             local_tracker_status["dupe"] = True
                             local_tracker_status["dupe_count"] = len(dupes)
+                            if message := local_meta.tracker_status[tracker_name].get("status_message"):
+                                local_tracker_status["status_message"] = message
 
                         cross_seed_key = f"{tracker_name}_cross_seed"
                         cross_seed_value = local_meta.get(cross_seed_key) if cross_seed_key in local_meta else None

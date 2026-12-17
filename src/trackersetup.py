@@ -500,11 +500,14 @@ class TrackerSetup:
         if "taoe" in group_tags:
             group_tags = "taoe"
 
+        ulcx = tracker.upper() == "ULCX"
         if tracker.upper() in ("AITHER", "ANIMECOVE", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
             file_path = await self.get_banned_groups(meta, tracker)
             if file_path == "empty":
-                logger.info(f"[bold red]No banned groups found for '{tracker}'.")
-                return False
+                if not ulcx:
+                    logger.info(f"[bold red]No banned groups found for '{tracker}'.")
+                    return False
+                file_path = None
             if not file_path:
                 if not banned_group_list:
                     logger.info(f"[bold red]Failed to load banned groups for '{tracker}'.")
@@ -521,18 +524,34 @@ class TrackerSetup:
                     data = json.loads(content)
                     raw_data = data.get("raw_data")
                     # Keep the site's reason, when it sends one, to show it as the note.
-                    raw_items = [cast(JsonDict, item) for item in (cast(list[Any], raw_data) if isinstance(raw_data, list) else []) if isinstance(item, dict)]
-                    with_reasons = [[str(item["name"]), str(item.get("reason") or "")] for item in raw_items if item.get("name")]
+                    raw_items: list[Any] = cast(list[Any], raw_data) if isinstance(raw_data, list) else []
+                    with_reasons = [
+                        [item] if isinstance(item, str) else [str(item["name"]), str(item.get("reason") or "")]
+                        for item in raw_items
+                        if isinstance(item, str) or (_is_str_dict(item) and item.get("name"))
+                    ]
                     banned_groups = data.get("banned_groups", "")
                     if with_reasons:
                         banned_group_list = with_reasons
                     elif banned_groups:
                         banned_group_list = banned_groups.split(", ")
 
-                    if tracker.upper() == "LUMINARR":
-                        # The synced TRaSH list misses groups that the site bans, so check the built-in list too.
-                        synced = {str(item[0] if isinstance(item, list) else item).lower() for item in banned_group_list}
-                        banned_group_list = [*banned_group_list, *(group for group in built_in_groups if str(group).lower() not in synced)]
+                    if tracker.upper() in ("LUMINARR", "ULCX"):
+                        # Keep built-in published bans alongside synced/API entries, preserving API reasons.
+                        synced = {
+                            self._normalize_banned_group_name(str(item[0] if isinstance(item, list) else item), ulcx)
+                            for item in banned_group_list
+                            if not isinstance(item, list) or item
+                        }
+                        banned_group_list = [
+                            *banned_group_list,
+                            *(
+                                group
+                                for group in built_in_groups
+                                if (not isinstance(group, list) or group)
+                                and self._normalize_banned_group_name(str(group[0] if isinstance(group, list) else group), ulcx) not in synced
+                            ),
+                        ]
 
             except (FileNotFoundError, json.JSONDecodeError) as e:
                 problem = "not found" if isinstance(e, FileNotFoundError) else "could not be parsed"
@@ -549,17 +568,21 @@ class TrackerSetup:
                 if not tag_list:
                     continue
                 tag_name = tag_list[0]
-                if group_tags == tag_name.lower():
+                if self._matches_banned_group(group_tags, tag_name, meta, ulcx):
                     logger.info(f"[bold yellow]{meta.tag[1:]}[/bold yellow][bold red] was found on [bold yellow]{tracker}'s[/bold yellow] list of banned groups.")
                     if len(tag_list) > 1 and tag_list[1]:
                         banned_note = tag_list[1]
                         logger.info(f"[bold red]NOTE: [bold yellow]{tag_list[1]}")
                     result = True
+                    if ulcx:
+                        break
             else:
                 tag_name = str(tag)
-                if group_tags == tag_name.lower():
+                if self._matches_banned_group(group_tags, tag_name, meta, ulcx):
                     logger.info(f"[bold yellow]{meta.tag[1:]}[/bold yellow][bold red] was found on [bold yellow]{tracker}'s[/bold yellow] list of banned groups.")
                     result = True
+                    if ulcx:
+                        break
 
         if result:
             if not meta.unattended or meta.unattended_confirm:
@@ -569,7 +592,8 @@ class TrackerSetup:
                         {"Tracker": tracker, "Release group": meta.tag[1:], "Note": banned_note},
                         hint=f"{meta.tag[1:]} was found on {tracker}'s list of banned groups.",
                     ):
-                        if cli_ui.ask_yes_no(cli_ui.red, "Do you want to continue anyway?", default=False):
+                        prompt = "Has ULCX staff granted a specific exception for this release?" if ulcx else "Do you want to continue anyway?"
+                        if cli_ui.ask_yes_no(cli_ui.red, prompt, default=False):
                             return False
                 except EOFError:
                     logger.info("\n[red]Exiting on user request (Ctrl+C)[/red]")
@@ -581,6 +605,18 @@ class TrackerSetup:
             return True
 
         return False
+
+    @staticmethod
+    def _normalize_banned_group_name(listed_name: str, ulcx: bool) -> str:
+        name = listed_name.strip().casefold()
+        return name.removesuffix(" (encodes)") if ulcx else name
+
+    @classmethod
+    def _matches_banned_group(cls, group: str, listed_name: str, meta: Meta, ulcx: bool) -> bool:
+        name = cls._normalize_banned_group_name(listed_name, ulcx)
+        if ulcx and name in {"edge2020", "nubz", "ralphy"}:
+            return group == name and (meta.type or "").upper() in {"ENCODE", "WEBRIP", "DVDRIP"}
+        return group == name
 
     async def write_internal_claims_to_file(self, file_path: str | Path, data: list[JsonDict]) -> None:
         try:

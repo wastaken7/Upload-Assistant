@@ -370,6 +370,11 @@ class UploadHelper:
                     if prepared_tracker is None:
                         prepared_tracker = cast(Callable[..., Any], self.tracker_class_map[tracker_name])(config=self.config)
                     needs_review = trump_reports.support(prepared_tracker) is not None and bool(trump_reports.find_candidates(meta, tracker_name, [], slot_decision))
+            if tracker_name == "ULCX" and slot_decision is not None:
+                if slot_decision.verdict is Verdict.BLOCK:
+                    needs_review = False
+                elif slot_decision.verdict is Verdict.REVIEW and slot_decision.conflicts:
+                    needs_review = True
             webui_events.dupe_review_ready(tracker_name, needs_review=bool(interactive and needs_review))
         async with prompt_session():
             with webui_events.prompt_context(kind="dupes", tracker=tracker_name):
@@ -527,6 +532,10 @@ class UploadHelper:
         meta.trump_plans.pop(tracker_name, None)
         slot_verdict = slot_decision.verdict if slot_decision is not None else None
         interactive = (not meta.unattended or (meta.unattended and meta.unattended_confirm)) and not meta.ask_dupe
+        ulcx_review = tracker_name == "ULCX" and slot_verdict is Verdict.REVIEW and bool(slot_decision and slot_decision.conflicts)
+        ulcx_block = tracker_name == "ULCX" and (slot_verdict is Verdict.BLOCK or (ulcx_review and not interactive))
+        if ulcx_block and slot_decision is not None:
+            meta.tracker_status.setdefault(tracker_name, {})["status_message"] = slot_decision.why or slot_decision.reason
 
         def get_tracker() -> Any:
             nonlocal tracker_class
@@ -548,7 +557,9 @@ class UploadHelper:
             if slot_decision is not None and needs_answer:
                 # The basic check found nothing, but the slot rules see a conflict.
                 self._show_slot_decision(slot_decision, meta)
-                if meta.dupe is not False:
+                if ulcx_block:
+                    return True, meta
+                if meta.dupe is not False and not ulcx_review:
                     return False, meta
                 if not interactive:
                     if slot_verdict is Verdict.REVIEW:
@@ -565,7 +576,7 @@ class UploadHelper:
                     cleanup_manager.reset_terminal()
                     sys.exit(1)
                 return (not upload), meta
-            if slot_decision is not None and slot_decision.conflicts:
+            if slot_decision is not None and (slot_decision.conflicts or (tracker_name == "ULCX" and slot_verdict is Verdict.REVIEW)):
                 self._show_slot_decision(slot_decision, meta)
             # Slot rules may find a release the upload replaces even when the basic check finds no dupes.
             slot_candidates = trump_candidates([]) if trump_reports.slot_trumps(slot_decision) else []
@@ -600,7 +611,9 @@ class UploadHelper:
         else:
             self._show_slot_fallback(meta, tracker_name)
 
-        if interactive:
+        if ulcx_block:
+            upload = False
+        elif interactive:
             dupe_text = _format_dupes_list(dupes_list)
             candidates = trump_candidates(dupes_list)
             trump_outcome = ReviewOutcome.DECLINED
@@ -656,7 +669,7 @@ class UploadHelper:
                         logger.info("")
                         logger.info(f"[bold cyan]{dupe_text}[/bold cyan]", extra={"highlighter": None})
                         webui_events.dupes(tracker_name, dupes_list, source_size=meta.source_size)
-                    if meta.dupe is False:
+                    if meta.dupe is False or ulcx_review:
                         try:
                             if meta.is_disc == "BDMV":
                                 await self.ask_bdinfo_comparison(meta, dupes_list, tracker_name)
