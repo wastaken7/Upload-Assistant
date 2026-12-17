@@ -8,6 +8,7 @@ import os
 import platform
 import random
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -43,6 +44,35 @@ def _torrent_content_size(path: str | os.PathLike[str], fallback: int) -> int:
         return int(Torrent.read(path).size or 0) or fallback
     except Exception:
         return fallback
+
+
+def _scan_path_size(path: str | os.PathLike[str]) -> int:
+    """Return total byte size of a file or directory tree using os.scandir."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return 0
+    if stat.S_ISREG(st.st_mode):
+        return st.st_size
+    if not stat.S_ISDIR(st.st_mode):
+        return 0
+    total = 0
+    stack: list[str | os.PathLike[str]] = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=True):
+                            total += entry.stat(follow_symlinks=True).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
 
 
 DISC_EXCLUDE_GLOBS = ("._*", "*/._*", "*.lwi")
@@ -329,16 +359,7 @@ class TorrentCreator:
                         exclude.extend(f"*{extension}" for extension in SUBTITLE_EXTENSIONS)
 
                 # Calculate initial size
-                def calculate_size() -> int:
-                    size = 0
-                    if Path(path).is_file():
-                        size = Path(path).stat().st_size
-                    elif Path(path).is_dir():
-                        for root, _dirs, files in os.walk(path):
-                            size += sum((Path(root) / f).stat().st_size for f in files if (Path(root) / f).is_file())
-                    return size
-
-                initial_size = await asyncio.to_thread(calculate_size)
+                initial_size = await asyncio.to_thread(_scan_path_size, path)
 
                 mkbrr_exclude: str | None = None
                 use_mkbrr = bool(meta.mkbrr)
