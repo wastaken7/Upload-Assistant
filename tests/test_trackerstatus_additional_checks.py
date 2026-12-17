@@ -123,26 +123,6 @@ async def test_rule_warning_is_asked_about_once(monkeypatch: pytest.MonkeyPatch)
     assert questions == ["SEEDPOOL: one or more upload checks failed. Do you want to proceed with the upload anyway?"]  # noqa: S101
 
 
-@pytest.mark.asyncio
-async def test_strict_tracker_blocks_hard_check_override_but_allows_overridable_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(trackerstatus.sys, "stdin", SimpleNamespace(closed=False, isatty=lambda: False))
-
-    async def check(_meta: Meta) -> bool:
-        return False
-
-    hard_helper = _Helper()
-    hard_tracker = SimpleNamespace(strict_upload_checks=True, last_check_overridable=False, get_additional_checks=check)
-    hard_result = await trackerstatus.TrackerStatusManager({})._run_additional_checks("STRICT", hard_tracker, Meta(), hard_helper)
-    assert hard_result is False  # noqa: S101
-    assert hard_helper.prompted is False  # noqa: S101
-
-    soft_helper = _Helper()
-    soft_tracker = SimpleNamespace(strict_upload_checks=True, last_check_overridable=True, get_additional_checks=check)
-    soft_result = await trackerstatus.TrackerStatusManager({})._run_additional_checks("STRICT", soft_tracker, Meta(), soft_helper)
-    assert soft_result is True  # noqa: S101
-    assert soft_helper.prompted is True  # noqa: S101
-
-
 def test_tracker_checks_leave_the_override_question_to_tracker_status() -> None:
     """Tracker rules only report failures; asking to upload anyway happens once, in TrackerStatusManager."""
     import ast

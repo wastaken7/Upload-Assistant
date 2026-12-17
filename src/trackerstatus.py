@@ -66,7 +66,7 @@ class TrackerStatusManager:
         self.trackers_config = cast(Mapping[str, Mapping[str, Any]], config.get("TRACKERS", {}))
 
     async def _run_additional_checks(self, tracker_name: str, tracker: Any, meta: Meta, helper: Any) -> bool:
-        """Run tracker checks and allow an attended override where the tracker permits it.
+        """Run tracker checks and let an attended user override a failed check.
 
         Tracker checks deliberately remain responsible for validating tracker rules
         and explaining failures.  The upload decision belongs here so every
@@ -83,8 +83,7 @@ class TrackerStatusManager:
         if result:
             return True
 
-        allow_override = not getattr(tracker, "strict_upload_checks", False) or bool(getattr(tracker, "last_check_overridable", False))
-        if allow_override and is_interactive(meta) and not sys.stdin.closed:
+        if is_interactive(meta) and not sys.stdin.closed:
             try:
                 with webui_events.prompt_context(
                     tracker=tracker_name,

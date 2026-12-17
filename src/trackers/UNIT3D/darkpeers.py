@@ -4,7 +4,7 @@ import unicodedata
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, ClassVar, TypeIs
+from typing import Any, ClassVar, NoReturn, TypeIs
 
 import langcodes
 from langcodes.tag_parser import LanguageTagError
@@ -12,6 +12,7 @@ from torf import TorfError, Torrent
 
 from src import language_names, payload_preview
 from src.console import logger
+from src.exceptions import TrackerRuleError
 from src.get_desc import DescriptionBuilder
 from src.getseasonep import SeasonEpisodeManager
 from src.languages import languages_manager
@@ -33,6 +34,7 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
 
 
 _VIDEO_CATEGORIES = {"MOVIE", "TV"}
+_VIDEO_DISC_FOLDERS: dict[str, set[str]] = {"BDMV": {"BDMV", "CERTIFICATE"}, "DVD": {"VIDEO_TS"}, "HDDVD": {"HVDVD_TS"}}
 _SOFTWARE_CATEGORIES = {"GAME", "SOFTWARE"}
 _CATEGORY_IDS = {"MOVIE": "1", "TV": "2", "BOOK": "8", "GAME": "4", "SOFTWARE": "5", "MUSIC": "3"}
 _TYPE_IDS = {
@@ -74,7 +76,6 @@ class DarkPeers(UNIT3D):
     allows_bloated_audio = True
     reject_episode_if_season_pack_exists = True
     base_url = "https://darkpeers.org"
-    strict_upload_checks = True
     allows_external_subtitles = False
     banned_groups = (
         "ARCADE",
@@ -162,7 +163,6 @@ class DarkPeers(UNIT3D):
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config, tracker_name="DARKPEERS")
-        self.last_check_overridable = False
 
     @staticmethod
     def _category(meta: Meta) -> str:
@@ -209,15 +209,14 @@ class DarkPeers(UNIT3D):
         return "[center]" + "\n".join(screenshots) + "[/center]"
 
     async def get_additional_checks(self, meta: Meta) -> bool:
-        self.last_check_overridable = False
         category = self._category(meta)
         if meta.pre_release:
-            return self._reject("does not allow prerelease content.")
+            self._reject("does not allow prerelease content.")
         original_name = self._original_name(meta)
         if not original_name:
-            return self._reject("requires the original release name.")
+            self._reject("requires the original release name.")
         if meta.manual_name is not None and meta.manual_name.strip() != original_name:
-            return self._reject("requires the original release name. Remove the custom name or use the original.")
+            self._reject("requires the original release name. Remove the custom name or use the original.")
 
         original_tag = await get_tag(original_name, meta, season_pack_check=True, check_filesystem=False)
         if category == "TV" and meta.tv_pack and re.fullmatch(r"-(?:season[ ._-]*|s)\d{1,2}", original_tag or "", re.IGNORECASE):
@@ -225,25 +224,29 @@ class DarkPeers(UNIT3D):
         tags = {tag.strip().lstrip("-").casefold() for tag in (original_tag, meta.tag or "") if tag}
         banned = {group.casefold() for group in self.banned_groups}
         if blocked := tags & banned:
-            return self._reject(f"does not allow the release group {', '.join(sorted(blocked))}.")
+            self._reject(f"does not allow the release group {', '.join(sorted(blocked))}.")
         if len(tags) > 1:
-            return self._reject("requires the original release group. Remove the release-group override.")
+            self._reject("requires the original release group. Remove the release-group override.")
         if category not in _CATEGORY_IDS or self._type_id(meta) == "0":
-            return self._reject("requires a supported category and release type.")
+            self._reject("requires a supported category and release type.")
 
         files = [Path(file) for file in meta.filelist]
         if category not in _SOFTWARE_CATEGORIES and any(self._is_archive(path) for path in files):
-            return self._reject("does not allow archives outside Games or Software.")
+            self._reject("does not allow archives outside Games or Software.")
 
         if category in _VIDEO_CATEGORIES:
             if not await self.validate_video_languages(meta):
                 return False
             if meta.hardcoded_subs:
-                return self._reject("does not allow Movies or TV releases with hardcoded subtitles.")
-            if not meta.is_disc and any(path.suffix.casefold() not in VIDEO_EXTENSIONS for path in files):
-                return self._reject("requires video files only. Submit subtitles and NFOs separately.")
-            if meta.keep_folder and not meta.is_disc and (category == "MOVIE" or not meta.tv_pack):
-                return self._reject("does not allow an individual video file in an unnecessary folder.")
+                self._reject("does not allow Movies or TV releases with hardcoded subtitles.")
+            disc_type = str(meta.is_disc or "").strip().upper()
+            if disc_type:
+                if disc_type not in _VIDEO_DISC_FOLDERS:
+                    self._reject("does not allow raw ISO or unsupported disc images for Movies or TV; use an extracted BDMV, DVD, or HD-DVD folder.")
+            elif any(path.suffix.casefold() not in VIDEO_EXTENSIONS for path in files):
+                self._reject("requires video files only. Submit subtitles and NFOs separately.")
+            if meta.keep_folder and not disc_type and (category == "MOVIE" or not meta.tv_pack):
+                self._reject("does not allow an individual video file in an unnecessary folder.")
             if category == "TV" and not await self.validate_tv_scope(meta):
                 return False
             return await self.validate_video_resolution(meta)
@@ -253,7 +256,7 @@ class DarkPeers(UNIT3D):
             return self.validate_music(meta)
         if category in _SOFTWARE_CATEGORIES:
             if reason := self._software_file_error(meta, files):
-                return self._reject(reason)
+                self._reject(reason)
             if category == "GAME" and any(_RAR_VOLUME.search(path.name) for path in files):
                 instructions = " ".join(
                     str(value or "") for value in (meta.description, meta.description_file_content, meta.description_link_content, meta.description_nfo_content)
@@ -365,7 +368,7 @@ class DarkPeers(UNIT3D):
         accepted = self._accepted_languages()
         valid = bool(audio & accepted) or (bool(original) and original in audio and bool(subtitles & accepted))
         if not valid:
-            return self._reject("requires English/Nordic audio, or original audio with English/Nordic subtitles.")
+            self._reject("requires English/Nordic audio, or original audio with English/Nordic subtitles.")
         return True
 
     async def validate_video_resolution(self, meta: Meta) -> bool:
@@ -378,7 +381,7 @@ class DarkPeers(UNIT3D):
         # Odd resolutions like 540p go up as Other. 1440p maps to 1080p, so it's still rejected.
         if resolution and resolution.upper() != "OTHER" and (await self.get_resolution_id(meta))["resolution_id"] == "10":
             return True
-        return self._reject(f"does not support {resolution or 'an unknown'} video resolution. Skipping upload.")
+        return self._reject(f"does not support {resolution or 'an unknown'} video resolution.")
 
     @staticmethod
     def _is_archive(path: Path) -> bool:
@@ -398,36 +401,38 @@ class DarkPeers(UNIT3D):
             re.search(r"\b(?:complete[ ._-]*series|all[ ._-]*seasons?|seasons?[ ._-]*\d+[ ._-]*(?:-|to)[ ._-]*\d+|s\d{1,2}[ ._-]*-[ ._-]*s?\d{1,2})\b", name, re.IGNORECASE)
             for name in release_names
         ):
-            return self._reject("only accepts one season or episode per TV upload.")
+            self._reject("only accepts one season or episode per TV upload.")
         files = [Path(file).name for file in meta.filelist]
         seasons = {int(season) for name in (*release_names, *files) for season in _SEASON.findall(name)}
         if len(seasons) > 1:
-            return self._reject("does not allow TV releases spanning multiple seasons.")
+            self._reject("does not allow TV releases spanning multiple seasons.")
         if meta.is_disc:
             # Disc preparation leaves filelist empty. Verify the release and disc labels instead.
             if meta.season_pack_incomplete or not seasons or (meta.season_int and meta.season_int not in seasons):
-                return self._reject("could not verify a single season for this TV disc release.")
+                self._reject("could not verify a single season for this TV disc release.")
             return True
         if not meta.tv_pack:
             if len(files) > 1 or any(_EPISODE_RANGE.search(name) for name in (*release_names, *files)):
-                return self._reject("requires one episode or a complete season.")
+                self._reject("requires one episode or a complete season.")
             return True
         if meta.season_pack_incomplete:
-            return self._reject("does not allow incomplete seasons.")
+            self._reject("does not allow incomplete seasons.")
 
         detail = await SeasonEpisodeManager(self.config).check_season_pack_detail(meta)
         found = set(detail["found_episodes"])
         if not detail["consistent_tags"]:
-            return self._reject("requires the original release group throughout the season.")
+            self._reject("requires the original release group throughout the season.")
         episode_groups = {group.casefold() for group in detail["tags_found"]}
         if episode_groups & {group.casefold() for group in self.banned_groups}:
-            return self._reject("does not allow season packs with episodes from banned groups.")
+            self._reject("does not allow season packs with episodes from banned groups.")
         if meta.tag and episode_groups and meta.tag.lstrip("-").casefold() not in episode_groups:
-            return self._reject("requires the original episode release group.")
+            self._reject("requires the original episode release group.")
         if len({season for season, _ in found}) != 1 or detail["missing_episodes"]:
-            return self._reject("could not match the TV files to one complete season.")
+            self._reject("could not match the TV files to one complete season.")
         if detail.get("tvdb_episode_counts") and not detail.get("tvdb_unverified_seasons"):
-            return not detail.get("unexpected_episodes") or self._reject("the TV files do not match the episode list for one complete season.")
+            if detail.get("unexpected_episodes"):
+                self._reject("the TV files do not match the episode list for one complete season.")
+            return True
 
         season_data = meta.tmdb_season_data or {}
         raw_episodes: object = season_data.get("episodes")
@@ -441,7 +446,7 @@ class DarkPeers(UNIT3D):
         format_name = self._book_format(meta)
         allowed = self._AUDIOBOOK_FORMATS if meta.audiobook else self._BOOK_FORMATS
         if format_name not in allowed:
-            return self._reject(f"does not support {format_name or 'an unspecified'} book format. Skipping upload.")
+            self._reject(f"does not support {format_name or 'an unspecified'} book format.")
         author = str(meta.author or meta.book_author or "").strip()
         if not author:
             return self._missing_required("author")
@@ -493,19 +498,16 @@ class DarkPeers(UNIT3D):
         release = MusicRelease.from_dict(release_data) if release_data else MusicRelease(root=str(meta.path or ""))
         errors = [issue.message for issue in MusicValidator().validate(release) if issue.level == ValidationLevel.ERROR]
         if errors:
-            logger.info(f"{self.tracker}: [bold red]{' '.join(errors)} Skipping upload.")
-            return False
+            self._reject(" ".join(errors))
         audio_suffixes = {".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".alac"}
         paths = [track.relative_path for track in release.tracks] or [str(item) for item in meta.filelist or [] if Path(str(item)).suffix.lower() in audio_suffixes]
         for path in paths:
             relative = str(path).replace("\\", "/")
             filename = Path(relative).name
             if len(relative) > 180 or filename.startswith(" ") or any(part.startswith(" ") for part in relative.split("/")):
-                logger.info(f"{self.tracker}: [bold red]invalid music path: {relative}. Skipping upload.")
-                return False
+                self._reject(f"invalid music path: {relative}.")
             if re.search(r"\b\w+\.\w+\.\d{1,2}\.\w+", filename) or not re.match(r"(?:\d{1,2}|\d{1,2}-\d{1,2})\s+-\s+.+", filename):
-                logger.info(f"{self.tracker}: [bold red]music filename must include a track number and title: {filename}. Skipping upload.")
-                return False
+                self._reject(f"music filename must include a track number and title: {filename}.")
         return True
 
     @staticmethod
@@ -547,15 +549,12 @@ class DarkPeers(UNIT3D):
 
     def _confirm(self, message: str) -> bool:
         """Fail a check that requires human confirmation in attended mode."""
-        self.last_check_overridable = True
         logger.info(f"{self.tracker}: [bold yellow]{message}[/bold yellow]")
         return False
 
-    def _reject(self, message: str) -> bool:
+    def _reject(self, message: str) -> NoReturn:
         """Fail a hard tracker rule that cannot be overridden in attended mode."""
-        self.last_check_overridable = False
-        logger.info(f"{self.tracker}: [bold red]{message}[/bold red]")
-        return False
+        raise TrackerRuleError(message)
 
     async def get_additional_data(self, meta: Meta) -> dict[str, str]:
         _ = meta
@@ -628,9 +627,11 @@ class DarkPeers(UNIT3D):
     def _video_payload_error(self, meta: Meta, data: dict[str, str], files: Sequence[Path]) -> str | None:
         if meta.hardcoded_subs:
             return "Movies and TV releases with hardcoded subtitles are prohibited."
-        disc_folders = {"BDMV": {"BDMV", "CERTIFICATE"}, "DVD": {"VIDEO_TS"}, "HDDVD": {"HVDVD_TS"}}
-        if meta.is_disc in disc_folders:
-            allowed = disc_folders[meta.is_disc]
+        disc_type = str(meta.is_disc or "").strip().upper()
+        if disc_type:
+            allowed = _VIDEO_DISC_FOLDERS.get(disc_type)
+            if allowed is None:
+                return "Movies and TV disc uploads must use an extracted BDMV, DVD, or HD-DVD structure rather than a raw disc image."
             if any(not allowed.intersection(part.upper() for part in file.parts[:-1]) for file in files):
                 return "The torrent includes files outside the original video disc structure."
         elif any(file.suffix.casefold() not in VIDEO_EXTENSIONS for file in files):

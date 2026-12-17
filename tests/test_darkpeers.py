@@ -9,11 +9,12 @@ from unittest.mock import AsyncMock
 import pytest
 from torf import Torrent
 
+from src.exceptions import TrackerRuleError
 from src.meta import Meta
 from src.prep import Prep
 from src.trackers.UNIT3D.darkpeers import DarkPeers
 from src.trackersetup import TrackerSetup
-from src.trackerstatus import TrackerStatusManager
+from src.trackerstatus import TrackerStatusManager, run_tracker_checks
 
 
 def _config(**tracker_config):
@@ -128,7 +129,7 @@ def _video(**fields):
 
 
 def _checks(meta: Meta) -> bool:
-    return asyncio.run(DarkPeers(_config()).get_additional_checks(meta))
+    return asyncio.run(run_tracker_checks(DarkPeers(_config()), meta))
 
 
 @pytest.mark.parametrize(
@@ -402,9 +403,17 @@ def test_darkpeers_uploads_non_standard_resolutions_as_other(resolution: str):
     assert asyncio.run(adapter.get_resolution_id(meta)) == {"resolution_id": "10"}
 
 
-@pytest.mark.parametrize("resolution", ["360p", "1440p", "OTHER", ""])
-def test_darkpeers_rejects_360p_mislabelled_and_unknown_resolutions(resolution: str):
+@pytest.mark.parametrize("resolution", ["1440p", "OTHER", ""])
+def test_darkpeers_rejects_mislabelled_and_unknown_resolutions(resolution: str):
     meta = Meta(category="TV", resolution=resolution)
+    adapter = DarkPeers({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {"DARKPEERS": {}}})
+
+    with pytest.raises(TrackerRuleError, match="does not support"):
+        asyncio.run(adapter.validate_video_resolution(meta))
+
+
+def test_darkpeers_360p_returns_false_for_attended_confirmation():
+    meta = Meta(category="TV", resolution="360p")
     adapter = DarkPeers({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {"DARKPEERS": {}}})
 
     assert asyncio.run(adapter.validate_video_resolution(meta)) is False
@@ -605,14 +614,26 @@ async def test_darkpeers_allows_attended_override_for_confirmation_checks_only(m
         isbn="978-0-123456-47-2",
         unattended=False,
     )
+    assert await adapter.get_additional_checks(book_missing_author) is False
     helper = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
     assert await manager._run_additional_checks("DARKPEERS", adapter, book_missing_author, helper)
     helper.prompt_yes_no.assert_awaited_once()
+
+    helper_decline = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=False))
+    assert not await manager._run_additional_checks("DARKPEERS", adapter, book_missing_author, helper_decline)
+    helper_decline.prompt_yes_no.assert_awaited_once()
 
     helper_unattended = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
     book_missing_author.unattended = True
     assert not await manager._run_additional_checks("DARKPEERS", adapter, book_missing_author, helper_unattended)
     helper_unattended.prompt_yes_no.assert_not_called()
+
+    # 360p video (_confirm): overridable in attended mode, blocked unattended.
+    video_360p = _video(resolution="360p", unattended=False)
+    assert await adapter.get_additional_checks(video_360p) is False
+    helper_360p = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    assert await manager._run_additional_checks("DARKPEERS", adapter, video_360p, helper_360p)
+    helper_360p.prompt_yes_no.assert_awaited_once()
 
     # RAR'd game missing installation instructions: overridable in attended mode.
     game_missing_instructions = Meta(
@@ -625,16 +646,113 @@ async def test_darkpeers_allows_attended_override_for_confirmation_checks_only(m
         description="Game overview only.",
         unattended=False,
     )
+    assert await adapter.get_additional_checks(game_missing_instructions) is False
     helper_game = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
     assert await manager._run_additional_checks("DARKPEERS", adapter, game_missing_instructions, helper_game)
     helper_game.prompt_yes_no.assert_awaited_once()
 
-    # Hard check on the same adapter instance right after a soft check must NOT be overridable.
+    # Hard checks raise TrackerRuleError and skip without prompting in attended mode.
     bad_book = Meta(category="BOOK", name="Bad.Book", type="EXE", unattended=False)
+    with pytest.raises(TrackerRuleError, match="does not support EXE book format"):
+        await adapter.get_additional_checks(bad_book)
     helper_hard = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
     assert not await manager._run_additional_checks("DARKPEERS", adapter, bad_book, helper_hard)
+    assert "does not support EXE book format" in bad_book.tracker_status["DARKPEERS"]["status_message"]
     helper_hard.prompt_yes_no.assert_not_called()
 
     hard_video = _video(hardcoded_subs=True, unattended=False)
+    with pytest.raises(TrackerRuleError, match="hardcoded subtitles"):
+        await adapter.get_additional_checks(hard_video)
     assert not await manager._run_additional_checks("DARKPEERS", adapter, hard_video, helper_hard)
+    assert "hardcoded subtitles" in hard_video.tracker_status["DARKPEERS"]["status_message"]
     helper_hard.prompt_yes_no.assert_not_called()
+
+    bad_music = Meta(
+        category="MUSIC",
+        format="FLAC",
+        name="Artist - Album (2024) - WEB FLAC 16-44.1",
+        music_release={
+            "fields": {
+                "artist": {"value": "Artist"},
+                "album": {"value": "Album"},
+                "release_year": {"value": "2024"},
+                "media": {"value": "WEB"},
+            },
+            "tracks": [
+                {
+                    "path": "/music/bad_track.flac",
+                    "relative_path": "bad_track.flac",
+                    "format": "FLAC",
+                    "codec": "FLAC",
+                    "bit_depth": 16,
+                    "sample_rate": 44100,
+                    "track_number": 1,
+                    "title": "Song",
+                    "artist": "Artist",
+                    "album": "Album",
+                }
+            ],
+        },
+        unattended=False,
+    )
+    with pytest.raises(TrackerRuleError, match="music filename must include a track number and title"):
+        await adapter.get_additional_checks(bad_music)
+    assert not await manager._run_additional_checks("DARKPEERS", adapter, bad_music, helper_hard)
+    assert "music filename must include a track number and title" in bad_music.tracker_status["DARKPEERS"]["status_message"]
+    helper_hard.prompt_yes_no.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["MOVIE", "TV"])
+async def test_darkpeers_rejects_video_iso_consistently_in_preflight_and_payload(monkeypatch, tmp_path, category):
+    monkeypatch.setattr("src.trackerstatus.sys.stdin", SimpleNamespace(closed=False, isatty=lambda: False))
+    config = _config()
+    adapter = DarkPeers(config)
+    manager = TrackerStatusManager(config)
+    meta = _video(
+        category=category,
+        type="DISC",
+        is_disc="ISO",
+        name="Show.S01.COMPLETE.BLURAY-Original" if category == "TV" else "Film.2026.COMPLETE.BLURAY-Original",
+        season_int=1 if category == "TV" else 0,
+        tv_pack=category == "TV",
+        filelist=[],
+        screens=3,
+        image_list=_images(3),
+        unattended=False,
+    )
+
+    with pytest.raises(TrackerRuleError, match="raw ISO"):
+        await adapter.get_additional_checks(meta)
+
+    helper = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    assert not await manager._run_additional_checks("DARKPEERS", adapter, meta, helper)
+    helper.prompt_yes_no.assert_not_called()
+    assert "raw ISO" in meta.tracker_status["DARKPEERS"]["status_message"]
+
+    data = await adapter.get_data(meta, preview=True)
+    data.update(await adapter.get_description(meta))
+    torrent = _torrent(tmp_path, ["Film.iso"]).read_bytes()
+    payload_error = adapter.validate_upload_payload(meta, data, torrent)
+    assert payload_error is not None
+    assert "extracted BDMV, DVD, or HD-DVD" in payload_error
+    assert "subtitles and NFOs" not in payload_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("disc_type", "disc_file"),
+    [
+        ("BDMV", "BDMV/index.bdmv"),
+        ("DVD", "VIDEO_TS/VTS_01_1.VOB"),
+        ("HDDVD", "HVDVD_TS/FEATURE_1.EVO"),
+    ],
+)
+async def test_darkpeers_accepts_extracted_video_disc_structures(tmp_path, disc_type, disc_file):
+    adapter = DarkPeers(_config())
+    meta = _video(type="DISC", is_disc=disc_type, filelist=[], screens=3, image_list=_images(3))
+    assert await adapter.get_additional_checks(meta) is True
+    data = await adapter.get_data(meta, preview=True)
+    data.update(await adapter.get_description(meta))
+    torrent = _torrent(tmp_path, [disc_file]).read_bytes()
+    assert adapter.validate_upload_payload(meta, data, torrent) is None
