@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -326,7 +327,7 @@ async def gather_music_prep(meta: Meta, config: dict[str, Any]) -> None:
     _sync_release_to_meta(meta, release)
     # Cover extraction (mutagen, threaded) and the MediaInfo export (subprocess)
     # are independent, so run them concurrently.
-    cover_task = asyncio.ensure_future(prepare_music_cover(meta, release))
+    cover_task = asyncio.create_task(prepare_music_cover(meta, release))
     try:
         if not meta.edit and release.tracks:
             try:
@@ -344,8 +345,12 @@ async def gather_music_prep(meta: Meta, config: dict[str, Any]) -> None:
             except Exception as e:
                 logger.error(f"[yellow]Warning: MediaInfo export failed for music: {e}[/yellow]")
                 meta.mediainfo = {}
-    finally:
-        await cover_task
+    except BaseException:
+        cover_task.cancel()
+        with contextlib.suppress(BaseException):
+            await cover_task
+        raise
+    await cover_task
     await _write_music_release_snapshot(meta, release)
 
 

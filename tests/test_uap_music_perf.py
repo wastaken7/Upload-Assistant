@@ -1,3 +1,4 @@
+# ruff: noqa: S101
 """Performance-oriented tests for music prep (offline, fictional fixtures)."""
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ def test_parallel_read_preserves_sorted_order(tmp_path: Path, monkeypatch: pytes
     album = _make_album(tmp_path)
     delays = iter(range(100))
 
-    def fake_read(self: MusicReleaseAnalyzer, path: Path, root: Path) -> AudioTrack:
+    def fake_read(_self: MusicReleaseAnalyzer, path: Path, root: Path) -> AudioTrack:
         # Earlier files finish *later* to prove ordering is not completion order.
         time.sleep(0.02 if "CD1" in str(path) else 0.0)
         next(delays)
@@ -55,7 +56,7 @@ def test_parallel_read_preserves_sorted_order(tmp_path: Path, monkeypatch: pytes
 
 def test_parallel_matches_sequential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     album = _make_album(tmp_path)
-    monkeypatch.setattr(MusicReleaseAnalyzer, "_read_track", lambda self, p, r: _fake_track(p, r))
+    monkeypatch.setattr(MusicReleaseAnalyzer, "_read_track", lambda _self, p, r: _fake_track(p, r))
     parallel = MusicReleaseAnalyzer().analyze(album)
     monkeypatch.setattr(analyzer_module, "PARALLEL_READ_THRESHOLD", 10_000)
     sequential = MusicReleaseAnalyzer().analyze(album)
@@ -67,7 +68,7 @@ def test_concurrency_is_bounded_and_used(tmp_path: Path, monkeypatch: pytest.Mon
     lock = threading.Lock()
     state = {"now": 0, "peak": 0}
 
-    def fake_read(self: MusicReleaseAnalyzer, path: Path, root: Path) -> AudioTrack:
+    def fake_read(_self: MusicReleaseAnalyzer, path: Path, root: Path) -> AudioTrack:
         with lock:
             state["now"] += 1
             state["peak"] = max(state["peak"], state["now"])
@@ -84,7 +85,7 @@ def test_concurrency_is_bounded_and_used(tmp_path: Path, monkeypatch: pytest.Mon
 def test_none_tracks_are_skipped_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     album = _make_album(tmp_path, discs=1, per_disc=5)
 
-    def fake_read(self: MusicReleaseAnalyzer, path: Path, root: Path) -> AudioTrack | None:
+    def fake_read(_self: MusicReleaseAnalyzer, path: Path, root: Path) -> AudioTrack | None:
         return None if path.name.startswith("03") else _fake_track(path, root)
 
     monkeypatch.setattr(MusicReleaseAnalyzer, "_read_track", fake_read)
@@ -110,22 +111,23 @@ def test_gather_music_prep_runs_cover_and_mediainfo_concurrently(tmp_path: Path,
     small.write_bytes(b"x" * 10)
 
     class _Release:
-        tracks = [_fake_track(small, tmp_path), _fake_track(big, tmp_path)]
-        warnings: list[str] = []
+        def __init__(self) -> None:
+            self.tracks = [_fake_track(small, tmp_path), _fake_track(big, tmp_path)]
+            self.warnings: list[str] = []
 
-    monkeypatch.setattr(prep_module.MusicReleaseAnalyzer, "analyze", lambda self, path: _Release())
-    monkeypatch.setattr(prep_module, "_apply_music_cli_overrides", lambda meta, release: None)
-    monkeypatch.setattr(prep_module, "_sync_release_to_meta", lambda meta, release: None)
+    monkeypatch.setattr(prep_module.MusicReleaseAnalyzer, "analyze", lambda _self, _path: _Release())
+    monkeypatch.setattr(prep_module, "_apply_music_cli_overrides", lambda _meta, _release: None)
+    monkeypatch.setattr(prep_module, "_sync_release_to_meta", lambda _meta, _release: None)
 
-    async def noop(meta: Any, release: Any) -> None:
+    async def noop(_meta: Any, _release: Any) -> None:
         return None
 
     monkeypatch.setattr(prep_module, "_write_music_release_snapshot", noop)
-    monkeypatch.setattr(prep_module.MusicValidator, "validate", lambda self, release: [])
+    monkeypatch.setattr(prep_module.MusicValidator, "validate", lambda _self, _release: [])
 
     events: list[str] = []
 
-    async def fake_cover(meta: Any, release: Any) -> str:
+    async def fake_cover(_meta: Any, _release: Any) -> str:
         events.append("cover-start")
         await asyncio.sleep(0.05)
         events.append("cover-end")
@@ -133,7 +135,7 @@ def test_gather_music_prep_runs_cover_and_mediainfo_concurrently(tmp_path: Path,
 
     exported: list[str] = []
 
-    async def fake_export(path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    async def fake_export(path: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         events.append("mi-start")
         exported.append(path)
         await asyncio.sleep(0.01)
@@ -159,3 +161,68 @@ def test_gather_music_prep_runs_cover_and_mediainfo_concurrently(tmp_path: Path,
     assert exported == [str(big)]
     assert meta.mediainfo == {"media": {}}
     assert events.index("mi-end") < events.index("cover-end")  # overlapped, not serial
+
+
+def test_gather_music_prep_cancellation_cancels_cover_and_preserves_cancelled_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    track = tmp_path / "track.flac"
+    track.write_bytes(b"x" * 10)
+
+    class _Release:
+        def __init__(self) -> None:
+            self.tracks = [_fake_track(track, tmp_path)]
+            self.warnings: list[str] = []
+
+    monkeypatch.setattr(prep_module.MusicReleaseAnalyzer, "analyze", lambda _self, _path: _Release())
+    monkeypatch.setattr(prep_module, "_apply_music_cli_overrides", lambda _meta, _release: None)
+    monkeypatch.setattr(prep_module, "_sync_release_to_meta", lambda _meta, _release: None)
+
+    async def noop(_meta: Any, _release: Any) -> None:
+        return None
+
+    monkeypatch.setattr(prep_module, "_write_music_release_snapshot", noop)
+    monkeypatch.setattr(prep_module.MusicValidator, "validate", lambda _self, _release: [])
+
+    state = {"cover_cancelled": False}
+
+    async def run() -> None:
+        cover_started = asyncio.Event()
+        export_started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def fake_cover(_meta: Any, _release: Any) -> str:
+            cover_started.set()
+            try:
+                await never.wait()
+            except asyncio.CancelledError:
+                state["cover_cancelled"] = True
+                raise RuntimeError("cover cleanup error") from None
+            return ""
+
+        async def fake_export(_path: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            await cover_started.wait()
+            export_started.set()
+            await never.wait()
+            return {"media": {}}
+
+        monkeypatch.setattr(prep_module, "prepare_music_cover", fake_cover)
+        import src.exportmi as exportmi
+
+        monkeypatch.setattr(exportmi, "export_info", fake_export)
+
+        class _Meta:
+            path = str(tmp_path)
+            music_enrichment = False
+            edit = False
+            isdir = True
+            uuid = "u"
+            base_dir = str(tmp_path)
+            mediainfo: Any = None
+
+        task = asyncio.create_task(prep_module.gather_music_prep(_Meta(), {"DEFAULT": {}}))  # type: ignore[arg-type]
+        await asyncio.wait_for(export_started.wait(), timeout=1.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+
+    asyncio.run(run())
+    assert state["cover_cancelled"] is True
