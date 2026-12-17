@@ -44,13 +44,12 @@ def answering(answer=False):
 @pytest.mark.parametrize(
     "tracker_class,reason",
     [
-        (RetroMoviesClub, "Only movies released in 2000 or earlier are allowed."),
         (SkipTheCommercials, "Only TV and documentary movie uploads are allowed at SKIPTHECOMMERCIALS."),
     ],
 )
 @pytest.mark.parametrize("answer", [False, True])
 async def test_real_tracker_reasons_are_shown_before_deciding_and_retained_only_when_skipped(gui, capsys, tracker_class, reason, answer):
-    """Real RMC/STC checks explain the decision and retain reasons only when declined."""
+    """A real STC check explains the decision and retains its reason only when declined."""
     tracker = tracker_class.__new__(tracker_class)
     meta = Meta(category="MOVIE", year=2026, genres=["Crime"])
     helper = answering(answer)
@@ -83,10 +82,25 @@ async def test_skip_reason_survives_when_override_cannot_be_answered(gui, monkey
     meta = Meta(category="MOVIE", year=2026, unattended=mode == "unattended")
     monkeypatch.setattr(trackerstatus.sys, "stdin", SimpleNamespace(closed=mode == "closed"))
     helper = SimpleNamespace(prompt_yes_no=AsyncMock(side_effect=EOFError))
-    tracker = RetroMoviesClub.__new__(RetroMoviesClub)
+    tracker = SkipTheCommercials.__new__(SkipTheCommercials)
     assert not await trackerstatus.TrackerStatusManager({})._run_additional_checks(tracker.tracker, tracker, meta, helper)
-    assert meta.tracker_status[tracker.tracker]["status_message"] == "Only movies released in 2000 or earlier are allowed."
+    assert meta.tracker_status[tracker.tracker]["status_message"] == "Only TV and documentary movie uploads are allowed at SKIPTHECOMMERCIALS."
     assert helper.prompt_yes_no.await_count == (1 if mode == "eof" else 0)
+
+
+@pytest.mark.asyncio
+async def test_definitive_rule_failure_opens_no_prompt(gui, capsys):
+    """A rule the release certainly breaks skips the tracker without a dangling prompt."""
+    helper = answering(True)
+    tracker = RetroMoviesClub.__new__(RetroMoviesClub)
+    meta = Meta(category="MOVIE", year=2026)
+    assert not await trackerstatus.TrackerStatusManager({})._run_additional_checks(tracker.tracker, tracker, meta, helper)
+    assert helper.prompt_yes_no.await_count == 0
+    assert [event for event in events(capsys) if event["kind"] == "prompt"] == []
+    webui_events.publish_tracker_statuses({tracker.tracker: {"skipped": True, **meta.tracker_status[tracker.tracker]}}, final=True)
+    (result,) = [event for event in events(capsys) if event["kind"] == "tracker"]
+    assert result["status"] == "skipped"
+    assert result["message"] == "released 2026; tracker only accepts movies from 2000 or earlier"
 
 
 @pytest.mark.asyncio
@@ -194,7 +208,7 @@ async def test_real_checks_and_claim_reasons_reach_final_results(gui, monkeypatc
     assert await trackerstatus.TrackerStatusManager({}).process_all_trackers(meta) == 0
     webui_events.publish_tracker_statuses(meta.tracker_status, final=True)
     results = {event["tracker"]: event for event in events(capsys) if event["kind"] == "tracker"}
-    assert results["RETROMOVIESCLUB"]["message"] == "Only movies released in 2000 or earlier are allowed."
+    assert results["RETROMOVIESCLUB"]["message"] == "released 2026; tracker only accepts movies from 2000 or earlier"
     assert "Only TV and documentary" in results["SKIPTHECOMMERCIALS"]["message"]
     assert "Claimed match found: Synthetic Show" in results["AITHER"]["message"]
     assert {event["status"] for event in results.values()} == {"skipped"}
