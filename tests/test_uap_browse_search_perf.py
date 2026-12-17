@@ -3,10 +3,12 @@
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -727,3 +729,109 @@ def test_prefetch_timeout_is_not_rescanned_synchronously(media, monkeypatch):
     timed_out.set_exception(TimeoutError("Timed out"))
     monkeypatch.setattr(browse_routes, "_scan_search_dir", lambda _path: pytest.fail("Should not rescan after timeout"))
     assert browse_routes._resolve_pending(timed_out, str(media)) is None
+
+
+def test_non_link_reparse_point_dir_is_accepted_and_preserves_index(browser, media, monkeypatch, scans):
+    """Windows non-link reparse-point folders (e.g. cloud/dedup/WinFsp) must be searched and cached."""
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    monkeypatch.setattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", reparse_flag, raising=False)
+
+    cloud_dir = media.resolve() / "CloudDir"
+    cloud_dir.mkdir()
+    (cloud_dir / "movie cloud.mkv").touch()
+
+    real_lstat = Path.lstat
+
+    def fake_lstat(self):
+        info = real_lstat(self)
+        if self == cloud_dir:
+            attrs = getattr(info, "st_file_attributes", 0) | reparse_flag
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=attrs)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    monkeypatch.setattr(Path, "is_symlink", lambda _self: False)
+    monkeypatch.setattr(Path, "is_junction", lambda _self: False, raising=False)
+
+    root = str(media.resolve())
+    assert browse_routes._frontier_dir_is_safe(str(cloud_dir), root) is True
+
+    # End-to-end search enters CloudDir and keeps the index cached instead of dropping it.
+    assert names(search(browser, "movie")) == ["movie cloud.mkv"]
+    index = browse_routes._search_indexes.get(root)
+    assert index is not None and not index.dropped
+
+    scans.clear()
+    assert names(search(browser, "movie")) == ["movie cloud.mkv"]
+    assert scans == []
+    assert browse_routes._search_indexes.get(root) is index
+
+    # Only fall back to FILE_ATTRIBUTE_REPARSE_POINT when is_junction is unavailable.
+    class _NoJunctionPath:
+        is_junction = None
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def lstat(self):
+            return fake_lstat(cloud_dir)
+
+    assert browse_routes._is_link_path(_NoJunctionPath()) is True  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("replace", ["symlink", "junction"])
+def test_cached_replay_rejects_ancestor_replaced_by_link_to_other_root(browser, media, tmp_path, monkeypatch, scans, replace):
+    """Replacing an indexed intermediate folder with a link to another browse root drops cached descendants."""
+    other_root = tmp_path / "other_root"
+    (other_root / "Season").mkdir(parents=True)
+    (other_root / "Season" / "movie one.mkv").touch()
+    (other_root / "Season" / "movie two.mkv").touch()
+
+    lib = media / "Parent" / "Lib"
+    season = lib / "Season"
+    season.mkdir(parents=True)
+    (season / "movie one.mkv").touch()
+    (season / "movie two.mkv").touch()
+    (media / "Visible").mkdir()
+    (media / "Visible" / "movie ok.mkv").touch()
+
+    monkeypatch.setattr(webui_paths, "_get_browse_roots", lambda: [str(media), str(other_root)])
+
+    # Warm the scoped cache for media.
+    assert names(search(browser, "movie", path=str(media))) == ["movie ok.mkv", "movie one.mkv", "movie two.mkv"]
+    root = str(media.resolve())
+    index = browse_routes._search_indexes.get(root)
+    assert index is not None
+    root_mtime = Path(root).stat().st_mtime_ns
+
+    # Replace media/Parent/Lib with a symlink or junction targeting another allowed root.
+    shutil.rmtree(lib)
+    try:
+        (_symlink if replace == "symlink" else _junction)(lib, other_root)
+    except OSError, subprocess.CalledProcessError:
+        pytest.skip("Cannot create a link here")
+
+    try:
+        # Root mtime is unchanged, so the scoped search hits the cached index first.
+        assert Path(root).stat().st_mtime_ns == root_mtime
+        assert browse_routes._search_indexes.get(root) is index
+
+        scans.clear()
+        replayed = search(browser, "movie", path=str(media))
+        assert names(replayed) == ["movie ok.mkv"]
+        # Only the explicit-scope readability check runs; no cached folders are rescanned.
+        assert scans == [Path(root)]
+        assert index.dropped
+        assert browse_routes._search_indexes.get(root) is None
+
+        # Subsequent search rebuilds cleanly without descending into the link.
+        scans.clear()
+        rebuilt = search(browser, "movie", path=str(media))
+        assert names(rebuilt) == ["movie ok.mkv"]
+        assert lib.resolve() not in scans
+        assert lib not in scans
+    finally:
+        if lib.is_symlink():
+            lib.unlink()
+        elif lib.is_junction():
+            lib.rmdir()

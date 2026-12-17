@@ -246,6 +246,24 @@ class _SearchIndex:
         return record
 
 
+def _is_link_path(path: Path, info: os.stat_result | None = None) -> bool:
+    """Return True for symlinks and Windows junctions without rejecting non-link reparse points."""
+    try:
+        if info is not None:
+            if stat.S_ISLNK(info.st_mode):
+                return True
+        elif path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if is_junction is not None:
+            return bool(is_junction())
+        stat_info = info if info is not None else path.lstat()
+        attributes = getattr(stat_info, "st_file_attributes", 0)
+        return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    except OSError:
+        return True
+
+
 def _frontier_dir_is_safe(path: str, root: str) -> bool:
     """Re-check a queued folder right before it is listed.
 
@@ -263,16 +281,12 @@ def _frontier_dir_is_safe(path: str, root: str) -> bool:
         for parent in folder.parents:
             if parent == Path(root):
                 break
-            if paths_mod._is_hidden_browse_entry(parent) or parent.is_symlink() or parent.is_junction():
+            if paths_mod._is_hidden_browse_entry(parent) or _is_link_path(parent):
                 return False
         info = folder.lstat()
-        attributes = getattr(info, "st_file_attributes", 0)
-        if stat.S_ISLNK(info.st_mode) or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        if _is_link_path(folder, info):
             return False
         if not stat.S_ISDIR(info.st_mode):
-            return False
-        is_junction = getattr(folder, "is_junction", None)
-        if is_junction is not None and is_junction():
             return False
         if paths_mod._is_hidden_browse_entry(folder):
             return False
@@ -283,30 +297,30 @@ def _frontier_dir_is_safe(path: str, root: str) -> bool:
         return False
 
 
-def _is_dir_hidden(dirpath: Path, hidden_dirs: dict[Path, bool]) -> bool:
-    """Check whether dirpath or any ancestor up to the seeded root is hidden, memoized."""
-    cached = hidden_dirs.get(dirpath)
+def _is_dir_blocked(dirpath: Path, blocked_dirs: dict[Path, bool]) -> bool:
+    """Check whether dirpath or any ancestor up to the seeded root is hidden or a link, memoized."""
+    cached = blocked_dirs.get(dirpath)
     if cached is not None:
         return cached
     chain: list[Path] = []
     current = dirpath
-    while current not in hidden_dirs:
+    while current not in blocked_dirs:
         chain.append(current)
         parent = current.parent
         if parent == current:
             break
         current = parent
-    hidden = hidden_dirs.get(current, False)
-    if not hidden:
+    blocked = blocked_dirs.get(current, False)
+    if not blocked:
         for ancestor in reversed(chain):
-            if paths_mod._is_hidden_browse_entry(ancestor):
-                hidden = True
-                hidden_dirs[ancestor] = True
+            if paths_mod._is_hidden_browse_entry(ancestor) or _is_link_path(ancestor):
+                blocked = True
+                blocked_dirs[ancestor] = True
                 break
-            hidden_dirs[ancestor] = False
+            blocked_dirs[ancestor] = False
     for path_entry in chain:
-        hidden_dirs.setdefault(path_entry, hidden)
-    return hidden
+        blocked_dirs.setdefault(path_entry, blocked)
+    return blocked
 
 
 def _cancel_pending_value(value: _PendingValue, orphaned: list[Future[_PrefetchResult]]) -> None:
@@ -768,7 +782,7 @@ def browse_search():
             # Records are keyed by the resolved root and reused only while its
             # own listing is unchanged; matches below are always re-validated.
             index = _get_search_index(root_abs, root_stat.st_mtime_ns)
-            hidden_dirs: dict[Path, bool] = {Path(root_abs): False}
+            blocked_dirs: dict[Path, bool] = {Path(root_abs): False}
             records: Generator[_DirRecord] | None = None
             try:
                 records = index.iter_records(results_open)
@@ -782,16 +796,16 @@ def browse_search():
                     # and Windows junctions are never descended, so every walked
                     # folder lives under the root. Linked folders still match
                     # below, as the tree lists them.
-                    dir_hidden = False
+                    dir_blocked = False
                     for was_dir, names in ((True, (name for name, _ in record.dirs)), (False, record.files)):
                         for name in names:
                             if not was_dir and len(files) >= max_results:
                                 break
                             if not name_matches(name):
                                 continue
-                            if _is_dir_hidden(dir_path, hidden_dirs):
+                            if _is_dir_blocked(dir_path, blocked_dirs):
                                 _drop_search_index(index)
-                                dir_hidden = True
+                                dir_blocked = True
                                 break
                             full_path = dir_path / name
                             if str(full_path) in seen or paths_mod._is_hidden_browse_entry(full_path):
@@ -822,7 +836,7 @@ def browse_search():
                             )
                             if len(items) >= max_results:
                                 break
-                        if dir_hidden or len(items) >= max_results:
+                        if dir_blocked or len(items) >= max_results:
                             break
                     if len(items) >= max_results:
                         break
