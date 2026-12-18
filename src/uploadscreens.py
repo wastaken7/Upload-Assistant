@@ -481,9 +481,12 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                         logger.info("[yellow]OnlyImage failed, trying next image host")
                         return {"status": "failed", "reason": "OnlyImage upload failed"}
 
-                    img_url = response_data["data"]["medium"]["url"]
-                    raw_url = response_data["data"]["image"]["url"]
-                    web_url = response_data["data"]["url_viewer"]
+                    image_data = response_data.get("data", {})
+                    # OnlyImage (Chevereto v4) serves the direct URL at data.url /
+                    # data.file.url; fall back to the v3 data.image.url shape
+                    img_url = image_data.get("url") or image_data.get("file", {}).get("url") or image_data.get("image", {}).get("url")
+                    raw_url = img_url
+                    web_url = image_data.get("url_viewer")
 
                     logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
