@@ -175,6 +175,10 @@ def test_names_keep_the_edition_and_repack_but_not_hybrid(repack: str) -> None:
     assert _name(meta) == f"Paper Lantern / 紙の灯籠 2019 Extended {repack} 1080p WEB-DL AAC2.0 H.264-TESTGROUP"
 
 
+def test_season_pack_part_follows_the_season() -> None:
+    assert _name(_show(part="Part 2")) == "Harbor Street / 港通り S01 Part 2 1080p WEB-DL AAC2.0 H.264-TESTGROUP"
+
+
 def test_movie_titles_come_from_imdb() -> None:
     meta = _movie(imdb_info={"title": "The Paper Lantern", "aka": "Kami no Toro", "year": 2018})
     assert _name(meta).startswith("The Paper Lantern / 紙の灯籠 2018 1080p ")
@@ -220,6 +224,8 @@ def test_language_tag(overrides: dict[str, object], tag: str) -> None:
         ("Test Artist - Test Album 2018 WEB FLAC 24-bit 48 kHz", "Test Artist - Test Album 2018 WEB FLAC 24bit/48kHz"),
         ("Test Artist - Test Album 1996 CD FLAC 16-bit 44.1 kHz", "Test Artist - Test Album 1996 CD FLAC"),
         ("Test Artist - Test Album 1984 Vinyl FLAC", "Test Artist - Test Album 1984 Vinyl FLAC"),
+        ("Test Artist - Test Album 2018 WEB FLAC 24-bit 48 kHz-TESTGROUP", "Test Artist - Test Album 2018 WEB FLAC 24bit/48kHz-TESTGROUP"),
+        ("Test Artist - Test Album 1996 CD FLAC 16-bit 44.1 kHz-TESTGROUP", "Test Artist - Test Album 1996 CD FLAC-TESTGROUP"),
     ],
 )
 def test_music_names(name: str, expected: str) -> None:

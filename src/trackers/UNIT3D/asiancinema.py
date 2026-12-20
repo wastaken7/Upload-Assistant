@@ -15,7 +15,7 @@ from src.trackers.UNIT3D import UNIT3D
 _AUDIO_LABEL = re.compile(r"^(?:Dual-Audio|MULTI|Dubbed)\s+")
 _AUDIO_EXTRAS = re.compile(r"\s+(?:EX|Atmos|Auro3D)\b")
 _AUDIO_CODECS = {"DTS:X": "DTS-HD MA", "DTS-HD HRA": "DTS-HD HR"}
-_MUSIC_QUALITY = re.compile(r" (\d+)-bit ([\d.]+) kHz$")
+_MUSIC_QUALITY = re.compile(r" (\d+)-bit ([\d.]+) kHz(?=-|$)")
 # Other languages use their first three letters.
 _LANGUAGE_TAGS = {"Japanese": "Jpn", "Chinese": "Chn", "Mandarin": "Chn"}
 
@@ -197,7 +197,7 @@ class AsianCinema(UNIT3D):
             return await super().get_name(meta)
 
         if meta.category == "TV":
-            release = f"{parts.season}{parts.episode}" or parts.episode_title or parts.year
+            release = f"{parts.season}{parts.episode} {parts.part}".strip() or parts.episode_title or parts.year
         else:
             parts = with_imdb_title(meta, parts)
             release = parts.year
