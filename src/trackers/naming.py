@@ -15,6 +15,8 @@ from src.tmdb import get_tmdb_localized_data
 from src.unit3d_catalogs import distributor_label
 
 DVD_SOURCES = ("PAL DVD", "NTSC DVD", "DVD")
+# Audio tracks that name no language.
+NO_LANGUAGE = frozenset({"und", "undetermined", "zxx", "no linguistic content"})
 
 # Edition terms the Blutopia-derived guides keep out of the title (cuts such as Special Edition stay).
 BLU_EDITION_TERMS = re.compile(
@@ -38,9 +40,10 @@ class VideoNameRules:
     disc_language: bool = False
     # Dual-Audio only for a non-English original plus an English dub (Blutopia-style Dub rule).
     english_dub_only: bool = False
-    # Keep MULTI for three or more languages instead of folding it into Dual-Audio.
-    keep_multi: bool = False
+    # Label by the number of audio languages, whatever they are and on full discs too: two are Dual-Audio, three or more MULTI.
+    label_by_language_count: bool = False
     dual_audio_label: str = "Dual-Audio"
+    multi_label: str = "MULTI"
     # Edition words kept out of the title (they belong in the description); cuts stay.
     edition_terms: re.Pattern[str] | None = None
     # DVD-sourced releases: whether resolution and video codec appear (most guides omit both).
@@ -129,7 +132,7 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
 
     labels_language = bool(rules.language_slot) and (rules.disc_language or not is_disc)
     language = await get_language_label(meta, tracker) if labels_language else ""
-    audio = await _get_audio(meta, parts.audio, rules)
+    audio = await _get_audio(meta, parts.audio, rules, tracker)
     if rules.language_slot == "before_audio":
         audio = f"{language} {audio}"
     cut = _cut_from_edition(parts.edition, rules)
@@ -193,7 +196,9 @@ async def get_language_label(meta: Meta, tracker: str) -> str:
     return audio_languages[0].upper()
 
 
-async def _get_audio(meta: Meta, audio: str, rules: VideoNameRules) -> str:
+async def _get_audio(meta: Meta, audio: str, rules: VideoNameRules, tracker: str) -> str:
+    if rules.label_by_language_count:
+        return await _label_by_language_count(meta, audio, rules, tracker)
     label, _, codec = audio.partition(" ")
     if label not in ("Dual-Audio", "MULTI") or not codec:
         return audio
@@ -203,11 +208,28 @@ async def _get_audio(meta: Meta, audio: str, rules: VideoNameRules) -> str:
     audio_languages: list[str] = meta.audio_languages or []
     if not audio_languages:
         return f"{rules.dual_audio_label} {codec}" if label == "Dual-Audio" else audio
-    if label == "MULTI" and rules.keep_multi:
-        return audio
     is_english_original = str(meta.original_language or "").lower().startswith("en")
     has_english_audio = await languages_manager.has_english_language(audio_languages)
     return f"{rules.dual_audio_label} {codec}" if has_english_audio and not is_english_original else codec
+
+
+async def _label_by_language_count(meta: Meta, audio: str, rules: VideoNameRules, tracker: str) -> str:
+    label, _, codec = audio.partition(" ")
+    labelled = label in ("Dual-Audio", "MULTI") and bool(codec)
+    unlabelled = codec if labelled else audio
+    if meta.no_dual:
+        return unlabelled
+    if not meta.language_checked:
+        await languages_manager.process_desc_language(meta, tracker=tracker)
+    languages = {str(language).strip().casefold() for language in meta.audio_languages or []} - NO_LANGUAGE - {""}
+    if len(languages) >= 3:
+        return f"{rules.multi_label} {unlabelled}"
+    if len(languages) == 2:
+        return f"{rules.dual_audio_label} {unlabelled}"
+    if labelled:
+        # The languages are unknown or the label was set by hand.
+        return f"{rules.dual_audio_label if label == 'Dual-Audio' else rules.multi_label} {codec}"
+    return audio
 
 
 def _cut_from_edition(edition: str, rules: VideoNameRules) -> str:
