@@ -1,11 +1,23 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
+import re
+import unicodedata
 from typing import Any
 
 from src.console import logger
 from src.get_desc import DescriptionBuilder
+from src.get_name import NameComponents, build_name_components
+from src.languages import languages_manager
 from src.meta import Meta
 from src.trackers.common import Common
+from src.trackers.naming import with_imdb_title
 from src.trackers.UNIT3D import UNIT3D
+
+_AUDIO_LABEL = re.compile(r"^(?:Dual-Audio|MULTI|Dubbed)\s+")
+_AUDIO_EXTRAS = re.compile(r"\s+(?:EX|Atmos|Auro3D)\b")
+_AUDIO_CODECS = {"DTS:X": "DTS-HD MA", "DTS-HD HRA": "DTS-HD HR"}
+_MUSIC_QUALITY = re.compile(r" (\d+)-bit ([\d.]+) kHz$")
+# Other languages use their first three letters.
+_LANGUAGE_TAGS = {"Japanese": "Jpn", "Chinese": "Chn", "Mandarin": "Chn"}
 
 
 class AsianCinema(UNIT3D):
@@ -171,49 +183,96 @@ class AsianCinema(UNIT3D):
         resolved_id = resolution_id.get(meta_resolution, "6")
         return {"resolution_id": resolved_id}
 
-    def get_subs_tag(self, meta: Meta) -> str:
-        subs = meta.subtitle_languages
-        if not subs:
-            return " [No subs]"
-        if "English" in subs:
-            return ""
-        if len(subs) > 1:
-            return " [No Eng subs]"
-        return f" [{subs[0][:3]} subs only]"
-
     async def get_keywords(self, meta: Meta, max_terms: int | None = 10) -> dict[str, str]:
         return await super().get_keywords(meta, max_terms)
 
     async def get_name(self, meta: Meta) -> dict[str, str]:
         if meta.manual_name is not None:
             return {"name": meta.manual_name.strip()}
+        if meta.category == "MUSIC":
+            return {"name": _MUSIC_QUALITY.sub(self._music_quality, meta.name)}
 
-        name: str = meta.name
-        aka: str = meta.aka
-        original_title: str = meta.original_title
-        audio: str = meta.audio
-        source: str = meta.source or ""
-        is_disc: str = meta.is_disc
-        resolution: str = meta.resolution
-        if aka != "":
-            # ugly fix to remove the extra space in the title
-            aka = aka + " "
-            name = name.replace(aka, f" / {original_title} {chr(int('202A', 16))}")
-        elif aka == "" and meta.title != original_title:
-            # name = f'{name[:name.find(year)]}/ {original_title} {chr(int("202A", 16))}{name[name.find(year):]}'
-            name = name.replace(meta.title, f"{meta.title} / {original_title} {chr(int('202A', 16))}")
-        if "AAC" in audio:
-            name = name.replace(audio.strip().replace("  ", " "), audio.replace("AAC ", "AAC"))
-        name = name.replace("DD+ ", "DD+")
-        name = name.replace("UHD BluRay REMUX", "Remux")
-        name = name.replace("BluRay REMUX", "Remux")
-        name = name.replace("H.265", "HEVC")
-        name = name.replace(" Atmos", "")
-        if is_disc == "DVD":
-            name = name.replace(f"{source} DVD5", f"{resolution} DVD {source}")
-            name = name.replace(f"{source} DVD9", f"{resolution} DVD {source}")
-            if audio == meta.channels:
-                name = name.replace(f"{audio}", f"MPEG {audio}")
+        parts = build_name_components(meta)
+        if parts.type not in ("DISC", "REMUX", "WEBDL", "HDTV"):
+            return await super().get_name(meta)
 
-        name = name + self.get_subs_tag(meta)
-        return {"name": name}
+        if meta.category == "TV":
+            release = f"{parts.season}{parts.episode}" or parts.episode_title or parts.year
+        else:
+            parts = with_imdb_title(meta, parts)
+            release = parts.year
+        fields = [self._title(meta, parts.title), release, parts.edition, parts.repack, parts.resolution, *self._details(meta, parts)]
+        return {"name": " ".join(" ".join(fields).split()) + parts.tag + await self._language_tag(meta)}
+
+    @staticmethod
+    def _title(meta: Meta, title: str) -> str:
+        """English title / original title."""
+        original_title = str(meta.original_title or "").strip()
+        if meta.no_aka or not original_title or original_title.casefold() == title.casefold():
+            return title
+        if any(unicodedata.bidirectional(char) in ("R", "AL") for char in original_title):
+            # Keeps the rest of the name left to right.
+            original_title += "\u200e"
+        return f"{title} / {original_title}"
+
+    def _details(self, meta: Meta, parts: NameComponents) -> list[str]:
+        """Everything between the resolution and the group tag."""
+        audio = self._audio(parts.audio)
+        if parts.type == "DISC":
+            region = str(meta.region or "")
+            if meta.is_disc == "DVD":
+                return [region, "DVD", parts.source, audio]
+            return [region, parts.uhd, parts.three_d, parts.source, meta.video_codec, audio]
+
+        hdr = " ".join("DoVi" if label == "DV" else label for label in parts.hdr.split())
+        if parts.type == "REMUX":
+            return ["Remux", meta.video_codec, hdr, audio]
+
+        # Streams put the audio before the video codec, with no space before the channels.
+        audio = re.sub(r" (?=[\d.]+$)", "", audio)
+        video_codec = "H.264" if meta.video_codec == "AVC" else meta.video_codec
+        if parts.type == "WEBDL":
+            return [parts.service, "WEB-DL", audio, hdr, video_codec]
+        return [parts.source, audio, video_codec]
+
+    @staticmethod
+    def _audio(audio: str) -> str:
+        """Audio codec and channels only."""
+        audio = _AUDIO_EXTRAS.sub("", _AUDIO_LABEL.sub("", audio))
+        for codec, label in _AUDIO_CODECS.items():
+            audio = audio.replace(codec, label)
+        return f"MPEG {audio}" if re.fullmatch(r"[\d.]+", audio) else audio
+
+    @staticmethod
+    def _music_quality(match: re.Match[str]) -> str:
+        """Bit depth and sample rate, named only when they differ from CD quality."""
+        bits, rate = match.groups()
+        return "" if (bits, rate) == ("16", "44.1") else f" {bits}bit/{rate}kHz"
+
+    async def _language_tag(self, meta: Meta) -> str:
+        if not meta.language_checked:
+            await languages_manager.process_desc_language(meta, tracker=self.tracker)
+        subtitles = [meta.subtitle_languages] if isinstance(meta.subtitle_languages, str) else meta.subtitle_languages or []
+        english_subtitles = await languages_manager.has_english_language(subtitles)
+        # The first track is the main audio.
+        english_audio = await languages_manager.has_english_language((meta.audio_languages or [])[:1])
+
+        tags: list[str] = []
+        if meta.audio.startswith("Dubbed "):
+            tags.append("Eng dub only")
+        if meta.hardcoded_subs:
+            if subtitles:
+                tags.append(f"{self._language(subtitles[0])} Hardsubs{'' if english_audio or english_subtitles else ' only'}")
+        elif not english_audio and not english_subtitles:
+            if not subtitles:
+                tags.append("No subs")
+            elif len(subtitles) == 1:
+                tags.append(f"{self._language(subtitles[0])} subs only")
+            else:
+                tags.append("No Eng subs")
+        return f" [{', '.join(tags)}]" if tags else ""
+
+    @staticmethod
+    def _language(language: str) -> str:
+        language = language.strip().title()
+        return _LANGUAGE_TAGS.get(language, language[:3])
