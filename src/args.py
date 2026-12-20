@@ -1073,6 +1073,13 @@ class Args:
         )
         _set_completer(action_ih, imghost_completer)
         parser.add_argument("-siu", "--skip-imagehost-upload", dest="skip_imghost_upload", action="store_true", required=False, help="Skip Uploading to an image host")
+        parser.add_argument(
+            "--skip-screens",
+            dest="skip_screens",
+            action="store_true",
+            required=False,
+            help="Skip screenshot capture while keeping the configured screenshot count for tracker rules",
+        )
         parser.add_argument("-th", "--torrenthash", nargs=1, required=False, help="Torrent Hash to re-use from your client's session directory")
         parser.add_argument("-nfo", "--nfo", action="store_true", required=False, help="Use .nfo in directory for description")
         parser.add_argument("-k", "--keywords", nargs=1, required=False, help="Add comma separated keywords e.g. 'keyword, keyword2, etc'")
