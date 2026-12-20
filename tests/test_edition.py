@@ -211,3 +211,71 @@ def test_finalize_metadata_separates_release_markers_from_edition(
 
     assert meta.repack == expected_repack
     assert meta.edition == expected_edition
+
+
+def _imdb_runtime_meta(attributes: list[str], **overrides: object) -> Meta:
+    fields: dict[str, object] = {
+        "category": "MOVIE",
+        "imdb_info": {
+            "edition_count": 2,
+            "edition_details": {
+                "100": {"display_name": "1h 40m", "seconds": 6000, "minutes": 100, "attributes": []},
+                "120": {"display_name": "2h", "seconds": 7200, "minutes": 120, "attributes": attributes},
+            },
+        },
+        "mediainfo": {"media": {"track": [{"@type": "General", "Duration": "7205"}]}},
+    }
+    fields.update(overrides)
+    return Meta(**fields)
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        ["TCM print"],
+        ["Turner library print"],
+        ["Blu-ray"],
+        ["Blu-ray version"],
+        ["DVD"],
+        ["HD DVD"],
+        ["VHS"],
+        ["LaserDisc"],
+        ["home video"],
+        ["restored"],
+        ["restored version"],
+        ["2019 restoration"],
+        ["restored", "Blu-ray"],
+    ],
+)
+def test_imdb_print_format_and_restoration_runtimes_are_not_editions(attributes: list[str]) -> None:
+    edition, _, _ = asyncio.run(get_edition("Example.Movie.2025.1080p.BluRay-GROUP", None, [], "", _imdb_runtime_meta(attributes)))
+
+    assert edition == ""
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        (["director's cut"], "Director's Cut"),
+        (["director's cut", "Blu-ray"], "Director's Cut"),
+        (["workprint"], "Workprint"),
+        (["unrated version"], "Unrated"),
+    ],
+)
+def test_imdb_cut_runtimes_stay_editions(attributes: list[str], expected: str) -> None:
+    edition, _, _ = asyncio.run(get_edition("Example.Movie.2025.1080p.BluRay-GROUP", None, [], "", _imdb_runtime_meta(attributes)))
+
+    assert edition == expected
+
+
+def test_bdmv_playlist_matching_a_format_runtime_gets_no_edition() -> None:
+    meta = _imdb_runtime_meta(
+        ["Blu-ray"],
+        is_disc="BDMV",
+        unattended=True,
+        discs=[{"all_valid_playlists": [{"file": "00800.mpls", "duration": 7205, "edition": ""}]}],
+    )
+
+    edition, _, _ = asyncio.run(get_edition("EXAMPLE_MOVIE", {"label": "EXAMPLE_MOVIE"}, [], "", meta))
+
+    assert edition == ""
