@@ -1,5 +1,6 @@
 import contextlib
 import importlib.util
+import os
 import sys
 import threading
 from pathlib import Path
@@ -22,20 +23,24 @@ def test_optimize_images_runs_oxipng_in_parallel(tmp_path: Path, monkeypatch) ->
     for image in images:
         image.write_bytes(b"png")
 
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
     barrier = threading.Barrier(2, timeout=2.0)
     calls: list[tuple[Path, int]] = []
     lock = threading.Lock()
+    waiters = 0
     barrier_passed = False
 
     def fake_optimize(path: Path, level: int = 3) -> None:
-        nonlocal barrier_passed
+        nonlocal barrier_passed, waiters
         with lock:
-            should_wait = not barrier_passed
+            should_wait = waiters < 2
+            if should_wait:
+                waiters += 1
         if should_wait:
             with contextlib.suppress(threading.BrokenBarrierError):
                 barrier.wait()
-            with lock:
-                barrier_passed = True
+                with lock:
+                    barrier_passed = True
         with lock:
             calls.append((Path(path), level))
 
