@@ -16,7 +16,8 @@ from src.unit3d_catalogs import distributor_label
 
 DVD_SOURCES = ("PAL DVD", "NTSC DVD", "DVD")
 # Audio tracks that name no language.
-NO_LANGUAGE = frozenset({"und", "undetermined", "zxx", "no linguistic content"})
+# "no" is how the language parser stores a MediaInfo "No linguistic content" track.
+NO_LANGUAGE = frozenset({"und", "undetermined", "zxx", "no", "no linguistic content"})
 
 # Edition terms the Blutopia-derived guides keep out of the title (cuts such as Special Edition stay).
 BLU_EDITION_TERMS = re.compile(
@@ -215,21 +216,21 @@ async def _get_audio(meta: Meta, audio: str, rules: VideoNameRules, tracker: str
 
 async def _label_by_language_count(meta: Meta, audio: str, rules: VideoNameRules, tracker: str) -> str:
     label, _, codec = audio.partition(" ")
-    labelled = label in ("Dual-Audio", "MULTI") and bool(codec)
-    unlabelled = codec if labelled else audio
+    if not codec or label not in ("Dual-Audio", "MULTI", "Dubbed"):
+        label, codec = "", audio
+    counted = label in ("Dual-Audio", "MULTI")
     if meta.no_dual:
-        return unlabelled
+        return codec if counted else audio
     if not meta.language_checked:
         await languages_manager.process_desc_language(meta, tracker=tracker)
     languages = {str(language).strip().casefold() for language in meta.audio_languages or []} - NO_LANGUAGE - {""}
     if len(languages) >= 3:
-        return f"{rules.multi_label} {unlabelled}"
+        return f"{rules.multi_label} {codec}"
     if len(languages) == 2:
-        return f"{rules.dual_audio_label} {unlabelled}"
-    if labelled:
-        # The languages are unknown or the label was set by hand.
+        return f"{rules.dual_audio_label} {codec}"
+    if counted and not languages:
         return f"{rules.dual_audio_label if label == 'Dual-Audio' else rules.multi_label} {codec}"
-    return audio
+    return codec if counted else audio
 
 
 def _cut_from_edition(edition: str, rules: VideoNameRules) -> str:

@@ -334,7 +334,39 @@ def _oldtoons_dvd(**overrides: object) -> Meta:
             "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
         ),
         (
+            _meta(audio="MULTI DD+ 5.1", audio_languages=["Undetermined"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL MULTi DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dual-Audio DD+ 5.1", audio_languages=["English", "Undetermined"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dual-Audio DD+ 5.1", original_language="ja", audio_languages=["English"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio_languages=["English", "No"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _oldtoons_dvd(audio_languages=["No", "English", "German"]),
+            "Synthetic Feature 1997 576i PAL DVD9 MPEG-2 Dual Audio DD 5.1-TESTGROUP",
+        ),
+        (
             _meta(audio="Dubbed DD+ 5.1", original_language="ja"),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dubbed DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja", audio_languages=["English", "Portuguese"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja", audio_languages=["English", "Portuguese", "Spanish"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL MULTi DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja", no_dual=True),
             "Synthetic Feature 2024 1080p AMZN WEB-DL Dubbed DD+ 5.1 H.264-TESTGROUP",
         ),
         (
