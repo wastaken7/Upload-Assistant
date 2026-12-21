@@ -244,6 +244,7 @@ def _imdb_runtime_meta(attributes: list[str], **overrides: object) -> Meta:
         ["restored"],
         ["restored version"],
         ["2019 restoration"],
+        ["restored theatrical version"],
         ["restored", "Blu-ray"],
     ],
 )
@@ -260,6 +261,11 @@ def test_imdb_print_format_and_restoration_runtimes_are_not_editions(attributes:
         (["director's cut", "Blu-ray"], "Director's Cut"),
         (["workprint"], "Workprint"),
         (["unrated version"], "Unrated"),
+        (["restored director's cut"], "Director's Cut"),
+        (["director's cut (restored)"], "Director's Cut"),
+        (["2019 restoration", "final cut"], "Final Cut"),
+        (["restored extended version"], "Extended"),
+        (["restored roadshow version"], "Roadshow"),
     ],
 )
 def test_imdb_cut_runtimes_stay_editions(attributes: list[str], expected: str) -> None:

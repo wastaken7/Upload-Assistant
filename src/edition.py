@@ -16,11 +16,13 @@ guessit_module: Any = cast(Any, guessit)
 GuessitFn = Callable[[str, dict[str, Any] | None], dict[str, Any]]
 
 RELEASE_TOKEN_RE = re.compile(r"(?<![A-Z0-9])(?:(?:REPACK|PROPER)[2-9]?|RERIP)(?![A-Z0-9])", re.IGNORECASE)
-# IMDb runtime attributes that name a print, a restoration or a home-video format instead of a cut.
+# IMDb runtime attributes that name a print or a home-video format instead of a cut.
 NON_EDITION_ATTRIBUTE_RE = re.compile(
-    r"\b(?:prints?|restored|restoration)\b|^(?:blu-?ray|(?:hd[ -]?)?dvd|vhs|laser ?disc|(?:home )?video)(?: (?:version|release|edition))?$",
+    r"\bprints?\b|^(?:blu-?ray|(?:hd[ -]?)?dvd|vhs|laser ?disc|(?:home )?video)(?: (?:version|release|edition))?$",
     re.IGNORECASE,
 )
+RESTORATION_RE = re.compile(r"\(?\b(?:restored|restoration)\b\)?", re.IGNORECASE)
+CUT_RE = re.compile(r"\b(?:cut|extended|unrated|uncut|uncensored|roadshow)\b", re.IGNORECASE)
 
 
 def _is_obj_list(value: object) -> TypeIs[list[object]]:
@@ -51,8 +53,17 @@ def _edition_attributes(edition_info: dict[str, Any]) -> list[str]:
     attributes = edition_info.get("attributes")
     if not _is_obj_list(attributes):
         return []
-    texts = [str(attribute).strip() for attribute in attributes]
-    return [text for text in texts if text and not NON_EDITION_ATTRIBUTE_RE.search(text)]
+    kept: list[str] = []
+    for attribute in attributes:
+        text = str(attribute).strip()
+        if RESTORATION_RE.search(text):
+            # A restored cut is still that cut; a restoration on its own is not an edition.
+            text = " ".join(RESTORATION_RE.sub(" ", text).split())
+            if not CUT_RE.search(text):
+                continue
+        if text and not NON_EDITION_ATTRIBUTE_RE.search(text):
+            kept.append(text)
+    return kept
 
 
 async def get_edition(video: str, bdinfo: dict[str, Any] | None, filelist: list[str], manual_edition: str | list[str], meta: Meta) -> tuple[str, str, bool]:
