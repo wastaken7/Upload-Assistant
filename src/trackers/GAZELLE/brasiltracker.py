@@ -629,7 +629,7 @@ class BrasilTracker:
             menu_screenshots=False,
             nfo=False,
             screenshots=False,
-            signature=f"[align=right][url=https://github.com/wastaken7/Upload-Assistant][size=1]Compartilhado com {meta.ua_name} {meta.current_version} (fork)[/size][/url][/align]",
+            signature=f"[align=right][url=https://github.com/wastaken7/Upload-Assistant][size=1]{meta.ua_signature}[/size][/url][/align]",
         )
 
     async def get_trailer(self, meta: Meta) -> str:

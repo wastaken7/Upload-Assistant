@@ -5,6 +5,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
@@ -783,6 +784,13 @@ def _extract_example_metadata(example_path: Path) -> tuple[dict[str, list[str]],
         return {}, {}
 
     source = example_path.read_text(encoding="utf-8")
+    comments, subsections = _parse_example_metadata(source)
+    # Section preparation adds request-specific fields and help text.
+    return {key: lines.copy() for key, lines in comments.items()}, subsections.copy()
+
+
+@lru_cache(maxsize=1)
+def _parse_example_metadata(source: str) -> tuple[dict[str, list[str]], dict[str, str]]:
     lines = source.splitlines()
     tree = ast.parse(source)
 

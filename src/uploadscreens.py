@@ -476,28 +476,28 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                 return {"status": "failed", "reason": "Invalid JSON response"}
 
         elif img_host == "onlyimage":
-            url = "https://onlyimage.org/api/1/upload"
+            url = "https://onlyimage.org/api/files"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    raw_bytes = await img_file.read()
-                data = {"image": base64.b64encode(raw_bytes).decode("ascii")}
-                del raw_bytes
+                    files = {"file": (Path(image).name, await img_file.read())}
+
                 headers = {
                     "X-API-Key": config["DEFAULT"]["onlyimage_api"],
                 }
+                data = {"nsfw": "1"} if _meta.adult_media else {}
 
                 async with stateless_async_client() as client:
-                    response = await client.post(url, data=data, headers=headers, timeout=timeout)
-                del data
+                    response = await client.post(url, files=files, data=data, headers=headers, timeout=timeout)
+                del files
                 response_data = response.json()
 
-                if response.status_code != 200 or not response_data.get("success"):
+                if not response.is_success:
                     logger.info("[yellow]OnlyImage failed, trying next image host")
-                    return {"status": "failed", "reason": "OnlyImage upload failed"}
+                    return {"status": "failed", "reason": response.reason_phrase}
 
-                img_url = response_data["data"]["medium"]["url"]
-                raw_url = response_data["data"]["image"]["url"]
-                web_url = response_data["data"]["url_viewer"]
+                img_url = response_data.get("display", {}).get("url") or response_data.get("file", {}).get("url")
+                raw_url = response_data.get("file", {}).get("url") or img_url
+                web_url = response_data.get("url_viewer", img_url)
 
                 logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 
@@ -583,7 +583,7 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                 api_key = config.get("DEFAULT", {}).get("midnightscene_api_key")
                 host_name = "MidnightScene"
             elif img_host == "bioma":
-                url = "https://img.thebioma.space/api/upload"
+                url = "https://img.thebioma.online/api/upload"
                 api_key = config.get("TRACKERS", {}).get("CAPYBARABR", {}).get("bioma_api_key")
                 host_name = "BiOMA"
             else:

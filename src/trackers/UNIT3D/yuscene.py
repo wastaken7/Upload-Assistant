@@ -1,13 +1,20 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import re
+from dataclasses import replace
 from typing import Any
 
 from src.console import logger
+from src.get_name import build_name_components
+from src.languages import languages_manager
 from src.meta import Meta
 from src.trackers.common import Common
+from src.trackers.naming import BLU_NAME_RULES, add_incomplete_pack_marker, build_video_name, with_imdb_title
 from src.trackers.UNIT3D import UNIT3D
 
 Config = dict[str, Any]
+# Any second audio language counts as a dub.
+YUSCENE_NAME_RULES = replace(BLU_NAME_RULES, english_dub_only=False, disc_distributor=True)
+NO_LANGUAGE = frozenset({"und", "undetermined", "zxx", "no linguistic content"})
 
 
 class YUSCENE(UNIT3D):
@@ -88,6 +95,34 @@ class YUSCENE(UNIT3D):
             passed = False
 
         return passed
+
+    async def get_name(self, meta: Meta) -> dict[str, str]:
+        if meta.manual_name is not None or meta.category not in ("MOVIE", "TV"):
+            return await super().get_name(meta)
+
+        # Title and AKA come from IMDb, the year from TMDB.
+        components = build_name_components(meta)
+        components = replace(with_imdb_title(meta, components), year=components.year, audio=await self._audio(meta, components.audio))
+        name = await build_video_name(meta, YUSCENE_NAME_RULES, self.tracker, components)
+        return {"name": add_incomplete_pack_marker(name, meta, self.tracker)} if name else await super().get_name(meta)
+
+    async def _audio(self, meta: Meta, audio: str) -> str:
+        """Dual-Audio for two audio languages, Multi-Audio for more, nothing on discs."""
+        label, _, codec = audio.partition(" ")
+        if label not in ("Dual-Audio", "MULTI", "Dubbed") or not codec:
+            label, codec = "", audio
+        if meta.is_disc or meta.no_dual:
+            return codec
+        if not meta.language_checked:
+            await languages_manager.process_desc_language(meta, tracker=self.tracker)
+        languages = {str(language).strip().casefold() for language in meta.audio_languages or []} - NO_LANGUAGE
+        if len(languages) >= 3:
+            dub = "Multi-Audio"
+        elif len(languages) == 2:
+            dub = "Dual-Audio"
+        else:
+            dub = {"Dual-Audio": "Dual-Audio", "MULTI": "Multi-Audio"}.get(label, "")
+        return f"{dub} {codec}".strip()
 
     async def get_category_id(
         self,

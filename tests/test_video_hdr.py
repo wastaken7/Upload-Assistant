@@ -48,3 +48,18 @@ def test_sdr_avi_has_no_hdr() -> None:
     mediainfo = {"media": {"track": [{"@type": "General", "Format": "AVI"}, {"@type": "Video", "Format": "MPEG-4 Visual"}]}}
 
     assert asyncio.run(VideoManager().get_hdr(mediainfo, None)) == ""
+
+
+@pytest.mark.parametrize(
+    ("track", "expected"),
+    [
+        ({"transfer_characteristics": "HLG", "transfer_characteristics_Original": {}, "HDR_Format": {}, "HDR_Format_String": {}, "HDR_Format_Compatibility": {}}, "HLG"),
+        ({"transfer_characteristics": "HLG", "transfer_characteristics_Original": "BT.2020 (10-bit)"}, "HLG"),
+        ({"transfer_characteristics": "BT.2020 (10-bit)", "transfer_characteristics_Original": "HLG"}, "HLG"),
+        ({"transfer_characteristics": "BT.709"}, ""),
+    ],
+)
+def test_hlg_from_transfer_characteristics(track, expected) -> None:
+    mediainfo = {"media": {"track": [{"@type": "General"}, {"@type": "Video", "colour_primaries": "BT.2020", **track}]}}
+
+    assert asyncio.run(VideoManager().get_hdr(mediainfo, None)) == expected
