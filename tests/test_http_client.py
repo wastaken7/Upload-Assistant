@@ -4,7 +4,9 @@ import asyncio
 import gc
 import io
 import logging
+import threading
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -427,3 +429,40 @@ def test_pooled_requests_share_client_with_distinct_per_request_timeouts(monkeyp
     asyncio.run(exercise())
     assert clients_created == 1
     assert seen_read_timeouts == [10.0, 40.0]
+
+
+def test_loop_clients_thread_safe_across_concurrent_loops() -> None:
+    worker_count = 8
+    iterations = 12
+    barrier = threading.Barrier(worker_count)
+
+    async def run_loop(follow_redirects: bool, close_explicitly: bool) -> None:
+        c1 = http_client.get_shared_async_client(follow_redirects=follow_redirects)
+        c2 = http_client.get_shared_async_client(follow_redirects=follow_redirects)
+        assert c1 is c2
+        assert not c1.is_closed
+        if close_explicitly:
+            await http_client.close_shared_async_clients()
+            assert c1.is_closed
+
+    def worker(worker_id: int) -> int:
+        barrier.wait()
+        created_count = 0
+        for step in range(iterations):
+            asyncio.run(run_loop(follow_redirects=bool(step % 2), close_explicitly=(worker_id + step) % 2 == 0))
+            created_count += 1
+        return created_count
+
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [pool.submit(worker, worker_id) for worker_id in range(worker_count)]
+        results = [future.result() for future in futures]
+
+    assert results == [iterations] * worker_count
+
+    async def final_prune() -> None:
+        http_client._prune_closed_loops()
+        await http_client.close_shared_async_clients()
+
+    asyncio.run(final_prune())
+    gc.collect()
+    assert len(http_client._LOOP_CLIENTS) == 0

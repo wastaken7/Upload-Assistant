@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import http.cookiejar
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, TypedDict
@@ -58,6 +59,7 @@ def _no_storage_cookie_jar() -> http.cookiejar.CookieJar:
 
 type _ClientKey = tuple[type[httpx.AsyncClient], bool, bool, bool]
 
+_LOOP_CLIENTS_LOCK = threading.Lock()
 _LOOP_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[_ClientKey, httpx.AsyncClient]] = WeakKeyDictionary()
 
 
@@ -126,14 +128,16 @@ def _discard_closed_loop_client(client: httpx.AsyncClient) -> None:
 
 def _prune_closed_loops() -> None:
     """Discard cached clients bound to event loops that have already closed."""
-    closed_loops = [loop for loop in list(_LOOP_CLIENTS.keys()) if loop.is_closed()]
-    for closed_loop in closed_loops:
-        stale_clients = _LOOP_CLIENTS.pop(closed_loop, None)
-        if not stale_clients:
-            continue
-        for client in stale_clients.values():
-            with contextlib.suppress(Exception):
-                _discard_closed_loop_client(client)
+    stale_clients: list[httpx.AsyncClient] = []
+    with _LOOP_CLIENTS_LOCK:
+        closed_loops = [loop for loop in list(_LOOP_CLIENTS.keys()) if loop.is_closed()]
+        for closed_loop in closed_loops:
+            clients_map = _LOOP_CLIENTS.pop(closed_loop, None)
+            if clients_map:
+                stale_clients.extend(clients_map.values())
+    for client in stale_clients:
+        with contextlib.suppress(Exception):
+            _discard_closed_loop_client(client)
 
 
 def get_shared_async_client(
@@ -163,17 +167,25 @@ def get_shared_async_client(
     loop = asyncio.get_running_loop()
     client_cls = httpx.AsyncClient
     key: _ClientKey = (client_cls, follow_redirects, trust_env, verify)
-    loop_cache = _LOOP_CLIENTS.setdefault(loop, {})
-    client = loop_cache.get(key)
-    if client is None or client.is_closed:
-        client = client_cls(
-            limits=DEFAULT_LIMITS,
-            timeout=DEFAULT_TIMEOUT,
-            cookies=_no_storage_cookie_jar(),
-            follow_redirects=follow_redirects,
-            trust_env=trust_env,
-            verify=verify,
-        )
+    with _LOOP_CLIENTS_LOCK:
+        loop_cache = _LOOP_CLIENTS.get(loop)
+        client = loop_cache.get(key) if loop_cache is not None else None
+        if client is not None and not client.is_closed:
+            return client
+
+    client = client_cls(
+        limits=DEFAULT_LIMITS,
+        timeout=DEFAULT_TIMEOUT,
+        cookies=_no_storage_cookie_jar(),
+        follow_redirects=follow_redirects,
+        trust_env=trust_env,
+        verify=verify,
+    )
+    with _LOOP_CLIENTS_LOCK:
+        loop_cache = _LOOP_CLIENTS.setdefault(loop, {})
+        existing = loop_cache.get(key)
+        if existing is not None and not existing.is_closed:
+            return existing
         loop_cache[key] = client
     return client
 
@@ -220,11 +232,13 @@ async def close_shared_async_clients() -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    clients = _LOOP_CLIENTS.pop(loop, None)
+    with _LOOP_CLIENTS_LOCK:
+        clients_map = _LOOP_CLIENTS.pop(loop, None)
+        clients = list(clients_map.values()) if clients_map else []
     if not clients:
         return
     errors: list[Exception] = []
-    for client in clients.values():
+    for client in clients:
         try:
             if not client.is_closed:
                 await client.aclose()
