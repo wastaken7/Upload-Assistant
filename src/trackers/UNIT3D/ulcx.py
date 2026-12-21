@@ -342,8 +342,14 @@ class ULCX(UNIT3D):
         if not tmdb_id:
             raise TrackerRuleError("A TMDB page is required (2.11).")
 
-        forbidden = {"sport", "sports", "sporting event", "music video", "youtube video", "social media content"}
-        if meta.category not in self.supported_categories or (meta.manual_category or "").lower() in forbidden | {"software"} or forbidden.intersection(genres):
+        forbidden_genres = {"sporting event", "music video", "youtube video", "social media content"}
+        forbidden_manual = forbidden_genres | {"sport", "sports", "software"}
+        if (
+            meta.is_sports
+            or meta.category not in self.supported_categories
+            or (meta.manual_category or "").lower().strip() in forbidden_manual
+            or forbidden_genres.intersection(genres)
+        ):
             raise TrackerRuleError("This content category is forbidden (section 2).")
 
         if (meta.adult_media or meta.tmdb_adult_media) and not has_staff_approval(meta, "2.7"):
@@ -497,7 +503,9 @@ class ULCX(UNIT3D):
         ):
             return False
 
-        if is_encode and not meta.valid_mi_settings and not has_description_note(meta, "encode settings|encoding settings|encode log|encoding log"):
+        video = _first_track(meta.mediainfo, "Video")
+        has_mi_settings = bool(_mi_text(video, "Encoded_Library_Settings")) if video is not None else bool(meta.valid_mi_settings)
+        if is_encode and not has_mi_settings and not has_description_note(meta, "encode settings|encoding settings|encode log|encoding log"):
             raise TrackerRuleError("No encoding settings in mediainfo or description (4.3.1.4).")
 
         if meta.personalrelease:

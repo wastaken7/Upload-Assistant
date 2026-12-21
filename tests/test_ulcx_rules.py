@@ -403,7 +403,8 @@ async def test_ulcx_encode_rate_control(encoder: str, rc: str, allowed: bool):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("encoder", ["x264", "x265"])
 async def test_ulcx_encode_rate_control_ignores_stripped_settings(encoder: str):
-    assert await make_ulcx().get_additional_checks(make_ulcx_uhd_encode_meta(encoder, None)) is True
+    meta = make_ulcx_uhd_encode_meta(encoder, None, description="Encode settings: CRF 18")
+    assert await make_ulcx().get_additional_checks(meta) is True
 
 
 @pytest.mark.asyncio
@@ -1016,3 +1017,63 @@ async def test_ulcx_recheck_dupes_after_wait_enforces_review_before_basic_filter
         return [other_provider]
 
     assert await recheck_dupes_after_wait(meta, config, "ULCX", SimpleNamespace(search_existing=search_other_provider), "qBittorrent") is True
+
+
+@pytest.mark.asyncio
+async def test_ulcx_allows_scripted_sport_genre_and_rejects_sporting_events():
+    tracker = make_ulcx()
+
+    # Scripted movies/TV tagged with IMDb genre "Sport" (e.g. Rocky, Moneyball) must be allowed.
+    for genres in (["Drama", "Sport"], "Biography, Drama, Sport", ["Sports"]):
+        meta_movie = make_ulcx_meta(genres=genres)
+        assert await tracker.get_additional_checks(meta_movie) is True
+
+    # Actual sporting events and forbidden categories remain rejected.
+    with pytest.raises(TrackerRuleError, match="section 2"):
+        await tracker.get_additional_checks(make_ulcx_meta(is_sports=True))
+    with pytest.raises(TrackerRuleError, match="section 2"):
+        await tracker.get_additional_checks(make_ulcx_meta(manual_category="sports"))
+    with pytest.raises(TrackerRuleError, match="section 2"):
+        await tracker.get_additional_checks(make_ulcx_meta(genres=["Sporting Event"]))
+    with pytest.raises(TrackerRuleError, match="section 2"):
+        await tracker.get_additional_checks(make_ulcx_meta(genres=["Music Video"]))
+
+
+@pytest.mark.asyncio
+async def test_ulcx_av1_encode_missing_encoding_settings_fails_in_preflight():
+    tracker = make_ulcx()
+    av1_mediainfo = {
+        "media": {
+            "track": [
+                {"@type": "General"},
+                {"@type": "Video", "Format": "AV1", "Encoded_Library_Settings": {}},
+                {"@type": "Audio", "Format": "AAC", "Channels": "2", "Language": "en"},
+            ]
+        }
+    }
+    # prep_helpers leaves valid_mi_settings=True for AV1 encodes, so preflight must inspect MediaInfo directly.
+    meta = make_ulcx_meta(type="ENCODE", video_codec="AV1", anime=True, valid_mi_settings=True, mediainfo=av1_mediainfo)
+    with pytest.raises(TrackerRuleError, match=r"4\.3\.1\.4"):
+        await tracker.get_additional_checks(meta)
+
+    meta_with_note = make_ulcx_meta(
+        type="ENCODE",
+        video_codec="AV1",
+        anime=True,
+        valid_mi_settings=True,
+        mediainfo=av1_mediainfo,
+        description="Encode settings: SVT-AV1 CRF 20",
+    )
+    assert await tracker.get_additional_checks(meta_with_note) is True
+
+    av1_mediainfo_with_settings = {
+        "media": {
+            "track": [
+                {"@type": "General"},
+                {"@type": "Video", "Format": "AV1", "Encoded_Library_Settings": "crf=20 / preset=4"},
+                {"@type": "Audio", "Format": "AAC", "Channels": "2", "Language": "en"},
+            ]
+        }
+    }
+    meta_with_mi_settings = make_ulcx_meta(type="ENCODE", video_codec="AV1", anime=True, valid_mi_settings=True, mediainfo=av1_mediainfo_with_settings)
+    assert await tracker.get_additional_checks(meta_with_mi_settings) is True
