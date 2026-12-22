@@ -217,8 +217,13 @@ def _migrate_3(db: sqlite3.Connection, _data_dir: Path) -> None:
     )
 
 
+def _migrate_4(db: sqlite3.Connection, _data_dir: Path) -> None:
+    """Index the normalized ID form the history search compares, so a search no longer probes every item."""
+    db.execute("CREATE INDEX history_ids_lookup ON history_ids (provider, UPPER(REPLACE(value, '-', '')))")
+
+
 # Append only: a migration that has shipped must never change.
-MIGRATIONS: tuple[Callable[[sqlite3.Connection, Path], None], ...] = (_migrate_1, _migrate_2, _migrate_3)
+MIGRATIONS: tuple[Callable[[sqlite3.Connection, Path], None], ...] = (_migrate_1, _migrate_2, _migrate_3, _migrate_4)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

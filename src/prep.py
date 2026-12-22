@@ -378,7 +378,7 @@ class Prep:
                     meta.libplacebo = True
                 if getattr(early_meta, "frame_info_map", None):
                     meta.frame_info_map = early_meta.frame_info_map
-        if meta.category == "XXX":
+        if meta.category == "XXX" and not meta.skip_screens:
             meta.screens = len(manifest_files(meta.base_dir, meta.uuid, "main"))
 
         if meta.category == "BOOK":
@@ -397,7 +397,7 @@ class Prep:
         """Generate local screenshots while metadata and tracker IDs are fetched."""
         if meta.keep_images:
             return None
-        if meta.category in ("MUSIC", "GAME") or meta.audiobook or meta.screens <= 0:
+        if meta.category in ("MUSIC", "GAME") or meta.audiobook or meta.screens <= 0 or meta.skip_screens:
             return None
         if _frame_overlay_requires_late_capture(meta, self.config):
             logger.debug("[cyan]Deferring frame-overlay screenshots until tracker upload eligibility is known.[/cyan]")

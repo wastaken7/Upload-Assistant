@@ -52,3 +52,17 @@ class UnreadableMediaError(Exception):
 
 class UnsupportedSiteCheckError(Exception):
     """The release cannot be checked in site_check mode, so it is skipped."""
+
+
+class TrackerRuleError(Exception):
+    """A tracker rule the release certainly breaks, judged from data that is known.
+
+    Raise it from ``get_additional_checks`` instead of returning False when uploading
+    anyway could not succeed (for example a year or category the tracker never accepts).
+    The tracker is then skipped without asking. Return False for anything that needs a
+    person's judgement or rests on metadata that may be wrong, so the user is still asked.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason

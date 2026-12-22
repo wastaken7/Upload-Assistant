@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 
@@ -28,23 +29,34 @@ def _normalize_service_name(value: str) -> str:
     return "".join(char for char in value if char.isalnum())
 
 
+@lru_cache(maxsize=8)
+def _service_index(items: tuple[tuple[str, str], ...]) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """Normalize aliases and pick the longest display name per code once per service table."""
+    aliases = [(_normalize_service_name(name), code) for name, code in items]
+    longest: dict[str, str] = {}
+    for name, code in items:
+        if code not in longest or len(name) > len(longest[code]):
+            longest[code] = name
+    return aliases, longest
+
+
 def _resolve_service(value: str, services: Mapping[str, str]) -> tuple[str, str] | None:
     normalized_value = _normalize_service_name(value)
     if not normalized_value:
         return None
 
-    aliases = [(_normalize_service_name(name), code) for name, code in services.items()]
+    aliases, longest = _service_index(tuple(services.items()))
 
     for alias, code in aliases:
         if alias == normalized_value:
-            return code, max((name for name, candidate_code in services.items() if candidate_code == code), key=len, default=code)
+            return code, longest.get(code, code)
 
     fuzzy_codes = {
         code for alias, code in aliases if min(len(alias), len(normalized_value)) >= 4 and (alias.startswith(normalized_value) or normalized_value.startswith(alias))
     }
     if len(fuzzy_codes) == 1:
         code = fuzzy_codes.pop()
-        return code, max((name for name, candidate_code in services.items() if candidate_code == code), key=len, default=code)
+        return code, longest.get(code, code)
 
     return None
 

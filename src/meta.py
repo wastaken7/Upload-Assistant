@@ -529,6 +529,7 @@ class Meta:
     season_pack_exists: bool = False
     season_pack_id: int | str | None = None
     season_pack_incomplete: bool = False
+    season_pack_missing_episodes: list[str] = field(default_factory=list[str])
     season_pack_link: str | None = None
     season_pack_name: str = ""
     saved_ids: dict[str, str] = field(default_factory=dict)
@@ -545,6 +546,9 @@ class Meta:
     skip_auto_torrent: bool = False
     skip_gen_desc: bool = False
     skip_imghost_upload: bool = False
+    # Skip screenshot capture (upload preview) without changing meta.screens,
+    # which tracker rules still read as the configured count.
+    skip_screens: bool = False
     skip_tracker_descriptions: bool = False
     skip_trackers: bool = False
     skip_uploading: int | bool = False
