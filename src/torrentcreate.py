@@ -23,7 +23,7 @@ from torf import Torrent
 
 from bin.binary_dependencies import static_release_system
 from bin.get_mkbrr import MkbrrBinaryManager
-from src.app_paths import CODE_DIR
+from src.app_paths import CODE_DIR, STATE_DIR
 from src.binaries import configured_binary
 from src.console import console, is_cli_progress_suppressed, logger, progress_display
 from src.meta import Meta
@@ -354,7 +354,7 @@ class TorrentCreator:
                         # Validate input path to prevent potential command injection
                         if not Path(path).exists():
                             raise ValueError(f"Path does not exist: {path}")
-                        mkbrr_binary = cls.get_mkbrr_path(meta)
+                        mkbrr_binary = await cls.ensure_mkbrr_path(meta)
                         # Validate mkbrr binary exists and is executable
                         if not Path(mkbrr_binary).exists():
                             raise FileNotFoundError(f"mkbrr binary not found: {mkbrr_binary}")
@@ -719,6 +719,19 @@ class TorrentCreator:
             raise FileNotFoundError(f"mkbrr binary not found: {binary_path}")
 
         return str(binary_path)
+
+    @classmethod
+    async def ensure_mkbrr_path(cls, meta: Meta) -> str:
+        """Return the mkbrr binary path, lazily provisioning it on demand if missing."""
+        try:
+            return cls.get_mkbrr_path(meta)
+        except FileNotFoundError:
+            pass
+        resolved_base_dir = meta.base_dir or str(STATE_DIR)
+        ensured = await MkbrrBinaryManager.ensure_mkbrr_binary(resolved_base_dir)
+        if ensured and Path(ensured).exists():
+            return ensured
+        return cls.get_mkbrr_path(meta)
 
 
 def build_mkbrr_exclude_string(root_folder: str, filelist: Sequence[str], allow_subs: bool = False) -> str:

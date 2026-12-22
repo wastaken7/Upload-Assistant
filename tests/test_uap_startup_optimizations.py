@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -28,7 +29,7 @@ def test_dupe_checking_defers_hawkeuno_import_and_supports_lazy_attr():
         "assert cls.__name__ == 'HawkeUno'; "
         "assert 'src.trackers.UNIT3D.hawkeuno' in sys.modules"
     )
-    res = subprocess.run(
+    res = subprocess.run(  # noqa: S603
         [sys.executable, "-c", code],
         cwd=str(REPO_ROOT),
         capture_output=True,
@@ -74,7 +75,7 @@ async def test_process_meta_screens_reuses_tracker_instances_and_checks_image_ho
 
     def make_tracker_cls(name: str):
         class _FakeTracker:
-            approved_image_hosts = ["ptscreens"]
+            approved_image_hosts: ClassVar[list[str]] = ["ptscreens"]
 
             def __init__(self, config):
                 instantiations[name] += 1
@@ -162,3 +163,63 @@ async def test_do_the_thing_skips_mkbrr_when_disabled_and_skips_redundant_reload
     # Fresh CLI run should skip redundant importlib.reload and skip get_mkbrr_path when mkbrr is disabled.
     reload_mock.assert_not_called()
     mkbrr_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mkbrr_lazily_provisioned_when_enabled_after_startup(tmp_path, monkeypatch):
+    from bin.get_mkbrr import MkbrrBinaryManager
+    from src import torrentcreate
+    from src.torrentcreate import TorrentCreator
+
+    media_file = tmp_path / "Sample.2024.1080p.WEB-DL.mkv"
+    media_file.write_bytes(b"fake-media-bytes")
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="lazy-mkbrr",
+        path=str(media_file),
+        filelist=[str(media_file)],
+        category="MOVIE",
+        mkbrr=False,
+    )
+    # Startup skipped mkbrr setup, so no binary exists yet; later editargs/user-args enables mkbrr.
+    meta.mkbrr = True
+
+    provisioned_binary = tmp_path / "bin" / "mkbrr" / "mkbrr"
+    ensure_calls: list[str] = []
+    popen_cmds: list[list[str]] = []
+
+    async def fake_ensure_mkbrr(base_dir):
+        ensure_calls.append(str(base_dir))
+        provisioned_binary.parent.mkdir(parents=True, exist_ok=True)
+        provisioned_binary.write_bytes(b"fake-mkbrr")
+        return str(provisioned_binary)
+
+    class _FakePopen:
+        def __init__(self, cmd, **_kwargs):
+            popen_cmds.append(list(cmd))
+            out_idx = cmd.index("-o") + 1
+            out_path = Path(cmd[out_idx])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(b"d8:announce0:4:infod6:lengthi16e4:name10:sample.mkv12:piece lengthi16384e6:pieces20:01234567890123456789ee")
+            self.stdout = iter([])
+
+        def wait(self) -> int:
+            return 0
+
+    monkeypatch.setattr(torrentcreate, "configured_binary", lambda _name: None)
+    monkeypatch.setattr(MkbrrBinaryManager, "find_existing_binary", staticmethod(lambda _dir, _version=None: None))
+    monkeypatch.setattr(MkbrrBinaryManager, "ensure_mkbrr_binary", staticmethod(fake_ensure_mkbrr))
+    monkeypatch.setattr(torrentcreate.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(torrentcreate, "record_event_async", AsyncMock())
+
+    # Sync lookup would raise FileNotFoundError because startup skipped provisioning.
+    with pytest.raises(FileNotFoundError):
+        TorrentCreator.get_mkbrr_path(meta)
+
+    # create_torrent lazily provisions mkbrr on demand instead of failing with FileNotFoundError.
+    created = await TorrentCreator.create_torrent(meta, media_file, "TRACKER")
+    assert Path(str(created)).is_file()
+    assert meta.mkbrr is True
+    assert ensure_calls == [str(tmp_path)]
+    assert popen_cmds and popen_cmds[0][0] == str(provisioned_binary)
