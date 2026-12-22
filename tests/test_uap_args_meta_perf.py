@@ -1,3 +1,4 @@
+# ruff: noqa: S101
 """Startup and Meta fast-path checks: deferred args imports and Meta copying."""
 
 import argparse
@@ -22,7 +23,7 @@ BLURAY_URL = "http://blu-ray.com/movies/Example-Series-Blu-ray/123456"
 
 
 def _run_isolated(code: str) -> str:
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", code],
         cwd=REPO_ROOT,
         capture_output=True,
