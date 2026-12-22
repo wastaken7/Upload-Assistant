@@ -221,6 +221,38 @@ async def test_completed_item_records_one_route_per_tracker_and_supports_filteri
 
 
 @pytest.mark.asyncio
+async def test_completed_item_writes_every_tracker_route_in_one_transaction(monkeypatch, tmp_path):
+    monkeypatch.setattr(stats, "_database_path", lambda _state_dir=None: tmp_path / "data" / "upload_assistant.sqlite3")
+    real_connect = stats._connect
+    connections = 0
+
+    def counting_connect(path):
+        nonlocal connections
+        connections += 1
+        return real_connect(path)
+
+    monkeypatch.setattr(stats, "_connect", counting_connect)
+    trackers = [f"FICTIONAL{number}" for number in range(20)]
+    meta = Meta(
+        category="TV",
+        resolution="1080p",
+        type="WEBDL",
+        source_size=30_000,
+        tracker_status={tracker: {"upload_success": True} if number < 5 else {"dupe": True} for number, tracker in enumerate(trackers)},
+    )
+
+    await stats.record_completed_item_stats_async(meta, dict.fromkeys(trackers, object))
+
+    assert connections == 1
+    result = stats.get_stats("all", "real", tmp_path)
+    assert result["overview"]["items_completed"] == 1
+    assert result["overview"]["uploads"] == 5
+    assert result["overview"]["duplicate_preventions"] == 15
+    assert len(result["uploads"]["by_destination"]) == 20
+    assert stats.get_stats("all", "real", tmp_path, tracker="FICTIONAL19")["overview"]["items_completed"] == 1
+
+
+@pytest.mark.asyncio
 async def test_completed_item_keeps_upload_durations_from_flow_copies(monkeypatch, tmp_path):
     monkeypatch.setattr(stats, "_database_path", lambda _state_dir=None: tmp_path / "data" / "upload_assistant.sqlite3")
 
@@ -1043,7 +1075,8 @@ def test_metadata_service_names_only_known_provider_hosts():
     assert stats.metadata_api_service(httpx.URL("https://image.tmdb.org/t/p/w500/poster.jpg")) == ""
 
 
-def test_record_events_batch_uses_single_sqlite_connection(monkeypatch, tmp_path):
+@pytest.mark.asyncio
+async def test_batch_stats_async_uses_single_sqlite_connection_and_nests(monkeypatch, tmp_path):
     connect_calls = 0
     real_connect = stats._connect
 
@@ -1053,13 +1086,13 @@ def test_record_events_batch_uses_single_sqlite_connection(monkeypatch, tmp_path
         return real_connect(path)
 
     monkeypatch.setattr(stats, "_connect", counting_connect)
-    events = [
-        {"family": "api", "service": "ALPHA", "operation": "upload", "outcome": "success", "duration_ms": 120},
-        {"family": "api", "service": "ALPHA", "operation": "upload", "outcome": "success", "duration_ms": 80},
-        {"family": "api", "service": "BETA", "operation": "upload", "outcome": "error", "duration_ms": 50},
-        {"family": "api", "service": "SKIPPED", "operation": "upload", "outcome": "success", "count": 0},
-    ]
-    stats.record_events_batch(events, state_dir=tmp_path)
+
+    async with stats.batch_stats_async(state_dir=tmp_path):
+        await stats.record_event_async("api", service="ALPHA", operation="upload", outcome="success", duration_ms=120)
+        async with stats.batch_stats_async():
+            await stats.record_event_async("api", service="ALPHA", operation="upload", outcome="success", duration_ms=80)
+            await stats.record_event_async("api", service="BETA", operation="upload", outcome="error", duration_ms=50)
+            await stats.record_event_async("api", service="SKIPPED", operation="upload", outcome="success", count=0)
 
     assert connect_calls == 1
     api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
@@ -1071,7 +1104,7 @@ def test_record_events_batch_uses_single_sqlite_connection(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_record_events_batch_async_noop_when_disabled_or_empty(monkeypatch, tmp_path):
+async def test_batch_stats_async_noop_when_disabled_or_empty(monkeypatch, tmp_path):
     connect_calls = 0
     real_connect = stats._connect
 
@@ -1081,16 +1114,18 @@ async def test_record_events_batch_async_noop_when_disabled_or_empty(monkeypatch
         return real_connect(path)
 
     monkeypatch.setattr(stats, "_connect", counting_connect)
-    await stats.record_events_batch_async([], state_dir=tmp_path)
+    async with stats.batch_stats_async(state_dir=tmp_path):
+        pass
     assert connect_calls == 0
 
     stats.configure_stats({"DEFAULT": {"stats_enabled": False}})
-    await stats.record_events_batch_async([{"family": "api", "service": "ALPHA", "operation": "upload"}], state_dir=tmp_path)
+    async with stats.batch_stats_async(state_dir=tmp_path):
+        await stats.record_event_async("api", service="ALPHA", operation="upload")
     assert connect_calls == 0
 
 
 @pytest.mark.asyncio
-async def test_completed_item_stats_and_timings_commit_in_single_transaction(monkeypatch, tmp_path):
+async def test_media_profile_and_item_timings_commit_in_single_transaction(monkeypatch, tmp_path):
     monkeypatch.setattr(stats, "_database_path", lambda _state_dir=None: tmp_path / "data" / "upload_assistant.sqlite3")
     connect_calls = 0
     real_connect = stats._connect
@@ -1115,90 +1150,43 @@ async def test_completed_item_stats_and_timings_commit_in_single_transaction(mon
             "service": "NF",
             "service_longname": "Netflix",
             "source_size": 4_000_000_000,
-            "tracker_status": {
-                "ALPHA": {"upload_success": True},
-                "BETA": {"upload_success": False, "status_message": "502 bad gateway"},
-            },
-            "ALPHA_upload_duration": 1.5,
-            "BETA_upload_duration": 0.5,
         }
     )
+    await stats.record_media_profile_async(meta)
+    assert connect_calls == 1
+
     stats.begin_item_timing()
     for stage in ("prep", "dupes", "upload"):
         stats.observe_run_event("stage", {"key": stage, "status": "start"})
         stats.observe_run_event("stage", {"key": stage, "status": "ok"})
     stats.observe_run_event("request", {"tracker": "ALPHA", "exact": True})
 
-    await stats.record_completed_item_stats_async(meta, {})
-    assert connect_calls == 1
+    await stats.record_item_timings_async()
+    assert connect_calls == 2
 
-    # Verify stats were actually persisted accurately.
     summary = stats.get_stats("all", "real", tmp_path)
-    assert summary["overview"]["items_completed"] == 1
-    assert summary["overview"]["uploads"] == 1
     assert summary["post_upload"]["requests_exact"] == 1
     assert len(summary["stages"]) == 3
 
 
-def test_record_events_batch_retries_transient_sqlite_lock(monkeypatch, tmp_path):
-    real_connect = stats._connect
-    attempts = 0
-
-    class _LockedOnceConnection:
-        def __init__(self, conn):
-            self._conn = conn
-
-        def __enter__(self):
-            return self._conn.__enter__()
-
-        def __exit__(self, *args):
-            return self._conn.__exit__(*args)
-
-        def close(self):
-            self._conn.close()
-
-        def execute(self, *args, **kwargs):
-            return self._conn.execute(*args, **kwargs)
-
-        def executemany(self, sql, params):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise sqlite3.OperationalError("database is locked")
-            return self._conn.executemany(sql, params)
-
-    monkeypatch.setattr(stats, "_connect", lambda path: _LockedOnceConnection(real_connect(path)))
-    monkeypatch.setattr(stats.time, "sleep", lambda _seconds: None)
-    stats.record_events_batch(
-        [
-            {"family": "api", "service": "RETRY", "operation": "upload", "outcome": "success"},
-            {"family": "api", "service": "RETRY", "operation": "upload", "outcome": "success"},
-        ],
-        state_dir=tmp_path,
-    )
-    assert attempts == 2
-    api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
-    assert api_rows[("RETRY", "upload")]["requests"] == 2
-
-
-def test_record_event_ignores_invalid_numeric_inputs(tmp_path):
+@pytest.mark.asyncio
+async def test_record_event_ignores_invalid_numeric_inputs(tmp_path):
     stats.record_event("api", service="BAD", operation="lookup", duration_ms=float("nan"), state_dir=tmp_path)
     stats.record_event("api", service="BAD", operation="lookup", duration_ms=float("inf"), state_dir=tmp_path)
     stats.record_event("api", service="BAD", operation="lookup", content_seconds=float("nan"), state_dir=tmp_path)
+    stats.record_event("api", service="BAD", operation="lookup", content_seconds=float("inf"), state_dir=tmp_path)
     stats.record_event("api", service="BAD", operation="lookup", bytes_count="invalid", state_dir=tmp_path)  # type: ignore[arg-type]
     stats.record_event("api", service="BAD", operation="lookup", count="invalid", state_dir=tmp_path)  # type: ignore[arg-type]
 
     assert stats.get_stats("all", "real", tmp_path)["overview"]["api_operations"] == 0
 
-    stats.record_events_batch(
-        [
-            {"family": "api", "service": "BAD", "operation": "lookup", "duration_ms": float("nan")},
-            {"family": "api", "service": "BAD", "operation": "lookup", "duration_ms": float("inf")},
-            {"family": "api", "service": "BAD", "operation": "lookup", "bytes_count": "invalid"},
-            {"family": "api", "service": "GOOD", "operation": "lookup", "duration_ms": 25},
-        ],
-        state_dir=tmp_path,
-    )
+    async with stats.batch_stats_async(state_dir=tmp_path):
+        await stats.record_event_async("api", service="BAD", operation="lookup", duration_ms=float("nan"))
+        await stats.record_event_async("api", service="BAD", operation="lookup", duration_ms=float("inf"))
+        await stats.record_event_async("api", service="BAD", operation="lookup", bytes_count="invalid")
+        await stats.record_event_async("api", service="BAD", operation="lookup", count="invalid")
+        await stats.record_event_async("api", service="GOOD", operation="lookup", duration_ms=25)
+
     api_rows = {(row["service"], row["operation"]): row for row in stats.get_stats("all", "real", tmp_path)["api"]["by_service"]}
     assert set(api_rows) == {("GOOD", "lookup")}
     assert api_rows[("GOOD", "lookup")]["requests"] == 1
