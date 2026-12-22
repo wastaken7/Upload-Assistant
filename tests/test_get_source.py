@@ -1,5 +1,7 @@
 """Regression tests for release source detection."""
 
+import json
+
 import pytest
 
 from src.get_name import NameManager
@@ -55,3 +57,20 @@ async def test_vhs_title_token_alongside_the_real_source_resolves_to_the_real_so
 
     assert source == "BluRay"
     assert release_type == "ENCODE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("height", "expected"), [("576", "PAL"), ("480", "NTSC")])
+async def test_dvd_system_uses_frame_height_when_standard_is_missing(tmp_path, height, expected):
+    # Progressive, film-flagged DVD titles can omit MediaInfo's "Standard" and report 24 fps.
+    folder_id = "dvd-case"
+    mi_dir = tmp_path / "tmp" / folder_id
+    mi_dir.mkdir(parents=True)
+    mediainfo = {"media": {"track": [{"@type": "General"}, {"@type": "Video", "Width": "720", "Height": height, "FrameRate": "24.000"}]}}
+    (mi_dir / "MediaInfo.json").write_text(json.dumps(mediainfo), encoding="utf-8")
+    name = "Example Movie 1999 DVD9"
+    meta = Meta(category="MOVIE", uuid=name)
+
+    source, _release_type = await get_source("DISC", name, name, "DVD", meta, folder_id, str(tmp_path))
+
+    assert source == expected

@@ -946,7 +946,8 @@ async def download_cover_images(meta: Meta) -> bool:
 
     async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
         cover_images = cast(Mapping[str, str], meta.bluray_cover_urls)
-        for img_type, url in cover_images.items():
+
+        async def _download(img_type: str, url: str) -> tuple[str, str] | None:
             file_ext = Path(url).suffix
             local_filename = f"{temp_dir}/cover_{img_type}{file_ext}"
 
@@ -956,12 +957,16 @@ async def download_cover_images(meta: Meta) -> bool:
 
                 if response.status_code == 200:
                     await asyncio.to_thread(Path(local_filename).write_bytes, response.content)
-                    downloaded_images[img_type] = local_filename
                     logger.info(f"[green]✓[/green] Downloaded {img_type} cover to {local_filename}")
-                else:
-                    logger.error(f"[red]Failed to download {img_type} cover: HTTP {response.status_code}[/red]")
+                    return img_type, local_filename
+                logger.error(f"[red]Failed to download {img_type} cover: HTTP {response.status_code}[/red]")
             except Exception as e:
                 logger.error(f"[red]Error downloading {img_type} cover: {e!s}[/red]")
+            return None
+
+        # Covers are independent; fetch them concurrently (results keep the original order).
+        results = await asyncio.gather(*(_download(img_type, url) for img_type, url in cover_images.items()))
+        downloaded_images.update(r for r in results if r)
 
     if downloaded_images:
         meta.downloaded_bluray_cover_paths = downloaded_images

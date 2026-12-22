@@ -792,6 +792,7 @@ def _validate_trackers_section(trackers: dict[str, Any], active_trackers: list[s
             "draft_default",
             "img_rehost",
             "allow_ext_subtitles",
+            "internal_dupe_exemption",
             "resolve_language",
             "featured",
             "doubleup",
