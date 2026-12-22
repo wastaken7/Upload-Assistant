@@ -185,12 +185,18 @@ async def fetch_unit3d_requests(config: dict[str, Any], meta: Meta, tracker: str
         return []
 
     logger.debug(f"[bold green]Searching for existing requests on {tracker}[/bold green]")
-    headers = {"Authorization": f"Bearer {config['TRACKERS'][tracker]['api_key'].strip()}", "Accept": "application/json"}
-    params = {"tmdbId": meta.tmdb} if tracker == "HAWKEUNO" else {"tmdb": meta.tmdb}
     try:
+        trackers_cfg = config.get("TRACKERS")
+        tracker_cfg = trackers_cfg.get(tracker) if isinstance(trackers_cfg, dict) else None
+        raw_api_key = tracker_cfg.get("api_key") if isinstance(tracker_cfg, dict) else None
+        api_key = raw_api_key.strip() if isinstance(raw_api_key, str) else ""
+        if not api_key:
+            logger.debug(f"Skipping request search on {tracker}: missing api_key")
+            return []
+        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+        params = {"tmdbId": meta.tmdb} if tracker == "HAWKEUNO" else {"tmdb": meta.tmdb}
         async with _new_client() as client:
             response = await client.get(url=url, headers=headers, params=params)
-        observe_tracker_response(config, meta, tracker, response)
         if response.status_code in UNSUPPORTED_STATUSES:
             _unsupported_endpoints[(tracker, url)] = response.status_code
             logger.info(f"[yellow]{tracker} does not support request search (HTTP {response.status_code}); skipping it for this session.[/yellow]")
@@ -199,6 +205,12 @@ async def fetch_unit3d_requests(config: dict[str, Any], meta: Meta, tracker: str
             logger.info(f"[bold red]Failed to search torrents on {tracker}. HTTP Status: {response.status_code}")
             return []
         data: object = response.json()
+        observe_tracker_response(config, meta, tracker, response, payload=data)
+        requests = parse_request_items(tracker, data)
+        if requests is None:
+            logger.info(f"[bold red]Unexpected response format: {type(data)}[/bold red]")
+            return []
+        return sort_by_bounty(requests)
     except httpx.TimeoutException:
         logger.info("[bold red]Request timed out after 10 seconds")
         return []
@@ -208,9 +220,3 @@ async def fetch_unit3d_requests(config: dict[str, Any], meta: Meta, tracker: str
     except Exception as e:
         logger.error(f"[bold red]Unexpected error: {e}")
         return []
-
-    requests = parse_request_items(tracker, data)
-    if requests is None:
-        logger.info(f"[bold red]Unexpected response format: {type(data)}[/bold red]")
-        return []
-    return sort_by_bounty(requests)

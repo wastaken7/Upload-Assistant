@@ -1,3 +1,4 @@
+# ruff: noqa: S101
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 """UNIT3D ``/api/requests/filter`` matching: bounty surfacing, session caching, concurrency.
 
@@ -7,9 +8,11 @@ All HTTP goes through ``httpx.MockTransport``; nothing touches the network.
 import asyncio
 import json
 import logging
+import ssl
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -269,9 +272,11 @@ class _FakeUnit3D:
         return {"ENCODE": 3} if mapping_only else {"type_id": 3}
 
     async def get_resolution_id(self, _meta: Meta, mapping_only: bool = False) -> dict[str, Any]:
+        _ = mapping_only
         return {"1080p": 3}
 
     async def get_category_id(self, _meta: Meta, mapping_only: bool = False) -> dict[str, Any]:
+        _ = mapping_only
         return {"MOVIE": 1}
 
 
@@ -385,3 +390,67 @@ def test_malformed_hawke_attributes_do_not_discard_valid_requests() -> None:
     parsed = requests_api.parse_request_items("HAWKEUNO", {"data": rows})
     assert parsed is not None
     assert [row["name"] for row in parsed] == ["Valid"]
+
+
+@pytest.mark.parametrize(
+    "bad_config",
+    [
+        pytest.param({}, id="missing-trackers"),
+        pytest.param({"TRACKERS": {}}, id="missing-tracker"),
+        pytest.param({"TRACKERS": {"ALPHA": {}}}, id="missing-api-key"),
+        pytest.param({"TRACKERS": {"ALPHA": {"api_key": None}}}, id="none-api-key"),
+        pytest.param({"TRACKERS": {"ALPHA": {"api_key": "   "}}}, id="blank-api-key"),
+    ],
+)
+def test_missing_or_invalid_api_key_returns_empty_without_raising(calls: Callable[[Handler], list[httpx.Request]], bad_config: dict[str, Any]) -> None:
+    seen = calls(lambda _req: httpx.Response(200, json={"data": [_row(1, "Never Sent", 10)]}))
+    assert asyncio.run(requests_api.fetch_unit3d_requests(bad_config, Meta(tmdb=5), "ALPHA", _url("ALPHA"))) == []
+    assert seen == []
+
+
+def test_fetch_parses_json_once_and_passes_payload_to_observer(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"data": [_row(1, "Single Parse", 500)], "api_key": {"expires_at": "2027-01-01T00:00:00+00:00"}}
+    json_calls = 0
+
+    class _CountingResponse(httpx.Response):
+        def json(self, **kwargs: Any) -> Any:
+            nonlocal json_calls
+            json_calls += 1
+            return super().json(**kwargs)
+
+    class _SingleClient:
+        async def __aenter__(self) -> _SingleClient:
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            pass
+
+        async def get(self, *, url: str, headers: dict[str, str], params: Any = None) -> httpx.Response:
+            _ = (headers, params)
+            return _CountingResponse(200, json=payload, request=httpx.Request("GET", url))
+
+    observe = Mock()
+    monkeypatch.setattr(requests_api, "observe_tracker_response", observe)
+    monkeypatch.setattr(requests_api, "_new_client", _SingleClient)
+    meta = Meta(tmdb=42)
+
+    result = asyncio.run(requests_api.fetch_unit3d_requests(CONFIG, meta, "ALPHA", _url("ALPHA")))
+
+    assert [r["id"] for r in result] == [1]
+    assert json_calls == 1
+    observe.assert_called_once()
+    assert observe.call_args.kwargs == {"payload": payload}
+
+
+def test_shared_ssl_context_and_new_client_reuse_context() -> None:
+    ctx1 = requests_api.shared_ssl_context()
+    ctx2 = requests_api.shared_ssl_context()
+    assert isinstance(ctx1, ssl.SSLContext)
+    assert ctx1 is ctx2
+
+    async def check_client() -> None:
+        async with requests_api._new_client() as client:
+            assert isinstance(client, httpx.AsyncClient)
+            assert client.timeout == httpx.Timeout(10.0)
+
+    asyncio.run(check_client())
