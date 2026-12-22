@@ -38,7 +38,7 @@ class _DirNode:
     files: list[str] = field(default_factory=list)
     # Names in ``files`` that are regular files (symlinks followed), matching Path.is_file().
     regular: set[str] = field(default_factory=set)
-    # Subdirectories os.walk descends into: every entry of ``dirs`` that is not a symlink.
+    # Subdirectories os.walk descends into: every entry of ``dirs`` that is not a symlink or junction.
     children: dict[str, _DirNode] = field(default_factory=dict)
     error: OSError | None = None
 
@@ -57,10 +57,10 @@ def _scan_dir(path: str) -> tuple[_DirNode, list[tuple[str, _DirNode]]]:
                 if is_dir:
                     node.dirs.append(entry.name)
                     try:
-                        is_symlink = entry.is_symlink()
+                        is_link = entry.is_symlink() or bool(getattr(entry, "is_junction", lambda: False)())
                     except OSError:
-                        is_symlink = False
-                    if not is_symlink:
+                        is_link = False
+                    if not is_link:
                         child = _DirNode()
                         node.children[entry.name] = child
                         pending.append((entry.path, child))

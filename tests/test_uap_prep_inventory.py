@@ -115,6 +115,63 @@ def test_unreadable_directories_are_skipped_or_reported_like_os_walk(tmp_path: P
         ReleaseInventory.scan(str(tmp_path / "missing")).regular_files(str(tmp_path / "missing"))
 
 
+def test_directory_junctions_are_listed_but_not_descended(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "Release"
+    real_dir = root / "Subs"
+    junction_dir = root / "LinkedTree"
+    real_dir.mkdir(parents=True)
+    (real_dir / "English.srt").write_bytes(b"sub")
+    junction_dir.mkdir()
+    (junction_dir / "Outside.mkv").write_bytes(b"outside")
+
+    scanned: list[str] = []
+    real_scandir = os.scandir
+
+    class _JunctionEntry:
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self._entry = entry
+            self.name = entry.name
+            self.path = entry.path
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_junction(self) -> bool:
+            return True
+
+    class _WrappedScandir:
+        def __init__(self, path: str) -> None:
+            self._inner = real_scandir(path)
+
+        def __enter__(self) -> list[Any]:
+            entries = list(self._inner.__enter__())
+            return [_JunctionEntry(e) if e.name == "LinkedTree" else e for e in entries]
+
+        def __exit__(self, *args: Any) -> Any:
+            return self._inner.__exit__(*args)
+
+    def fake_scandir(path: Any = ".") -> Any:
+        fs_path = os.fspath(path)
+        scanned.append(fs_path)
+        if fs_path == str(root):
+            return _WrappedScandir(fs_path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    inventory = ReleaseInventory.scan(str(root))
+    walked = list(inventory.walk(str(root)))
+
+    assert str(junction_dir) not in scanned
+    assert [dirpath for dirpath, _, _ in walked] == [str(root), str(real_dir)]
+    assert "LinkedTree" in walked[0][1]
+
+
 def test_cache_is_only_used_inside_an_active_block(release: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scans = Counter[str]()
     real_scan = ReleaseInventory.scan.__func__  # type: ignore[attr-defined]
