@@ -584,7 +584,7 @@ def test_search_imdb_rejects_malformed_edge_fields_in_live_and_cached_responses(
         )
 
         assert result == 7654321
-        assert len(queries_sent) == 2
+        assert len(queries_sent) == 1
 
         # Live malformed response must not overwrite cache with a fresh valid entry; verify narrow query still fails validation.
         cached_narrow = await cache.get("imdb", "search", narrow_key)
@@ -656,5 +656,98 @@ def test_search_imdb_never_caches_or_crashes_on_invalid_id_or_year(monkeypatch, 
         cached_wide = await cache.get("imdb", "search", 'titleTextConstraint: {searchTerm: "SingleWord"}')
         assert is_cache_miss(cached_narrow)
         assert is_cache_miss(cached_wide)
+
+    asyncio.run(run())
+
+
+def test_search_imdb_keeps_valid_top_hit_when_lower_edge_is_malformed_without_caching(monkeypatch, tmp_path):
+    async def run():
+        valid_top_hit = {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+        malformed_lower_edge = {"node": {"title": {"id": "ttbad", "releaseYear": {"year": "nope"}}}}
+        payload = {
+            "data": {
+                "advancedTitleSearch": {
+                    "edges": [
+                        {"node": {"title": valid_top_hit}},
+                        malformed_lower_edge,
+                    ]
+                }
+            }
+        }
+        client = _Client(payload)
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", lambda: client)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        result = await imdb_manager.search_imdb(
+            "Starlight Horizon",
+            2024,
+            category="MOVIE",
+            unattended=True,
+            base_dir=str(tmp_path),
+            config=config,
+        )
+
+        assert result == 1234567
+        assert len(client.requests) == 1
+
+        cache = cache_for(tmp_path, config)
+        cached_narrow = await cache.get(
+            "imdb",
+            "search",
+            'titleTextConstraint: {searchTerm: "Starlight Horizon"}, releaseDateConstraint: {releaseDateRange: {start: "2023-01-01", end: "2025-12-31"}}',
+        )
+        assert is_cache_miss(cached_narrow)
+
+    asyncio.run(run())
+
+
+def test_search_imdb_handles_null_title_text_without_crashing_ranking(monkeypatch, tmp_path):
+    async def run():
+        valid_top_hit = {
+            "id": "tt1234567",
+            "titleText": {"text": "Starlight Horizon"},
+            "releaseYear": {"year": 2024},
+            "titleType": {"text": "Movie"},
+        }
+        null_title_edge = {
+            "node": {
+                "title": {
+                    "id": "tt9999999",
+                    "titleText": {"text": None},
+                    "releaseYear": {"year": 2024},
+                    "titleType": {"text": "Movie"},
+                }
+            }
+        }
+        payload = {
+            "data": {
+                "advancedTitleSearch": {
+                    "edges": [
+                        {"node": {"title": valid_top_hit}},
+                        null_title_edge,
+                    ]
+                }
+            }
+        }
+        client = _Client(payload)
+        monkeypatch.setattr("src.imdb.httpx.AsyncClient", lambda: client)
+        config = {"DEFAULT": {"metadata_cache_enabled": True, "metadata_cache_dir": "cache"}}
+
+        result = await imdb_manager.search_imdb(
+            "Starlight Horizon",
+            2024,
+            category="MOVIE",
+            unattended=True,
+            base_dir=str(tmp_path),
+            config=config,
+        )
+
+        assert result == 1234567
+        assert len(client.requests) == 1
 
     asyncio.run(run())

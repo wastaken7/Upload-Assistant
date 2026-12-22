@@ -65,7 +65,8 @@ def _is_valid_imdb_search_edge(edge: object) -> TypeIs[dict[str, Any]]:
     if title_text is not None:
         if not _is_str_dict(title_text):
             return False
-        if "text" in title_text and not isinstance(title_text["text"], str):
+        text = title_text.get("text")
+        if text is not None and not isinstance(text, str):
             return False
     original_title_text = title.get("originalTitleText")
     if original_title_text is not None:
@@ -752,13 +753,15 @@ class ImdbManager:
             payload_data = data.get("data") if _is_str_dict(data) else None
             advanced_search = payload_data.get("advancedTitleSearch") if _is_str_dict(payload_data) else None
             raw_edges = advanced_search.get("edges") if _is_str_dict(advanced_search) else None
-            if not _is_str_dict(data) or data.get("errors") or not _is_valid_imdb_search_edges(raw_edges):
+            if not _is_str_dict(data) or data.get("errors") or not isinstance(raw_edges, list):
                 return []
 
-            results = raw_edges
-            seen_constraints.add(constraints_string)
-            if cache is not None:
-                await cache.set("imdb", "search", constraints_string, results, negative=not results)
+            results = [edge for edge in raw_edges if _is_valid_imdb_search_edge(edge)]
+            has_malformed_edges = len(results) != len(raw_edges)
+            if not has_malformed_edges:
+                seen_constraints.add(constraints_string)
+                if cache is not None:
+                    await cache.set("imdb", "search", constraints_string, results, negative=not results)
             search_results = results
 
             logger.debug(f"[yellow]Found {len(results)} results...[/yellow]")
@@ -875,8 +878,8 @@ class ImdbManager:
                 imdb_id = title.get("id", "")
                 candidate = {
                     "id": imdb_id,
-                    "title": self.safe_get(title, ["titleText", "text"], ""),
-                    "type": self.safe_get(title, ["titleType", "text"], ""),
+                    "title": self.safe_get(title, ["titleText", "text"], "") or "",
+                    "type": self.safe_get(title, ["titleType", "text"], "") or "",
                     "year": self.safe_get(title, ["releaseYear", "year"], None),
                 }
                 reason = imdb_match_rejection(category or "", search_year, [filename, secondary_title or ""], candidate)
@@ -891,8 +894,8 @@ class ImdbManager:
             title = self.safe_get(search_results[0], ["node", "title"], {})
             candidate = {
                 "id": title.get("id", ""),
-                "title": self.safe_get(title, ["titleText", "text"], ""),
-                "type": self.safe_get(title, ["titleType", "text"], ""),
+                "title": self.safe_get(title, ["titleText", "text"], "") or "",
+                "type": self.safe_get(title, ["titleType", "text"], "") or "",
                 "year": self.safe_get(title, ["releaseYear", "year"], None),
             }
             reason = imdb_match_rejection(category or "", search_year, [filename, secondary_title or ""], candidate)
@@ -911,7 +914,7 @@ class ImdbManager:
             for r in search_results:
                 node = self.safe_get(r, ["node"], {})
                 title = self.safe_get(node, ["title"], {})
-                title_text = self.safe_get(title, ["titleText", "text"], "")
+                title_text = self.safe_get(title, ["titleText", "text"], "") or ""
                 result_year = self.safe_get(title, ["releaseYear", "year"], 0) or 0
 
                 similarity = SequenceMatcher(None, filename_norm, title_text.lower().strip()).ratio()
@@ -930,8 +933,8 @@ class ImdbManager:
                 title = self.safe_get(result, ["node", "title"], {})
                 candidate = {
                     "id": title.get("id", ""),
-                    "title": self.safe_get(title, ["titleText", "text"], ""),
-                    "type": self.safe_get(title, ["titleType", "text"], ""),
+                    "title": self.safe_get(title, ["titleText", "text"], "") or "",
+                    "type": self.safe_get(title, ["titleType", "text"], "") or "",
                     "year": self.safe_get(title, ["releaseYear", "year"], None),
                 }
                 if not imdb_match_rejection(category or "", search_year, [filename, secondary_title or ""], candidate):
@@ -959,7 +962,7 @@ class ImdbManager:
 
                 if best_similarity - second_best >= 0.10:
                     logger.debug(
-                        f"[green]Auto-selecting best match: {self.safe_get(sorted_results[0], ['node', 'title', 'titleText', 'text'], '')} (similarity: {best_similarity:.2f})[/green]"
+                        f"[green]Auto-selecting best match: {self.safe_get(sorted_results[0], ['node', 'title', 'titleText', 'text'], '') or ''} (similarity: {best_similarity:.2f})[/green]"
                     )
                     imdb_id = self.safe_get(sorted_results[0], ["node", "title", "id"], "")
                     if imdb_id:
@@ -984,11 +987,11 @@ class ImdbManager:
             for idx, candidate in enumerate(sorted_results):
                 node = self.safe_get(candidate, ["node"], {})
                 title = self.safe_get(node, ["title"], {})
-                title_text = self.safe_get(title, ["titleText", "text"], "")
+                title_text = self.safe_get(title, ["titleText", "text"], "") or ""
                 year = self.safe_get(title, ["releaseYear", "year"], None)
-                imdb_id = self.safe_get(title, ["id"], "")
-                title_type = self.safe_get(title, ["titleType", "text"], "")
-                plot = self.safe_get(title, ["plot", "plotText", "plainText"], "")
+                imdb_id = self.safe_get(title, ["id"], "") or ""
+                title_type = self.safe_get(title, ["titleType", "text"], "") or ""
+                plot = self.safe_get(title, ["plot", "plotText", "plainText"], "") or ""
                 similarity_score = results_with_similarity[idx][1]
 
                 logger.info(
