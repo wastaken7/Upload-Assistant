@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -355,3 +357,66 @@ def test_metadata_cache_set_snapshots_value_before_worker_thread_mutation(tmp_pa
         assert await cache.get("tmdb", "movie", "snap") == {"title": "Original", "tags": ["a"]}
 
     asyncio.run(run())
+
+
+def test_metadata_cache_l1_invalidates_on_same_mtime_same_size_atomic_replace(tmp_path):
+    async def run():
+        clear_memory_cache()
+        cache = cache_for(tmp_path, {"DEFAULT": {"metadata_cache_dir": "cache", "metadata_cache_default_ttl_hours": 1}})
+        await cache.set("tmdb", "movie", "atomic", {"v": "aaaa"})
+        assert await cache.get("tmdb", "movie", "atomic") == {"v": "aaaa"}
+
+        cache_file = next((tmp_path / "cache" / "tmdb" / "movie").glob("*.json"))
+        orig_stat = cache_file.stat()
+        orig_text = cache_file.read_text(encoding="utf-8")
+        new_text = orig_text.replace('"aaaa"', '"bbbb"')
+        assert len(new_text.encode("utf-8")) == orig_stat.st_size
+
+        replacement = cache_file.with_suffix(".replace.tmp")
+        replacement.write_text(new_text, encoding="utf-8")
+        os.utime(replacement, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+        replacement.replace(cache_file)
+
+        new_stat = cache_file.stat()
+        assert new_stat.st_mtime_ns == orig_stat.st_mtime_ns
+        assert new_stat.st_size == orig_stat.st_size
+        assert (new_stat.st_ino, new_stat.st_ctime_ns) != (orig_stat.st_ino, orig_stat.st_ctime_ns)
+
+        assert await cache.get("tmdb", "movie", "atomic") == {"v": "bbbb"}
+
+    asyncio.run(run())
+
+
+def test_metadata_cache_inflight_thread_safe_across_concurrent_loops(tmp_path):
+    clear_memory_cache()
+    cache = cache_for(tmp_path, {"DEFAULT": {"metadata_cache_dir": "cache", "metadata_cache_default_ttl_hours": 1}})
+    worker_count = 6
+    barrier = threading.Barrier(worker_count)
+
+    async def fetch_value(worker_id: int, step: int) -> dict[str, int]:
+        await asyncio.sleep(0)
+        return {"worker": worker_id, "step": step}
+
+    def worker(worker_id: int) -> list[dict[str, int]]:
+        barrier.wait()
+        outputs: list[dict[str, int]] = []
+        for step in range(8):
+
+            async def run_one(cur_step: int = step) -> dict[str, int]:
+                key = f"k-{worker_id}-{cur_step}"
+                results = await asyncio.gather(
+                    cache.get_or_fetch("tmdb", "movie", key, lambda: fetch_value(worker_id, cur_step)),
+                    cache.get_or_fetch("tmdb", "movie", key, lambda: fetch_value(worker_id, cur_step)),
+                )
+                assert results[0] == results[1] == {"worker": worker_id, "step": cur_step}
+                return results[0]
+
+            outputs.append(asyncio.run(run_one()))
+        return outputs
+
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [pool.submit(worker, wid) for wid in range(worker_count)]
+        all_outputs = [future.result() for future in futures]
+
+    assert all(len(items) == 8 for items in all_outputs)
+    assert len(metadata_cache_module._INFLIGHT) == 0
