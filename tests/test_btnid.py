@@ -80,9 +80,7 @@ def test_bhd_skips_description_request_when_skip_tracker_descriptions(monkeypatc
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs))
 
     meta = Meta(keep_images=False)
-    imdb, tmdb_id = asyncio.run(
-        BtnIdManager.get_bhd_torrents("api-key", "rss-key", meta, skip_tracker_descriptions=True, filename="Nebula.Drift.mkv")
-    )
+    imdb, tmdb_id = asyncio.run(BtnIdManager.get_bhd_torrents("api-key", "rss-key", meta, skip_tracker_descriptions=True, filename="Nebula.Drift.mkv"))
 
     assert (imdb, tmdb_id) == (9991010, 999101)  # noqa: S101
     assert meta.category == "MOVIE"  # noqa: S101
@@ -119,9 +117,7 @@ def test_bhd_fetches_description_when_not_skipped(monkeypatch) -> None:
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs))
 
     meta = Meta(keep_images=False)
-    imdb, tmdb_id = asyncio.run(
-        BtnIdManager.get_bhd_torrents("api-key", "rss-key", meta, skip_tracker_descriptions=False, filename="Nebula.Drift.mkv")
-    )
+    imdb, tmdb_id = asyncio.run(BtnIdManager.get_bhd_torrents("api-key", "rss-key", meta, skip_tracker_descriptions=False, filename="Nebula.Drift.mkv"))
 
     assert (imdb, tmdb_id) == (9991010, 999101)  # noqa: S101
     assert actions == ["search", "description"]  # noqa: S101

@@ -1,4 +1,4 @@
-# ruff: noqa: S101
+# ruff: noqa: S101, S105
 
 import asyncio
 

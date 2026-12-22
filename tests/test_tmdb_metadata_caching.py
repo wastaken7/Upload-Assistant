@@ -149,7 +149,7 @@ async def test_tmdb_other_meta_falls_back_for_legacy_cached_entry_without_embedd
 async def test_get_episode_details_caches_success_and_skips_errors(monkeypatch, tmp_path):
     calls = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         if calls == 1:
