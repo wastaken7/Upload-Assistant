@@ -235,6 +235,8 @@ class DarkPeers(UNIT3D):
             self._reject("does not allow archives outside Games or Software.")
 
         if category in _VIDEO_CATEGORIES:
+            if (meta.screens or 0) < _SCREENSHOT_COUNT.start:
+                self._reject(f"requires at least {_SCREENSHOT_COUNT.start} screenshots for Movies and TV uploads.")
             if not await self.validate_video_languages(meta):
                 return False
             if meta.hardcoded_subs:

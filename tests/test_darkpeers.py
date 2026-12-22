@@ -756,3 +756,36 @@ async def test_darkpeers_accepts_extracted_video_disc_structures(tmp_path, disc_
     data.update(await adapter.get_description(meta))
     torrent = _torrent(tmp_path, [disc_file]).read_bytes()
     assert adapter.validate_upload_payload(meta, data, torrent) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screens", [0, 1, 2])
+async def test_darkpeers_rejects_fewer_than_three_screens_in_preflight(screens):
+    adapter = DarkPeers(_config())
+    for category in ("MOVIE", "TV"):
+        meta = _video(
+            category=category,
+            name="Show.S01E01.1080p.WEB-DL-Original" if category == "TV" else "Film.2026.1080p.WEB-DL-Original",
+            filelist=["Show.S01E01.mkv"] if category == "TV" else ["Film.mkv"],
+            screens=screens,
+        )
+        with pytest.raises(TrackerRuleError, match="at least 3 screenshots"):
+            await adapter.get_additional_checks(meta)
+
+
+@pytest.mark.asyncio
+async def test_darkpeers_allows_three_or_more_screens_and_ignores_screens_for_non_video():
+    adapter = DarkPeers(_config())
+    assert await adapter.get_additional_checks(_video(screens=3)) is True
+    assert await adapter.get_additional_checks(_video(screens=8)) is True
+
+    book = Meta(
+        category="BOOK",
+        name="Example.Book.EPUB",
+        author="Author",
+        publisher="Publisher",
+        type="EPUB",
+        isbn="978-0-123456-47-2",
+        screens=0,
+    )
+    assert await adapter.get_additional_checks(book) is True
