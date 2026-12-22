@@ -2069,3 +2069,25 @@ async def test_windows_drive_root_injection_verifies_save_path(job, server, remo
     assert await inject(clients, meta, "TEST", False, torrent, None)
     assert b'name="savepath"\r\n\r\nD:/\r\n' in server.posts[0].content
     assert json.loads(server.posts[1].content) == {"action": "resume", "hashes": [torrent.infohash]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_cfg", "expected_verify"),
+    [
+        ({}, True),
+        ({"VERIFY_WEBUI_CERTIFICATE": True}, True),
+        ({"VERIFY_WEBUI_CERTIFICATE": False}, False),
+    ],
+)
+async def test_direct_qbit_target_add_passes_verify_webui_certificate(job, client_cfg, expected_verify):
+    clients, _, torrent = job
+    qbt = MagicMock()
+    qbt._url.build.return_value = "https://qbit.invalid/api/v2/torrents/add"
+    qbt._session.post.return_value = httpx.Response(200, text="Ok.")
+    target = Target("named", clients, access=QbitAccess(client_cfg, qbt_client=qbt))
+
+    await target.add(torrent, "/films", "Original", None, None)
+
+    qbt._session.post.assert_called_once()
+    assert qbt._session.post.call_args.kwargs["verify"] is expected_verify

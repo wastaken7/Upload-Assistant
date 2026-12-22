@@ -102,7 +102,8 @@ class Target:
             elif self.access and self.access.qbt_client:
                 qbt = self.access.qbt_client
                 url = qbt._url.build("torrents", "add")
-                response = await asyncio.to_thread(qbt._session.post, url, data=data, files=files, timeout=(12, 75), allow_redirects=False)
+                verify = bool(self.access.client.get("VERIFY_WEBUI_CERTIFICATE", True))
+                response = await asyncio.to_thread(qbt._session.post, url, data=data, files=files, timeout=(12, 75), allow_redirects=False, verify=verify)
             else:
                 raise RouteHold("Destination unavailable.")
         except TimeoutError, httpx.HTTPError, requests.RequestException:
