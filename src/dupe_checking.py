@@ -73,9 +73,9 @@ class DupeChecker:
                         dupes_to_print.append(limited_dupe)
                     else:
                         dupes_to_print.append(Redaction.redact_private_info(dupe))
-                logger.debug(dupes_to_print)
+                logger.debug(dupes_to_print, extra={"markup": False})
             else:
-                logger.debug(dupes)
+                logger.debug(dupes, extra={"markup": False})
 
         meta.season_pack_exists = False
         meta.season_pack_id = None
