@@ -508,8 +508,13 @@ class TrackerDataManager:
             trackers_cfg = self.config.get("TRACKERS", {})
             for name in api_trackers:
                 hostname: str = ""
+                tracker_cfg = trackers_cfg.get(name, {}) if isinstance(trackers_cfg, Mapping) else {}
+                cfg_base_url = tracker_cfg.get("base_url", "") if isinstance(tracker_cfg, Mapping) else ""
+                if isinstance(cfg_base_url, str) and cfg_base_url.strip():
+                    raw_cfg_url = cfg_base_url.strip()
+                    hostname = urlparse(raw_cfg_url if "://" in raw_cfg_url else f"https://{raw_cfg_url}").hostname or ""
                 tracker_cls = tracker_class_map.get(name)
-                if tracker_cls is not None:
+                if not hostname and tracker_cls is not None:
                     base_url = getattr(tracker_cls, "base_url", "")
                     if isinstance(base_url, str) and base_url:
                         hostname = urlparse(base_url).hostname or ""
@@ -519,8 +524,8 @@ class TrackerDataManager:
                             base_url = getattr(tracker_instance, "base_url", "")
                             if isinstance(base_url, str) and base_url:
                                 hostname = urlparse(base_url).hostname or ""
-                if not hostname:
-                    announce_url = trackers_cfg.get(name, {}).get("announce_url", "") if isinstance(trackers_cfg, Mapping) else ""
+                if not hostname and isinstance(tracker_cfg, Mapping):
+                    announce_url = tracker_cfg.get("announce_url", "")
                     if isinstance(announce_url, str) and announce_url:
                         hostname = urlparse(announce_url).hostname or ""
                 if hostname:

@@ -683,11 +683,15 @@ async def test_archived_filename_sample_search_bounded_priority_and_short_circui
 
     in_flight = 0
     max_in_flight = 0
+    cancelled_samples = 0
     sample_requests_started: list[str] = []
+    three_in_flight = asyncio.Event()
+    sample2_finished = asyncio.Event()
+    never_finish = asyncio.Event()
 
     class ConcurrentClient(_FakeAsyncClient):
         async def get(self, url: str, **_kwargs: Any) -> _Response:
-            nonlocal in_flight, max_in_flight
+            nonlocal in_flight, max_in_flight, cancelled_samples
             self.requested_urls.append(url)
             if url in (exact_url, primary_url):
                 return _Response(_EMPTY_SEARCH)
@@ -695,16 +699,22 @@ async def test_archived_filename_sample_search_bounded_priority_and_short_circui
                 sample_requests_started.append(url)
                 in_flight += 1
                 max_in_flight = max(max_in_flight, in_flight)
+                if in_flight == 3:
+                    three_in_flight.set()
                 try:
-                    # Make lower-priority sample2 finish faster than higher-priority sample1.
+                    # Wait until Semaphore(3) is full, then let lower-priority sample2 finish before sample1.
                     if url == sample1_url:
-                        await asyncio.sleep(0.06)
+                        await asyncio.wait_for(sample2_finished.wait(), timeout=2.0)
                         return _Response({"resultsCount": 1, "results": [{"release": release_high, "hasNFO": "no", "imdbId": "1111111"}]})
                     if url == sample2_url:
-                        await asyncio.sleep(0.01)
+                        await asyncio.wait_for(three_in_flight.wait(), timeout=2.0)
+                        sample2_finished.set()
                         return _Response({"resultsCount": 1, "results": [{"release": release_low, "hasNFO": "no", "imdbId": "2222222"}]})
-                    await asyncio.sleep(0.12)
+                    await asyncio.wait_for(never_finish.wait(), timeout=2.0)
                     return _Response(_EMPTY_SEARCH)
+                except asyncio.CancelledError:
+                    cancelled_samples += 1
+                    raise
                 finally:
                     in_flight -= 1
             if url == details_high:
@@ -721,10 +731,12 @@ async def test_archived_filename_sample_search_bounded_priority_and_short_circui
 
     assert (video, scene, imdb) == (f"{release_high}.mkv", True, 1111111)
     assert meta.scene_name == release_high
-    # Bounded by Semaphore(3) and actually ran concurrently (> 1 in flight).
-    assert 2 <= max_in_flight <= 3
+    # Bounded by Semaphore(3) and actually ran concurrently at the bound.
+    assert max_in_flight == 3
+    assert sample2_finished.is_set()
+    assert cancelled_samples >= 1
     # Lower-priority details should never have been requested because higher-priority won.
     assert details_high in client.requested_urls
     assert details_low not in client.requested_urls
-    # Short-circuited: not all 6 sample variants needed to complete.
+    # Short-circuited: not all 6 sample variants needed to start.
     assert len(sample_requests_started) < 6

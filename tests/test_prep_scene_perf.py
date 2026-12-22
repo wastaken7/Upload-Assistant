@@ -224,6 +224,48 @@ async def test_ping_unit3d_hoists_tracker_hosts_and_avoids_repeated_instantiatio
 
 
 @pytest.mark.asyncio
+async def test_ping_unit3d_respects_config_base_url_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class OverrideTracker:
+        base_url = "https://default.example"
+        torrent_url = "https://custom.example/torrents/"
+
+        def __init__(self, config: dict[str, Any]) -> None:
+            self.config = config
+
+    called_with: list[tuple[str, str, str]] = []
+
+    class FakeCommon:
+        def __init__(self, _config: dict[str, Any]) -> None:
+            pass
+
+        async def unit3d_region_distributor(self, meta: Meta, tracker_name: str, torrent_url: str, tracker_id: str) -> None:
+            called_with.append((tracker_name, torrent_url, tracker_id))
+            meta.region = "USA"
+            meta.distributor = "Criterion"
+
+    monkeypatch.setattr("src.trackersetup.api_trackers", {"CUSTOM"})
+    monkeypatch.setattr("src.get_tracker_data.tracker_class_map", {"CUSTOM": OverrideTracker})
+    monkeypatch.setattr("src.trackers.common.Common", FakeCommon)
+
+    config: dict[str, Any] = {
+        "DEFAULT": {"tracker_metadata_cache_enabled": False},
+        "TRACKERS": {"CUSTOM": {"base_url": "https://custom.example"}},
+    }
+    manager = TrackerDataManager(config)
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="ping-override",
+        torrent_comments=[{"comment": "https://custom.example/torrents/98765"}],
+    )
+
+    await manager.ping_unit3d(meta)
+
+    assert called_with == [("CUSTOM", "https://custom.example/torrents/", "98765")]
+    assert meta.region == "USA"
+    assert meta.distributor == "Criterion"
+
+
+@pytest.mark.asyncio
 async def test_export_info_returns_in_memory_dict_without_rereading_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     folder_id = "mi-no-reread"
     (tmp_path / "tmp" / folder_id).mkdir(parents=True)
