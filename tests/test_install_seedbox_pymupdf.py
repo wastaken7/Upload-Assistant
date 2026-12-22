@@ -1,3 +1,4 @@
+# ruff: noqa: S101
 """Tests for the pymupdf -> pymupdf-lite migration in scripts/install-seedbox.sh.
 
 The real ``python``/``pip`` are replaced by a bash function that keeps the
@@ -60,12 +61,14 @@ def _run_migration(state: Path, workdir: Path) -> subprocess.CompletedProcess[st
     (state / "calls").write_text("", encoding="utf-8")
     script = "set -euo pipefail\n" + FAKE_PYTHON + _function_source("replace_full_pymupdf") + "replace_full_pymupdf\n"
     search_path = os.environ.get("PATH", os.defpath)
-    if _GIT_BASH and BASH == str(_GIT_BASH):
+    if _GIT_BASH and str(_GIT_BASH) == BASH:
         search_path = os.pathsep.join([str(_GIT_BASH.parent.parent / "usr" / "bin"), search_path])
-    return subprocess.run(
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "PATHEXT") if key in os.environ}
+    env.update({"STATE": state.as_posix(), "PATH": search_path})
+    return subprocess.run(  # noqa: S603
         [BASH, "-c", script],
         cwd=workdir,
-        env={"STATE": state.as_posix(), "PATH": search_path},
+        env=env,
         capture_output=True,
         text=True,
         check=False,
