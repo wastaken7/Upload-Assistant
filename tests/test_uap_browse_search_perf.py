@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -835,3 +836,82 @@ def test_cached_replay_rejects_ancestor_replaced_by_link_to_other_root(browser, 
             lib.unlink()
         elif lib.is_junction():
             lib.rmdir()
+
+
+def test_desc_filter_skips_non_desc_files_without_stat_or_realpath(browser, media, monkeypatch):
+    """filter=desc must skip non-description files before realpath/stat validation."""
+    (media / "movie dir").mkdir()
+    mkv = media / "movie.mkv"
+    nfo = media / "movie.nfo"
+    txt = media / "movie.txt"
+    mkv.touch()
+    nfo.touch()
+    txt.touch()
+
+    asserted_paths: list[Path] = []
+    statted_paths: list[Path] = []
+    real_assert = webui_paths._assert_safe_resolved_path
+    real_stat = Path.stat
+
+    def track_assert(path):
+        asserted_paths.append(Path(path))
+        return real_assert(path)
+
+    def track_stat(self, *args, **kwargs):
+        statted_paths.append(self)
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(webui_paths, "_assert_safe_resolved_path", track_assert)
+    monkeypatch.setattr(Path, "stat", track_stat)
+
+    assert names(search(browser, "movie", filter="desc")) == ["movie dir", "movie.nfo", "movie.txt"]
+    assert mkv.resolve() not in {p.resolve() for p in asserted_paths}
+    assert mkv.resolve() not in {p.resolve() for p in statted_paths}
+
+
+def test_iter_records_close_does_not_block_indefinitely_on_stalled_prefetch(media, monkeypatch):
+    """Closing iter_records must not stall indefinitely on an already-running slow prefetch."""
+    for idx in range(6):
+        (media / f"Dir {idx:02d}").mkdir()
+
+    entered = threading.Event()
+    release = threading.Event()
+    submitted: list[browse_routes.Future] = []
+    real_scan_frontier = browse_routes._scan_frontier_dir
+    real_prefetch = browse_routes._prefetch
+
+    def stalling_scan_frontier(path, root):
+        if Path(path).name == "Dir 01":
+            entered.set()
+            release.wait(timeout=10.0)
+        return real_scan_frontier(path, root)
+
+    def track_prefetch(stack, pending, root):
+        real_prefetch(stack, pending, root)
+        submitted.extend(value for value in pending.values() if isinstance(value, browse_routes.Future))
+
+    monkeypatch.setattr(browse_routes, "_scan_frontier_dir", stalling_scan_frontier)
+    monkeypatch.setattr(browse_routes, "_prefetch", track_prefetch)
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DEPTH", 4)
+    monkeypatch.setattr(browse_routes, "_SEARCH_PREFETCH_DRAIN_TIMEOUT_SECONDS", 0.05)
+
+    root = str(media.resolve())
+    index = browse_routes._get_search_index(root, Path(root).stat().st_mtime_ns)
+    pending: dict = {}
+    records = index.iter_records(lambda: True, pending)
+    try:
+        next(records)
+        next(records)
+        assert entered.wait(timeout=2.0), "Prefetch worker never reached stalled directory"
+
+        start = time.monotonic()
+        records.close()
+        elapsed = time.monotonic() - start
+
+        assert pending == {}
+        assert elapsed < 1.0, f"iter_records.close() stalled for {elapsed:.2f}s"
+    finally:
+        release.set()
+        for future in submitted:
+            if not future.cancelled():
+                future.result(timeout=5.0)

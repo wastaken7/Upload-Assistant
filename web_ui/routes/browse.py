@@ -34,6 +34,9 @@ _SEARCH_INDEX_MAX_ROOTS = 16
 # Upcoming folders are listed concurrently while results are still filling.
 _SEARCH_PREFETCH_WORKERS = 4
 _SEARCH_PREFETCH_DEPTH = 8
+# Briefly drain already-running prefetches when closing an iterator so fast
+# local scans settle without letting a slow/stalled share block HTTP responses.
+_SEARCH_PREFETCH_DRAIN_TIMEOUT_SECONDS = 0.05
 
 
 class _DirRecord(NamedTuple):
@@ -335,8 +338,8 @@ def _discard_pending(pending: _Pending, *, orphaned: list[Future[_PrefetchResult
         orphaned.clear()
     running.extend(value for value in list(pending.values()) if isinstance(value, Future) and not value.cancel())
     pending.clear()
-    if drain and running:
-        wait(running)
+    if drain and running and _SEARCH_PREFETCH_DRAIN_TIMEOUT_SECONDS > 0:
+        wait(running, timeout=_SEARCH_PREFETCH_DRAIN_TIMEOUT_SECONDS)
 
 
 def _push_children(stack: list[str], record: _DirRecord) -> None:
@@ -802,6 +805,8 @@ def browse_search():
                             if not was_dir and len(files) >= max_results:
                                 break
                             if not name_matches(name):
+                                continue
+                            if not was_dir and file_filter == "desc" and Path(name).suffix.lower() not in SUPPORTED_DESC_EXTS:
                                 continue
                             if _is_dir_blocked(dir_path, blocked_dirs):
                                 _drop_search_index(index)
