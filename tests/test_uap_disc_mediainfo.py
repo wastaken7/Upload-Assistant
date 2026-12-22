@@ -118,7 +118,7 @@ async def test_auto_capture_dvd_menus_probes_menu_vobs_concurrently_in_determini
     max_in_flight = 0
     seen_order: list[str] = []
 
-    def fake_parse(path: Path) -> SimpleNamespace:
+    def fake_parse(_path: Path) -> SimpleNamespace:
         nonlocal in_flight, max_in_flight
         with lock:
             in_flight += 1
