@@ -1,11 +1,14 @@
 import asyncio
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from torf import Torrent
 
+from src.get_tracker_data import TrackerDataManager
 from src.meta import Meta
 from src.trackers.common import Common, reset_unit3d_info_hash_cache
 from src.trackers.UNIT3D import UNIT3D, ParamsList
@@ -74,7 +77,7 @@ def test_known_hash_metadata_lookup(monkeypatch: pytest.MonkeyPatch, probe: str 
         prompt.assert_awaited_once()
 
 
-@pytest.mark.parametrize("probe", ["ignored", "hidden", 400, 404, 405, 422, 500])
+@pytest.mark.parametrize("probe", ["ignored", "hidden", 400, 404, 405, 422, 501])
 def test_unsupported_info_hash_cached_per_tracker(monkeypatch: pytest.MonkeyPatch, probe: str | int) -> None:
     calls: list[httpx.Request] = []
     fallback = {"tmdb_id": 100, "name": TITLE}
@@ -117,7 +120,7 @@ def test_unsupported_info_hash_cached_per_tracker(monkeypatch: pytest.MonkeyPatc
     assert "info_hash" in calls[0].url.params and "file_name" in calls[1].url.params  # noqa: S101
 
 
-@pytest.mark.parametrize("probe", ["empty", "invalid JSON", 429])
+@pytest.mark.parametrize("probe", ["empty", "invalid JSON", 429, 500])
 def test_transient_info_hash_probe_not_cached(monkeypatch: pytest.MonkeyPatch, probe: str | int) -> None:
     calls: list[httpx.Request] = []
     fallback = {"tmdb_id": 100, "name": TITLE}
@@ -149,7 +152,7 @@ def test_transient_info_hash_probe_not_cached(monkeypatch: pytest.MonkeyPatch, p
 
 @pytest.mark.parametrize("status_code", [401, 403])
 @pytest.mark.parametrize("body", [{"message": "Unauthenticated."}, None])
-def test_info_hash_probe_auth_error_observes_response(
+def test_info_hash_probe_auth_error_aborts_without_fallback(
     monkeypatch: pytest.MonkeyPatch,
     status_code: int,
     body: dict[str, str] | None,
@@ -176,15 +179,152 @@ def test_info_hash_probe_auth_error_observes_response(
     assert len(calls) == 1 and result[0] is None  # noqa: S101
     assert "info_hash" in calls[0].url.params  # noqa: S101
     prompt.assert_not_awaited()
-    observe.assert_called_once()
-    observed_config, observed_meta, observed_tracker, observed_response, observed_payload = observe.call_args.args
-    assert observed_config is CONFIG and observed_meta is meta and observed_tracker == "AITHER"  # noqa: S101
-    assert observed_response.status_code == status_code and observed_payload == body  # noqa: S101
+    observe.assert_not_called()
 
     calls.clear()
     retry = asyncio.run(common.unit3d_torrent_info("AITHER", DETAIL_URL, SEARCH_URL, meta, file_name=f"{TITLE}.mkv"))
     assert len(calls) == 1 and retry[0] is None  # noqa: S101
     assert "info_hash" in calls[0].url.params  # noqa: S101
+
+
+def test_exact_hash_preserves_top_level_payload_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    top_level_meta = {"api_key": {"expires_at": "2027-01-01T00:00:00+00:00"}, "links": {"self": SEARCH_URL}}
+    matched_row = {"id": "2", "attributes": {"tmdb_id": 200, "name": TITLE, "info_hash": SOURCE_HASH}}
+    other_row = {"id": "1", "attributes": {"tmdb_id": 100, "name": TITLE, "info_hash": "f" * 40}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "info_hash" in request.url.params  # noqa: S101
+        return httpx.Response(200, json={**top_level_meta, "data": [other_row, matched_row]})
+
+    mock_http(monkeypatch, handler)
+    observe = Mock()
+    monkeypatch.setattr("src.trackers.common.observe_tracker_response", observe)
+    common = Common(CONFIG)
+    monkeypatch.setattr(common, "prompt_user_for_id_selection", AsyncMock(return_value=True))
+    meta = Meta()
+    meta["torrenthash"] = SOURCE_HASH
+
+    result = asyncio.run(common.unit3d_torrent_info("AITHER", DETAIL_URL, SEARCH_URL, meta, file_name=f"{TITLE}.mkv"))
+
+    assert result[0] == 200  # noqa: S101
+    observe.assert_called_once()
+    observed_payload = observe.call_args.args[4]
+    assert observed_payload == {**top_level_meta, "data": [matched_row]}  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    ("meta_extra", "tracker", "expect_probe"),
+    [
+        ({"source_tracker": "AITHER"}, "AITHER", True),
+        ({"source_tracker": "AITHER"}, "BLU", False),
+        ({"source_tracker": "BLU"}, "BLUTOPIA", True),
+        ({"torrent_comments": [{"hash": SOURCE_HASH, "comment": "https://aither.cc/torrents/42"}]}, "AITHER", True),
+        ({"torrent_comments": [{"hash": SOURCE_HASH, "comment": "https://aither.cc/torrents/42"}]}, "BLU", False),
+        ({"torrent_comments": [{"hash": SOURCE_HASH, "trackers": "https://aither.cc/announce/secret"}]}, "AITHER", True),
+        ({"torrent_comments": [{"hash": SOURCE_HASH, "trackers": "https://aither.cc/announce/secret"}]}, "BLU", False),
+        ({"torrent_comments": [{"hash": SOURCE_HASH, "comment": "https://www.imdb.com/title/tt1234567/"}]}, "BLU", True),
+        ({"torrent_comments": [{"hash": "f" * 40, "comment": "https://aither.cc/torrents/42"}]}, "BLU", True),
+    ],
+)
+def test_torrenthash_probe_respects_source_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+    meta_extra: dict[str, Any],
+    tracker: str,
+    expect_probe: bool,
+) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if "info_hash" in request.url.params:
+            return httpx.Response(200, json={"data": [{"attributes": {"tmdb_id": 200, "name": TITLE, "info_hash": SOURCE_HASH}}]})
+        return httpx.Response(200, json={"data": [{"attributes": {"tmdb_id": 100, "name": TITLE}}]})
+
+    mock_http(monkeypatch, handler)
+    config = {
+        "DEFAULT": {},
+        "TRACKERS": {
+            "AITHER": {"api_key": "test-key"},
+            "BLU": {"api_key": "blu-key"},
+            "BLUTOPIA": {"api_key": "blu-key"},
+        },
+    }
+    common = Common(config)
+    monkeypatch.setattr(common, "prompt_user_for_id_selection", AsyncMock(return_value=True))
+    meta = Meta()
+    meta["torrenthash"] = SOURCE_HASH
+    for key, value in meta_extra.items():
+        meta[key] = value
+
+    result = asyncio.run(common.unit3d_torrent_info(tracker, DETAIL_URL, SEARCH_URL, meta, file_name=f"{TITLE}.mkv"))
+
+    assert len(calls) == 1  # noqa: S101
+    if expect_probe:
+        assert "info_hash" in calls[0].url.params and result[0] == 200  # noqa: S101
+    else:
+        assert "file_name" in calls[0].url.params and "info_hash" not in calls[0].url.params and result[0] == 100  # noqa: S101
+
+
+def test_torrenthash_probe_checks_reuse_torrent_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    media = tmp_path / f"{TITLE}.mkv"
+    media.write_bytes(b"sample-video-bytes")
+    torrent = Torrent(path=media, trackers=["https://aither.cc/announce/passkey"], private=True, source="Aither")
+    torrent.generate()
+    torrent_path = tmp_path / f"{torrent.infohash}.torrent"
+    torrent.write(torrent_path)
+
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if "info_hash" in request.url.params:
+            return httpx.Response(200, json={"data": [{"attributes": {"tmdb_id": 200, "name": TITLE, "info_hash": torrent.infohash}}]})
+        return httpx.Response(200, json={"data": [{"attributes": {"tmdb_id": 100, "name": TITLE}}]})
+
+    mock_http(monkeypatch, handler)
+    common = Common(CONFIG)
+    monkeypatch.setattr(common, "prompt_user_for_id_selection", AsyncMock(return_value=True))
+    meta = Meta(reuse_torrent_path=str(torrent_path))
+    meta["torrenthash"] = torrent.infohash
+
+    blu_result = asyncio.run(common.unit3d_torrent_info("BLU", DETAIL_URL, SEARCH_URL, meta, file_name=f"{TITLE}.mkv"))
+    assert len(calls) == 1 and "file_name" in calls[0].url.params and blu_result[0] == 100  # noqa: S101
+
+    calls.clear()
+    aither_result = asyncio.run(common.unit3d_torrent_info("AITHER", DETAIL_URL, SEARCH_URL, meta, file_name=f"{TITLE}.mkv"))
+    assert len(calls) == 1 and "info_hash" in calls[0].url.params and aither_result[0] == 200  # noqa: S101
+
+
+def test_get_tracker_data_skips_foreign_torrenthash_probes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[tuple[str, httpx.QueryParams]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.host or "", request.url.params))
+        if request.url.host == "blutopia.cc" and "info_hash" in request.url.params:
+            return httpx.Response(200, json={"data": [{"attributes": {"tmdb_id": 300, "name": TITLE, "info_hash": SOURCE_HASH}}]})
+        return httpx.Response(200, json={"data": []})
+
+    mock_http(monkeypatch, handler)
+    config: dict[str, Any] = {
+        "DEFAULT": {"tracker_comment_only": False},
+        "TRACKERS": {
+            "AITHER": {"api_key": "aither-key", "useAPI": True},
+            "BLUTOPIA": {"api_key": "blu-key", "useAPI": True},
+        },
+    }
+    monkeypatch.setattr(Common, "prompt_user_for_id_selection", AsyncMock(return_value=True))
+    manager = TrackerDataManager(config)
+    meta = Meta(base_dir=str(tmp_path), category="MOVIE", unattended=True, tracker_description_mode="ids")
+    meta["torrenthash"] = SOURCE_HASH
+    meta.torrent_comments = [{"hash": SOURCE_HASH, "trackers": "https://blutopia.cc/announce/passkey"}]
+
+    updated = asyncio.run(manager.get_tracker_data("", meta, search_term=f"{TITLE}.mkv", search_file_folder="file", cat="MOVIE"))
+
+    assert updated.tmdb_id == 300 and updated.matched_tracker == "BLUTOPIA"  # noqa: S101
+    aither_calls = [params for host, params in calls if host == "aither.cc"]
+    blu_calls = [params for host, params in calls if host == "blutopia.cc"]
+    assert len(aither_calls) == 1 and "file_name" in aither_calls[0] and "info_hash" not in aither_calls[0]  # noqa: S101
+    assert len(blu_calls) == 1 and blu_calls[0].get("info_hash") == SOURCE_HASH  # noqa: S101
 
 
 @pytest.mark.parametrize(("supplied_hash", "torrent_id"), [(None, None), ("bad hash", None), (SOURCE_HASH, 9)])
