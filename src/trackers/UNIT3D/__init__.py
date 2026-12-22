@@ -294,13 +294,15 @@ class UNIT3D:
         except ValueError:
             try:
                 when = parsedate_to_datetime(value.strip())
-            except TypeError, ValueError, IndexError:
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=UTC)
+                return max(0.0, when.timestamp() - time.time())
+            except TypeError, ValueError, IndexError, OSError, OverflowError:
                 return None
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=UTC)
-            return max(0.0, when.timestamp() - time.time())
         if not math.isfinite(number) or number < 0:
             return None
+        if number > 1_000_000_000_000:  # Some trackers send X-RateLimit-Reset in milliseconds
+            number /= 1000.0
         if number > 1_000_000_000:  # Laravel sends X-RateLimit-Reset as a Unix timestamp
             return max(0.0, number - time.time())
         return number
@@ -332,16 +334,19 @@ class UNIT3D:
         """Spacing before the next detail request, adapted to the tracker's rate-limit headers."""
         response_headers = getattr(response, "headers", None) or {}
         backoff = cls._requested_wait(response)
-        capped_backoff = cls.DETAIL_FALLBACK_BACKOFF if backoff is None else min(backoff, cls.DETAIL_MAX_BACKOFF)
         if getattr(response, "status_code", None) == 429 or response_headers.get("Retry-After") is not None:
-            return capped_backoff
+            if backoff is None or backoff <= 0:
+                return cls.DETAIL_FALLBACK_BACKOFF
+            return min(backoff, cls.DETAIL_MAX_BACKOFF)
         remaining = cls._rate_limit_remaining(response)
         if remaining is None:
             return cls.DETAIL_REQUEST_SPACING  # header absent or unreadable: keep the conservative spacing
         if remaining >= cls.DETAIL_RATE_LIMIT_HEADROOM:
             return 0.0
         if remaining <= 0:
-            return capped_backoff
+            if backoff is None:
+                return cls.DETAIL_FALLBACK_BACKOFF
+            return max(cls.DETAIL_REQUEST_SPACING, min(backoff, cls.DETAIL_MAX_BACKOFF))
         return cls.DETAIL_REQUEST_SPACING
 
     async def _retry_rate_limited_detail(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], error: Exception) -> tuple[Any, Any] | Exception | None:
@@ -352,7 +357,7 @@ class UNIT3D:
         if not isinstance(error, httpx.HTTPStatusError) or error.response.status_code != 429:
             return None
         wait = self._requested_wait(error.response)
-        wait = self.DETAIL_FALLBACK_BACKOFF if wait is None else wait
+        wait = self.DETAIL_FALLBACK_BACKOFF if wait is None or wait <= 0 else wait
         if wait > self.DETAIL_MAX_BACKOFF:
             return None
         logger.debug(f"{self.tracker}: rate limited, retrying torrent detail in {wait:.1f}s")

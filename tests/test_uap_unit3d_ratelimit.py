@@ -315,3 +315,81 @@ def test_non_429_error_with_exhausted_remaining_and_short_reset_waits_and_contin
 )
 def test_header_seconds_parsing(value: str | None, expected: float | None) -> None:
     assert UNIT3D._header_seconds(value) == expected  # noqa: S101
+
+
+def test_pre_1970_http_date_retry_after_does_not_crash_and_uses_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    old_date = "Wed, 01 Jan 1969 00:00:00 GMT"
+    assert UNIT3D._header_seconds(old_date) in (None, 0.0)  # noqa: S101
+
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        attempts.append(torrent_id)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": old_date})
+        return httpx.Response(200, json=detail_payload(torrent_id))
+
+    items = entries(1)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "1"]  # noqa: S101
+    assert sleeps == [UNIT3D.DETAIL_FALLBACK_BACKOFF]  # noqa: S101
+    assert items[0]["media_info"] == "Video\nFormat : AVC (1)"  # noqa: S101
+
+
+def test_clock_skew_past_reset_on_remaining_zero_clamps_to_spacing(monkeypatch: pytest.MonkeyPatch) -> None:
+    past_reset = str(int(time.time()) - 5)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        if torrent_id == "1":
+            return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": past_reset})
+        return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "50"})
+
+    items = entries(2)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "2"]  # noqa: S101
+    assert sleeps == [UNIT3D.DETAIL_REQUEST_SPACING]  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({"Retry-After": format_datetime(datetime.now(UTC) - timedelta(seconds=5), usegmt=True)}, id="past-http-date"),
+        pytest.param({"X-RateLimit-Reset": str(int(time.time()) - 5)}, id="past-epoch-reset"),
+    ],
+)
+def test_clock_skew_past_wait_on_429_uses_fallback_backoff(monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]) -> None:
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        attempts.append(torrent_id)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers=headers)
+        return httpx.Response(200, json=detail_payload(torrent_id))
+
+    items = entries(1)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "1"]  # noqa: S101
+    assert sleeps == [UNIT3D.DETAIL_FALLBACK_BACKOFF]  # noqa: S101
+    assert UNIT3D._detail_request_delay(httpx.Response(429, headers=headers)) == UNIT3D.DETAIL_FALLBACK_BACKOFF  # noqa: S101
+
+
+def test_millisecond_epoch_reset_is_parsed_in_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1_800_000_000.0
+    monkeypatch.setattr("src.trackers.UNIT3D.time.time", lambda: now)
+
+    short_ms = str(int((now + 4) * 1000))
+    assert UNIT3D._header_seconds(short_ms) == pytest.approx(4.0)  # noqa: S101
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        torrent_id = request.url.path.rsplit("/", 1)[1]
+        if torrent_id == "1":
+            return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": short_ms})
+        return httpx.Response(200, json=detail_payload(torrent_id), headers={"X-RateLimit-Remaining": "50"})
+
+    items = entries(2)
+    sleeps, calls = run_fill(monkeypatch, handler, items)
+    assert calls == ["1", "2"]  # noqa: S101
+    assert sleeps == [pytest.approx(4.0)]  # noqa: S101
