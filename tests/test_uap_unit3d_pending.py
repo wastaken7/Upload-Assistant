@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from src.meta import Meta
-from src.trackers import UNIT3D as unit3d_module
+from src.trackers.UNIT3D import clear_unsupported_pending_cache
 from src.trackers.UNIT3D.aither import Aither
 from src.trackers.UNIT3D.capybarabr import CapybaraBR
 
@@ -44,11 +44,12 @@ PENDING_DATA = [
 
 
 class FakeClient:
-    """Mocked httpx.AsyncClient: per-URL delay, status, payload or exception; tracks concurrency."""
+    """Mocked httpx.AsyncClient: per-URL barrier, status, payload or exception; tracks concurrency."""
 
-    def __init__(self, routes: dict[str, Any], delay: float = 0.0) -> None:
+    def __init__(self, routes: dict[str, Any], barrier_count: int = 0) -> None:
         self.routes = routes
-        self.delay = delay
+        self.barrier_count = barrier_count
+        self._barrier: asyncio.Event | None = None
         self.calls: list[str] = []
         self.in_flight = 0
         self.max_in_flight = 0
@@ -65,11 +66,17 @@ class FakeClient:
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
         try:
-            await asyncio.sleep(self.delay)
+            if self.barrier_count > 1:
+                if self._barrier is None:
+                    self._barrier = asyncio.Event()
+                if self.in_flight >= self.barrier_count:
+                    self._barrier.set()
+                else:
+                    await asyncio.wait_for(self._barrier.wait(), timeout=2.0)
         finally:
             self.in_flight -= 1
         route = self.routes[url]
-        if isinstance(route, Exception):
+        if isinstance(route, BaseException):
             raise route
         status, payload = route
         return httpx.Response(status, json=payload, request=httpx.Request("GET", url))
@@ -77,9 +84,9 @@ class FakeClient:
 
 @pytest.fixture(autouse=True)
 def _clear_cache() -> Iterator[None]:
-    unit3d_module.clear_unsupported_pending_cache()
+    clear_unsupported_pending_cache()
     yield
-    unit3d_module.clear_unsupported_pending_cache()
+    clear_unsupported_pending_cache()
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, client: FakeClient) -> None:
@@ -100,7 +107,7 @@ def _routes(tracker: CapybaraBR, pending: Any) -> dict[str, Any]:
 
 def test_search_and_pending_fetch_concurrently_and_keep_order(monkeypatch: pytest.MonkeyPatch) -> None:
     tracker = _tracker()
-    client = FakeClient(_routes(tracker, (200, {"data": PENDING_DATA})), delay=0.05)
+    client = FakeClient(_routes(tracker, (200, {"data": PENDING_DATA})), barrier_count=2)
     _install(monkeypatch, client)
 
     dupes = asyncio.run(tracker.search_existing(_meta()))
@@ -160,7 +167,7 @@ def test_unsupported_pending_status_is_cached_for_session(monkeypatch: pytest.Mo
     assert [d["id"] for d in second] == ["1", "2"]  # noqa: S101
     assert client.calls == [tracker.search_url, tracker.pending_url, tracker.search_url]  # noqa: S101
 
-    unit3d_module.clear_unsupported_pending_cache()
+    clear_unsupported_pending_cache()
     asyncio.run(tracker.search_existing(_meta()))
     assert client.calls[-2:] == [tracker.search_url, tracker.pending_url]  # noqa: S101
 
@@ -203,3 +210,27 @@ def test_nullable_file_list_keeps_a_valid_pending_match(monkeypatch: pytest.Monk
 
     assert [dupe["id"] for dupe in dupes] == ["1", "2", "9"]  # noqa: S101
     assert dupes[-1]["files"] == []  # noqa: S101
+
+
+def test_fatal_base_exception_on_pending_is_not_swallowed_by_search_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker = _tracker()
+    routes = {
+        tracker.search_url: httpx.ConnectTimeout("search failed"),
+        tracker.pending_url: asyncio.CancelledError(),
+    }
+    _install(monkeypatch, FakeClient(routes))
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tracker.search_existing(_meta()))
+
+
+def test_single_pending_url_error_is_caught_by_warning_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker = _tracker()
+
+    async def pending_only(_meta: Meta, request_params: Any) -> list[tuple[str, Any, bool]]:
+        return [(tracker.pending_url, request_params, True)]
+
+    monkeypatch.setattr(tracker, "get_search_urls", pending_only)
+    _install(monkeypatch, FakeClient({tracker.pending_url: httpx.ConnectTimeout("pending timed out")}))
+
+    assert asyncio.run(tracker.search_existing(_meta())) == []  # noqa: S101

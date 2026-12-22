@@ -171,7 +171,7 @@ class UNIT3D:
             for url, params, check_pending in urls_to_check:
                 logger.debug(f"{self.tracker}: Searching URL: {url} with params: {params} (pending={check_pending})")
             responses: list[httpx.Response | BaseException]
-            if len(urls_to_check) == 1:
+            if len(urls_to_check) == 1 and not urls_to_check[0][2]:
                 url, params, _ = urls_to_check[0]
                 responses = [await client.get(url=url, headers=headers, params=params)]
             else:
@@ -180,6 +180,9 @@ class UNIT3D:
                     *(client.get(url=url, headers=headers, params=params) for url, params, _ in urls_to_check),
                     return_exceptions=True,
                 )
+                for outcome in responses:
+                    if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                        raise outcome
 
             for (url, params, check_pending), outcome in zip(urls_to_check, responses, strict=True):
                 if isinstance(outcome, BaseException):
