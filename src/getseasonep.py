@@ -326,6 +326,7 @@ class SeasonEpisodeManager:
 
     async def check_season_pack_completeness(self, meta: Meta) -> None:
         meta.season_pack_incomplete = False
+        meta.season_pack_missing_episodes = []
         completeness = cast(Mapping[str, Any], await self.check_season_pack_detail(meta))
         for season in completeness.get("tvdb_unverified_seasons", []):
             logger.warning(
@@ -356,6 +357,7 @@ class SeasonEpisodeManager:
             page_start = 0
             if unattended:
                 if missing_list:
+                    meta.season_pack_missing_episodes = missing_list
                     logger.info("[yellow]Unattended mode: continuing without confirmation; no INCOMPLETE marker was added.")
                 else:
                     logger.info("[yellow]Unattended mode: continuing despite unexpected episode numbers (no confirmation).")
@@ -412,6 +414,7 @@ class SeasonEpisodeManager:
                 response = (response or "").strip().lower()
                 if response in ("y", "yes"):
                     meta.season_pack_incomplete = bool(missing_list)
+                    meta.season_pack_missing_episodes = missing_list
                 elif not missing_list or response not in ("n", "no"):
                     logger.info("[red]Aborting torrent creation")
                     sys.exit(1)

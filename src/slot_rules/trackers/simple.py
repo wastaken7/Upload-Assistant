@@ -31,10 +31,12 @@ class MTeamSlotRules(SlotRules):
 
     The same content from a different group, with a different video codec or at a
     different resolution may all be posted. A DUPE is the same content with the
-    same size; the older torrent stays.
+    same size; the older torrent stays. Once a pack is on the site, its single
+    episodes may no longer be posted.
     """
 
     TRACKER = "MTEAM"
+    PACK_CLOSES_EPISODES = True
 
     def decide(self, upload: ReleaseProfile, existing: Sequence[ReleaseProfile]) -> SlotDecision | None:
         same_size = [profile for profile in existing if upload.size and profile.size == upload.size]

@@ -4,8 +4,7 @@ from typing import Any
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.rehostimages import ImageHostPolicy
-from src.screenshot_manifest import files as manifest_files
-from src.screenshot_review import excluded_screenshot_sources
+from src.screenshot_review import gallery_screenshot_paths
 from src.temp_paths import release_temp_dir
 from src.trackers.common import Common
 from src.trackers.UNIT3D import UNIT3D, MultipartFiles
@@ -294,17 +293,11 @@ class PeerGarden(UNIT3D):
         screenshots: MultipartFiles = []
         limit = min(meta.screens, MAX_SCREENSHOTS)
         if limit > 0:
-            excluded = excluded_screenshot_sources(release_temp_dir(meta.base_dir, meta.uuid), meta.image_list)
-            paths = [path for path in manifest_files(meta.base_dir, meta.uuid, "main") if path.name not in excluded]
-            main_sources = {path.name for path in paths}
-            # Hosted replacements and additions live outside the manifest. Keep that reviewed set in the description.
-            has_hosted_edits = any(isinstance(source := image.get("source_file"), str) and source and source not in main_sources for image in meta.image_list)
-            if not has_hosted_edits:
-                for path in paths:
-                    if image := await self.get_image_file(path, max_size=MAX_SCREENSHOT_BYTES):
-                        screenshots.append(("screenshots[]", image))
-                        if len(screenshots) == limit:
-                            break
+            for path in gallery_screenshot_paths(release_temp_dir(meta.base_dir, meta.uuid), meta.image_list):
+                if image := await self.get_image_file(path, max_size=MAX_SCREENSHOT_BYTES):
+                    screenshots.append(("screenshots[]", image))
+                    if len(screenshots) == limit:
+                        break
 
         data = await self.get_data(meta, gallery=bool(screenshots))
         files = await self.get_additional_files(meta)

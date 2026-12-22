@@ -92,19 +92,19 @@ Anyone who knows a topic name on the public server can read it, so choose one th
 
 All settings are in the `DEFAULT` section of `config.py`.
 
-| Setting                      | Default             | Description                                                                         |
-| :--------------------------- | :------------------ | :---------------------------------------------------------------------------------- |
-| `notifications_enabled`      | `False`             | Turns notifications on.                                                             |
+| Setting                      | Default             | Description                                                                            |
+| :--------------------------- | :------------------ | :------------------------------------------------------------------------------------- |
+| `notifications_enabled`      | `False`             | Turns notifications on.                                                                |
 | `notification_events`        | all four events     | Events to send: `upload_success`, `upload_failed`, `dupes_found`, `waiting_for_input`. |
-| `notification_timeout`       | `10`                | Seconds allowed for each request. Invalid or zero values use 10; the maximum is 30. |
-| `notify_discord_webhook_url` | `""`                | Discord webhook URL.                                                                |
-| `notify_telegram_bot_token`  | `""`                | Telegram bot token.                                                                 |
-| `notify_telegram_chat_id`    | `""`                | Telegram chat ID.                                                                   |
-| `notify_ntfy_server`         | `"https://ntfy.sh"` | ntfy server URL.                                                                    |
-| `notify_ntfy_topic`          | `""`                | ntfy topic.                                                                         |
-| `notify_ntfy_token`          | `""`                | Optional ntfy access token.                                                         |
-| `notify_pushover_user_key`   | `""`                | Pushover user key.                                                                  |
-| `notify_pushover_app_token`  | `""`                | Pushover application API token.                                                     |
+| `notification_timeout`       | `10`                | Seconds allowed for each request. Invalid or zero values use 10; the maximum is 30.    |
+| `notify_discord_webhook_url` | `""`                | Discord webhook URL.                                                                   |
+| `notify_telegram_bot_token`  | `""`                | Telegram bot token.                                                                    |
+| `notify_telegram_chat_id`    | `""`                | Telegram chat ID.                                                                      |
+| `notify_ntfy_server`         | `"https://ntfy.sh"` | ntfy server URL.                                                                       |
+| `notify_ntfy_topic`          | `""`                | ntfy topic.                                                                            |
+| `notify_ntfy_token`          | `""`                | Optional ntfy access token.                                                            |
+| `notify_pushover_user_key`   | `""`                | Pushover user key.                                                                     |
+| `notify_pushover_app_token`  | `""`                | Pushover application API token.                                                        |
 
 A service is used only when all of its required settings are filled in. A service with only part of its settings logs a warning and is skipped.
 

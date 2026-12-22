@@ -97,6 +97,8 @@ class SlotRules:
     """Base class: subclasses set the class attributes and implement ``decide``."""
 
     TRACKER: ClassVar[str] = ""
+    # Trackers that refuse single episodes once a season pack containing them is on the site.
+    PACK_CLOSES_EPISODES: ClassVar[bool] = False
 
     def __init__(self, meta: Any = None) -> None:
         # Upload metadata, for rules that use tracker data stored during the search.

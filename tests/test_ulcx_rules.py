@@ -272,6 +272,164 @@ async def test_ulcx_allows_lossy_dts_on_1080p_and_lossless_on_2160p_encode():
 
 
 @pytest.mark.asyncio
+async def test_ulcx_concert_films_may_keep_lossless_multichannel_on_1080p_encode():
+    meta = make_ulcx_meta(type="ENCODE", keywords=["concert film"], mediainfo={"media": {"track": [DTS_HD_MA]}})
+    assert await make_ulcx().get_additional_checks(meta) is True
+
+
+DDP_512 = {"@type": "Audio", "Format": "E-AC-3", "Channels": "8", "ChannelLayout": "L R C LFE Ls Rs Tfl Tfr"}
+DDP_ATMOS = {"@type": "Audio", "Format": "E-AC-3", "Format_AdditionalFeatures": "JOC", "Channels": "6", "ChannelLayout": "L R C LFE Ls Rs"}
+
+
+@pytest.mark.asyncio
+async def test_ulcx_rejects_ddp_512_only_on_encodes():
+    tracker = make_ulcx()
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [DDP_512]}})) is False
+    original_only: dict[str, object] = {**DDP_512, "ChannelLayout": {}, "ChannelLayout_Original": DDP_512["ChannelLayout"]}
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [original_only]}})) is False
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="ENCODE", mediainfo={"media": {"track": [DDP_ATMOS]}})) is True
+    assert await tracker.get_additional_checks(make_ulcx_meta(type="WEBDL", mediainfo={"media": {"track": [DDP_512]}})) is True
+
+
+@pytest.mark.asyncio
 async def test_ulcx_truehd_from_mediainfo_needs_ac3_track():
     meta = make_ulcx_meta(type="ENCODE", resolution="2160p", video_height=2160, video_width=3840, mediainfo={"media": {"track": [TRUEHD_ATMOS]}})
     assert await make_ulcx().get_additional_checks(meta) is False
+
+
+# Encoder settings as written by FFmpeg's libx264 / libx265; only the rate-control block varies.
+X264_HEAD = (
+    "cabac=1 / ref=4 / deblock=1:-3:-3 / analyse=0x3:0x133 / me=umh / subme=10 / psy=1 / psy_rd=1.00:0.00 / mixed_ref=1 / me_range=24"
+    " / chroma_me=1 / trellis=2 / 8x8dct=1 / cqm=0 / deadzone=21,11 / fast_pskip=0 / chroma_qp_offset=-2 / threads=24 / lookahead_threads=4"
+    " / sliced_threads=0 / nr=0 / decimate=0 / interlaced=0 / bluray_compat=0 / constrained_intra=0 / bframes=8 / b_pyramid=2 / b_adapt=2"
+    " / b_bias=0 / direct=3 / weightb=1 / open_gop=0 / weightp=2 / keyint=250 / keyint_min=23 / scenecut=40 / intra_refresh=0 / rc_lookahead=40"
+)
+X264_TAIL = " / qcomp=0.60 / qpmin=0 / qpmax=69 / qpstep=4 / ip_ratio=1.40 / aq=3:0.80"
+X264_RC = {
+    "crf": " / rc=crf / mbtree=1 / crf=18.0",
+    "2pass": " / rc=2pass / mbtree=1 / bitrate=20000 / ratetol=1.0",
+    "abr": " / rc=abr / mbtree=1 / bitrate=20000 / ratetol=1.0",
+    "cbr": " / rc=cbr / mbtree=1 / bitrate=20000 / ratetol=1.0 / vbv_maxrate=20000 / vbv_bufsize=40000 / nal_hrd=none / filler=0",
+}
+X265_HEAD = (
+    "cpuid=1111039 / frame-threads=4 / numa-pools=24 / wpp / no-pmode / no-pme / no-psnr / no-ssim / log-level=2 / input-csp=1"
+    " / input-res=3840x2160 / interlace=0 / total-frames=0 / level-idc=0 / high-tier=1 / uhd-bd=0 / ref=4 / no-allow-non-conformance"
+    " / no-repeat-headers / annexb / no-aud / no-eob / no-eos / no-hrd / info / hash=0 / temporal-layers=0 / no-open-gop / min-keyint=23"
+    " / keyint=250 / gop-lookahead=0 / bframes=4 / b-adapt=2 / b-pyramid / bframe-bias=0 / rc-lookahead=40 / lookahead-slices=0 / scenecut=40"
+)
+X265_TAIL = (
+    " / ipratio=1.40 / pbratio=1.30 / aq-mode=3 / aq-strength=0.80 / cutree / zone-count=0 / no-strict-cbr / qg-size=32 / no-rc-grain"
+    " / qpmax=69 / qpmin=0 / no-const-vbv / sar=1 / overscan=0 / videoformat=5 / range=0 / colorprim=9 / transfer=16 / colormatrix=9"
+)
+X265_RC = {
+    "crf": " / rc=crf / crf=18.0 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=0",
+    "2pass": " / rc=abr / bitrate=20000 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=2",
+    "abr": " / rc=abr / bitrate=20000 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=0",
+    "cbr": " / rc=cbr / bitrate=20000 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=0 / vbv-maxrate=20000 / vbv-bufsize=40000 / vbv-init=0.9",
+}
+X26X = {
+    "x264": ("H.264", "AVC", "x264 - core 164 r3108 31e19f9", X264_HEAD, X264_RC, X264_TAIL),
+    "x265": ("HEVC", "HEVC", "x265 - 3.6+1-aa7f602f7:[Linux][GCC 13.2.0][64 bit] 10bit", X265_HEAD, X265_RC, X265_TAIL),
+}
+
+
+def x26x_settings(encoder: str, rc: str) -> str:
+    _codec, _fmt, _library, head, modes, tail = X26X[encoder]
+    return head + modes[rc] + tail
+
+
+def make_ulcx_uhd_encode_meta(encoder: str, settings: str | None, library: str | None = None, **kwargs) -> Meta:
+    codec, fmt, default_library, *_ = X26X[encoder]
+    video = {"@type": "Video", "Format": fmt, "Encoded_Library": default_library if library is None else library, "Encoded_Library_Name": encoder}
+    if library is not None:
+        video["Encoded_Library_Name"] = {}
+    video["Encoded_Library_Settings"] = {} if settings is None else settings
+    defaults = {
+        "type": "ENCODE",
+        "resolution": "2160p",
+        "video_height": 2160,
+        "video_width": 3840,
+        "uhd": "UHD",
+        "video_codec": codec,
+        "filelist": [f"Test.Movie.2160p.UHD.BluRay.{encoder}-GRP.mkv"],
+        "mediainfo": {"media": {"track": [{"@type": "General"}, video, {"@type": "Audio", "Format": "AAC", "Channels": "2", "Language": "en"}]}},
+    }
+    defaults.update(kwargs)
+    return make_ulcx_meta(**defaults)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoder", ["x264", "x265"])
+@pytest.mark.parametrize(("rc", "allowed"), [("crf", True), ("2pass", True), ("abr", False), ("cbr", False)], ids=["crf", "multi-pass", "single-pass-abr", "cbr"])
+async def test_ulcx_encode_rate_control(encoder: str, rc: str, allowed: bool):
+    meta = make_ulcx_uhd_encode_meta(encoder, x26x_settings(encoder, rc))
+    assert await make_ulcx().get_additional_checks(meta) is allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoder", ["x264", "x265"])
+async def test_ulcx_encode_rate_control_ignores_stripped_settings(encoder: str):
+    assert await make_ulcx().get_additional_checks(make_ulcx_uhd_encode_meta(encoder, None)) is True
+
+
+@pytest.mark.asyncio
+async def test_ulcx_encode_rate_control_x265_abr_without_stats_read_is_not_a_violation():
+    settings = x26x_settings("x265", "abr").replace(" / stats-write=0 / stats-read=0", "")
+    assert await make_ulcx().get_additional_checks(make_ulcx_uhd_encode_meta("x265", settings)) is True
+
+
+@pytest.mark.asyncio
+async def test_ulcx_encode_rate_control_ignores_other_encoders():
+    # Settings that would fail for x264 are ignored when the encoder is not identified as x264/x265.
+    meta = make_ulcx_uhd_encode_meta("x264", x26x_settings("x264", "abr"), library="NVIDIA NVENC")
+    assert await make_ulcx().get_additional_checks(meta) is True
+
+
+@pytest.mark.asyncio
+async def test_ulcx_encode_rate_control_identifies_encoder_from_library_alone():
+    meta = make_ulcx_uhd_encode_meta("x265", x26x_settings("x265", "cbr"), library="x265 - 3.6+1-aa7f602f7:[Linux][GCC 13.2.0][64 bit] 10bit")
+    assert await make_ulcx().get_additional_checks(meta) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release_type", ["REMUX", "WEBDL", "WEBRIP"])
+async def test_ulcx_rate_control_rule_only_applies_to_encodes(release_type: str):
+    meta = make_ulcx_uhd_encode_meta("x264", x26x_settings("x264", "abr"), type=release_type)
+    assert await make_ulcx().get_additional_checks(meta) is True
+
+
+class _PromptHelper:
+    def __init__(self) -> None:
+        self.prompted = False
+
+    async def prompt_yes_no(self, _message: str, default: bool = False) -> bool:
+        del default
+        self.prompted = True
+        return True
+
+
+@pytest.mark.asyncio
+async def test_ulcx_single_pass_encode_can_be_uploaded_anyway_when_attended(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+
+    from src import trackerstatus
+
+    monkeypatch.setattr(trackerstatus.sys, "stdin", SimpleNamespace(closed=False))
+    helper = _PromptHelper()
+    meta = make_ulcx_uhd_encode_meta("x264", x26x_settings("x264", "abr"), unattended=False)
+
+    assert await trackerstatus.TrackerStatusManager({})._run_additional_checks("ULCX", make_ulcx(), meta, helper) is True
+    assert helper.prompted is True
+
+
+@pytest.mark.asyncio
+async def test_ulcx_single_pass_encode_is_skipped_when_unattended(caplog: pytest.LogCaptureFixture):
+    from src import trackerstatus
+
+    helper = _PromptHelper()
+    meta = make_ulcx_uhd_encode_meta("x265", x26x_settings("x265", "abr"))
+
+    assert await trackerstatus.TrackerStatusManager({})._run_additional_checks("ULCX", make_ulcx(), meta, helper) is False
+    assert helper.prompted is False
+    assert meta.tracker_status["ULCX"]["status_message"]
+    assert "single-pass ABR detected" in caplog.text

@@ -221,6 +221,38 @@ async def test_completed_item_records_one_route_per_tracker_and_supports_filteri
 
 
 @pytest.mark.asyncio
+async def test_completed_item_writes_every_tracker_route_in_one_transaction(monkeypatch, tmp_path):
+    monkeypatch.setattr(stats, "_database_path", lambda _state_dir=None: tmp_path / "data" / "upload_assistant.sqlite3")
+    real_connect = stats._connect
+    connections = 0
+
+    def counting_connect(path):
+        nonlocal connections
+        connections += 1
+        return real_connect(path)
+
+    monkeypatch.setattr(stats, "_connect", counting_connect)
+    trackers = [f"FICTIONAL{number}" for number in range(20)]
+    meta = Meta(
+        category="TV",
+        resolution="1080p",
+        type="WEBDL",
+        source_size=30_000,
+        tracker_status={tracker: {"upload_success": True} if number < 5 else {"dupe": True} for number, tracker in enumerate(trackers)},
+    )
+
+    await stats.record_completed_item_stats_async(meta, dict.fromkeys(trackers, object))
+
+    assert connections == 1
+    result = stats.get_stats("all", "real", tmp_path)
+    assert result["overview"]["items_completed"] == 1
+    assert result["overview"]["uploads"] == 5
+    assert result["overview"]["duplicate_preventions"] == 15
+    assert len(result["uploads"]["by_destination"]) == 20
+    assert stats.get_stats("all", "real", tmp_path, tracker="FICTIONAL19")["overview"]["items_completed"] == 1
+
+
+@pytest.mark.asyncio
 async def test_completed_item_keeps_upload_durations_from_flow_copies(monkeypatch, tmp_path):
     monkeypatch.setattr(stats, "_database_path", lambda _state_dir=None: tmp_path / "data" / "upload_assistant.sqlite3")
 

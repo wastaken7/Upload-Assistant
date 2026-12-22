@@ -80,7 +80,8 @@ GAME_PLATFORM_IDS = {
 COMPUTER_PLATFORMS = frozenset({"PC", "MAC"})
 
 # Option names of the site's characteristics, sent by name as `attributes[type][]`. A name the site does
-# not have is refused (422), so only names from these lists are sent.
+# not have is refused (422), so only names from these lists are sent. The types are the API's search
+# names, not the web form's: `languages` and `source`, where the form says `language` and `resolution`.
 VIDEO_GENRES = (
     "Animação",
     "Anime",
@@ -583,7 +584,7 @@ class AmigosShare:
             return (path.name, await cover_file.read(), IMAGE_TYPES[path.suffix.casefold()])
 
     def signature(self, meta: Meta) -> str:
-        return f"[center][url=https://github.com/wastaken7/Upload-Assistant][size=13]Compartilhado com {meta.ua_name} {meta.current_version} (fork)[/size][/url][/center]"
+        return f"[center][url=https://github.com/wastaken7/Upload-Assistant][size=13]{meta.ua_signature}[/size][/url][/center]"
 
     async def build_description(self, meta: Meta) -> str:
         """Videos need no description of their own (rule 6.7); other categories need one in Portuguese (6.8)."""
@@ -628,7 +629,7 @@ class AmigosShare:
                 "container": await self.choose(
                     meta, "amigosshare.container", "Formato", list(dict.fromkeys(containers.values())), self.extension_options(meta, containers), multiple=True
                 ),
-                "language": await self.choose(meta, "amigosshare.language", "Idioma", LANGUAGES, self.content_languages(meta)),
+                "languages": await self.choose(meta, "amigosshare.language", "Idioma", LANGUAGES, self.content_languages(meta)),
             }
         elif meta.category == "GAME":
             if meta.igdb_id:
@@ -660,7 +661,7 @@ class AmigosShare:
                 "container": await self.choose(
                     meta, "amigosshare.container", "Extensão", ADULT_CONTAINERS, self.extension_options(meta, {f".{name.casefold()}": name for name in ADULT_CONTAINERS})
                 ),
-                "resolution": await self.choose(meta, "amigosshare.resolution", "Qualidade", ADULT_QUALITIES, self.adult_quality(meta)),
+                "source": await self.choose(meta, "amigosshare.resolution", "Qualidade", ADULT_QUALITIES, self.adult_quality(meta)),
                 "video_codec": await self.choose(meta, "amigosshare.video_codec", "Codec de vídeo", ADULT_VIDEO_CODECS, self.video_codec(meta)),
                 "audio_codec": await self.choose(meta, "amigosshare.audio_codec", "Codec de áudio", ADULT_AUDIO_CODECS, self.audio_codec(meta)),
             }
