@@ -201,7 +201,12 @@ EXACT_LINK = "https://vultu.org/torrents/9"
         ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/E02.mkv": 5}, EXACT_NAME, True, 2),
         ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/Pack/E01.mkv": 5, "Pack/Pack/E02.mkv": 5}, EXACT_NAME, True, 2),
         ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/E02.mkv": 5, "Pack/Fictional.nfo": 5}, EXACT_NAME, True, 2),
-        ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/E02.mkv": 5, "Pack/E03.mkv": 5}, EXACT_NAME, True, 2),
+        ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/E02.mkv": 5, "Pack/Sample/sample.mkv": 1}, EXACT_NAME, True, 2),
+        # The core lists only the main folder, so what sits below it changes nothing.
+        ({"E01.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/Extras/making.mkv": 9, "Pack/Sample/grp-s.mkv": 1}, EXACT_NAME, True, 1),
+        # One more episode, or one of another size, is a dupe to look at and no exact match.
+        ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/E02.mkv": 5, "Pack/E03.mkv": 5}, EXACT_NAME, True, None),
+        ({"E01.mkv": 5, "E02.mkv": 5}, {"Pack/E01.mkv": 5, "Pack/E02.mkv": 700}, EXACT_NAME, True, None),
         ({"E01.mkv": 5}, {"E01.mkv": 5}, EXACT_NAME, True, 1),
         ({"E01.mkv": 5}, {"Pack/e01.MKV": 5}, EXACT_NAME, True, 1),
         # Files of the same name in two folders are told apart by their sizes.
@@ -230,6 +235,14 @@ def test_exact_match_compares_file_names_and_sizes(
     assert (meta.file_count_match or None) == count
     if name != EXACT_NAME:
         assert dupes == []
+
+
+@pytest.mark.parametrize(("video", "count"), [(True, 1), (False, 0)])
+def test_another_folder_only_counts_outside_video(video: bool, count: int) -> None:
+    """An album lists the tracks of every disc, so one more CD is another release."""
+    release = {"files": [{"path": "Album/CD1/01.flac", "size": 5}, {"path": "Album/CD2/01.flac", "size": 13}]}
+
+    assert Vultu._comparable_files(release, {"01.flac": {5}}, video=video) == (["01.flac"], count)
 
 
 def test_disc_keeps_every_file_of_the_site(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,6 +329,9 @@ def _portuguese_tracks(*tracks: tuple[str, str, str]) -> dict[str, Any]:
         (_portuguese_tracks(("Text", "pt", "Portuguese (Portugal)")), False),
         (_portuguese_tracks(("Text", "pt", "")), True),
         (_portuguese_tracks(("Audio", "pt-PT", ""), ("Text", "pt-BR", "")), True),
+        # A track without a language says it in the title.
+        (_portuguese_tracks(("Audio", "pt-PT", ""), ("Audio", "", "Portuguese (Brazil)")), True),
+        (_portuguese_tracks(("Audio", "", "Portuguese (Portugal)")), False),
     ],
 )
 def test_a_video_needs_portuguese_audio_or_subtitles(values: dict[str, Any], expected: bool) -> None:
@@ -1263,13 +1279,13 @@ def test_music_work_reads_the_tags_picard_writes(tmp_path: Path, file_name: str,
 
 @pytest.mark.parametrize("category", ["MUSIC", "MOVIE"])
 def test_the_images_rehosted_for_the_tracker_are_sent(category: str) -> None:
-    original, rehosted = [{"raw_url": "https://img.example/original.png"}], [{"raw_url": "https://img.example/rehosted.png"}]
+    original, rehosted = [{"raw_url": "https://i.ibb.co/original.png"}], [{"raw_url": "https://i.ibb.co/rehosted.png"}]
     if category == "MUSIC":
         meta = _music_meta(spectrograms_images=original, tracker_image_collections={"VULTU": {"spectrograms_images": rehosted}})
     else:
         meta = Meta(category="MOVIE", image_list=original, tracker_image_collections={"VULTU": {"screenshots": rehosted}})
 
-    assert Vultu(CONFIG)._screenshot_urls(meta) == ["https://img.example/rehosted.png"]
+    assert Vultu(CONFIG)._screenshot_urls(meta) == ["https://i.ibb.co/rehosted.png"]
 
 
 @pytest.mark.parametrize(("tracks", "accepted"), [(None, False), ([_track(tags=TAGGED)], True)])
@@ -1485,18 +1501,20 @@ def test_music_search_keeps_retries_exact_files_type_and_join_together(tmp_path:
     assert delays == [31]
     assert [dict(request.url.params) for request in requests] == [{"work": GROUP_WORK}, {"work": GROUP_WORK}, {"name": "Fictional Band Invented Album"}]
     assert [dupe["id"] for dupe in dupes] == [9, None]
-    assert (dupes[0]["files"], dupes[0]["file_count"], dupes[0]["type"]) == (["01 Faixa.flac"], 1, "WEB-DL")
+    assert (dupes[0]["files"], dupes[0]["file_count"], dupes[0]["type"]) == (["01 Faixa.flac"], 0, "WEB-DL")
 
 
 def test_music_sends_the_spectrograms_and_no_mediainfo(tmp_path: Path) -> None:
     (tmp_path / "tmp" / "abc").mkdir(parents=True)
     (tmp_path / "tmp" / "abc" / "MEDIAINFO_CLEANPATH.txt").write_text("General\nFormat : FLAC\n", encoding="utf-8")
-    spectrograms = [{"raw_url": f"https://img.example/{index}.png"} for index in range(12)]
+    # The site refuses the whole upload for one image on a host outside its list.
+    refused = [{"raw_url": "https://img.example/0.png"}, {"raw_url": "https://notibb.co/0.png"}]
+    spectrograms = refused + [{"raw_url": f"https://i.ibb.co/{index}.png"} for index in range(12)]
     meta = _music_meta(base_dir=str(tmp_path), uuid="abc", spectrograms_images=spectrograms, image_list=[{"raw_url": "https://img.example/cover.png"}])
 
     data = asyncio.run(Vultu(CONFIG).get_data(meta, GROUP_WORK))
 
-    assert data["screenshots"] == [f"https://img.example/{index}.png" for index in range(6)]
+    assert data["screenshots"] == [f"https://i.ibb.co/{index}.png" for index in range(6)]
     assert "mediainfo" not in data
     assert data["anime"] == "false"
     assert "screenshots" not in asyncio.run(Vultu(CONFIG).get_data(_music_meta(), GROUP_WORK))
@@ -1518,7 +1536,7 @@ def test_music_upload_posts_the_album_and_the_notes_of_the_user(tmp_path: Path, 
         base_dir=str(tmp_path),
         uuid="abc",
         tag="-GRP",
-        spectrograms_images=[{"raw_url": "https://img.example/1.png"}],
+        spectrograms_images=[{"raw_url": "https://i.ibb.co/1.png"}],
         description_inline="Notas de música, com acentuação",
     )
     tracker, meta, requests = _upload_ready(tmp_path, monkeypatch, lambda _request: _uploaded(), meta)
@@ -1527,7 +1545,7 @@ def test_music_upload_posts_the_album_and_the_notes_of_the_user(tmp_path: Path, 
 
     assert _form_field(requests[0], "work") == GROUP_WORK
     assert _form_field(requests[0], "name") == f"{FLAC_NAME}-GRP"
-    assert b"https://img.example/1.png" in requests[0].content
+    assert b"https://i.ibb.co/1.png" in requests[0].content
     assert b'name="mediainfo"' not in requests[0].content
     assert (_form_field(requests[0], "notes"), _form_field(requests[0], "notes_format")) == ("Notas de música, com acentuação", "bbcode")
 

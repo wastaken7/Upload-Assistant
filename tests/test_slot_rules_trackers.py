@@ -457,6 +457,7 @@ class TestVultu:
             (f"{T}.1080p.BluRay.x264-NOGRPA", f"{T}.1080p.BDRip.x264-NOGRPB", "BDRip"),
             (f"{T}.2160p.WEB-DL.DV.HDR.H.265-NOGRPA", f"{T}.2160p.WEB-DL.HDR.H.265-NOGRPB", "WEB-DL"),
             (f"{T}.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", "WEB-DL"),
+            (f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", f"{T}.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", "WEB-DL"),
             # Same codec family: H.265 and AV1 share the place, and so do x264, H.264 and AVC.
             (f"{T}.1080p.WEB-DL.AV1-NOGRPA", f"{T}.1080p.WEB-DL.H.265-NOGRPB", "WEB-DL"),
             # No place of its own: a 720p encode is only x264, and a WEBRip only goes beside a WEB-DL.
@@ -507,6 +508,21 @@ class TestVultu:
     )
     def test_another_slot_is_free(self, upload: str, existing: str, source: str) -> None:
         assert verdict(self.rules, prof(upload), self.site(existing, source)) is ALLOW
+
+    @pytest.mark.parametrize(
+        ("values", "exact", "expected"),
+        [
+            ({}, False, REVIEW),
+            ({}, True, BLOCK),
+            # Nobody is there to answer, and the core uploads on a REVIEW when the basic check found nothing.
+            ({"unattended": True}, False, BLOCK),
+            ({"unattended": True, "unattended_confirm": True}, False, REVIEW),
+        ],
+    )
+    def test_a_newer_repack_on_the_site_only_blocks_when_nobody_can_answer(self, values: dict[str, Any], exact: bool, expected: Verdict) -> None:
+        upload = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA")
+        repack = replace(self.site(f"{T}.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", "WEB-DL"), exact=exact)
+        assert verdict(VultuSlotRules(Meta(**values)), upload, repack) is expected
 
     def test_only_the_own_codec_family_is_compared(self) -> None:
         h264 = self.site(f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL")

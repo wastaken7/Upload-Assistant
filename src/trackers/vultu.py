@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import aiofiles
 import httpx
@@ -635,11 +636,21 @@ class Vultu:
         urls: list[str] = []
         # On music this field carries the spectrograms, and only they. Either collection may have been
         # rehosted for this tracker alone, so the release-wide list is only the fallback.
-        images = get_tracker_image_collection(meta, self.tracker, "spectrograms_images" if str(meta.category).upper() == "MUSIC" else "screenshots")
+        music = str(meta.category).upper() == "MUSIC"
+        images = get_tracker_image_collection(meta, self.tracker, "spectrograms_images" if music else "screenshots")
+        refused: set[str] = set()
         for image in images:
             raw_url = image.get("raw_url") if isinstance(image, dict) else None
-            if isinstance(raw_url, str) and raw_url.startswith("https://") and raw_url not in urls:
-                urls.append(raw_url)
+            if not isinstance(raw_url, str) or not raw_url.startswith("https://") or raw_url in urls:
+                continue
+            # The core checks no host on music, and one the site does not take refuses the whole upload.
+            host = urlsplit(raw_url).hostname or ""
+            if music and not any(host == domain or host.endswith(f".{domain}") for domain in self.image_host_policy.url_host_mapping):
+                refused.add(host)
+                continue
+            urls.append(raw_url)
+        if refused:
+            logger.warning(f"{self.tracker}: [yellow]Leaving out the spectrograms on {', '.join(sorted(refused))}: Vultu does not accept this image host.[/yellow]")
         return urls[: self.max_screenshots]
 
     def _bd_summaries(self, meta: Meta) -> str:
@@ -803,8 +814,11 @@ class Vultu:
         european: list[bool] = []
         for track in cast(list[dict[str, Any]], mediainfo.get("media", {}).get("track", [])):
             language = str(track.get("Language") or "").casefold().replace("_", "-")
-            if track.get("@type") in ("Audio", "Text") and language.partition("-")[0] in ("pt", "por"):
-                european.append(language == "pt-pt" or ("-" not in language and bool(EUROPEAN_PORTUGUESE.search(str(track.get("Title") or "")))))
+            title = str(track.get("Title") or "")
+            # Without a language the title says it, as the core and the site read it.
+            portuguese = language.partition("-")[0] in ("pt", "por") if language else languages_manager.extract_language_from_title(title) == "Portuguese"
+            if track.get("@type") in ("Audio", "Text") and portuguese:
+                european.append(language == "pt-pt" or ("-" not in language and bool(EUROPEAN_PORTUGUESE.search(title))))
         return bool(european) and all(european)
 
     @staticmethod
@@ -817,16 +831,26 @@ class Vultu:
         return sizes
 
     @staticmethod
-    def _comparable_files(release: dict[str, Any], local_sizes: dict[str, set[int]]) -> list[str]:
-        """The names the core will compare with the local files, without the torrent's folders.
+    def _comparable_files(release: dict[str, Any], local_sizes: dict[str, set[int]], *, video: bool) -> tuple[list[str], int]:
+        """The names the core will compare with the local files, without the torrent's folders, and their count.
 
         One equal name and an equal count make an exact match for the core, which does not
         look at sizes, and the count only covers local videos. So a file only goes through
-        if it is the local one, by name and size. A disc has no local list to compare with.
+        if it is the local one, by name and size, and the count is 0, which matches nothing, when
+        the release has another file of the local kinds: a pack with one more episode is not the
+        same. On a video the core lists only the main folder, so Extras and Sample do not count.
+        A disc has no local list to compare with.
         """
         files = [file for file in cast(list[dict[str, Any]], release.get("files") or []) if file.get("path")]
-        names = [(PurePosixPath(str(file["path"])).name, file.get("size")) for file in files]
-        return [name for name, size in names if not local_sizes or size in local_sizes.get(name.lower(), ())]
+        paths = [(PurePosixPath(str(file["path"])), file.get("size")) for file in files]
+        if not local_sizes:
+            return [path.name for path, _ in paths], len(paths)
+        same = [path for path, size in paths if size in local_sizes.get(path.name.lower(), ())]
+        matched, folders = set(same), {path.parent for path in same}
+        kinds = {PurePosixPath(name).suffix for name in local_sizes}
+        # The core leaves the samples out of the local list.
+        others = any(path not in matched and path.suffix.lower() in kinds and "sample" not in path.name.lower() and (not video or path.parent in folders) for path, _ in paths)
+        return [path.name for path in same], 0 if others else len(same)
 
     async def _duplicate_queries(self, meta: Meta) -> list[dict[str, Any]]:
         work = await self.get_work(meta)
@@ -860,14 +884,14 @@ class Vultu:
                         name = release.get("name")
                         if not name:
                             continue
-                        files = self._comparable_files(release, local_sizes)
+                        files, file_count = self._comparable_files(release, local_sizes, video=str(meta.category).upper() in ("MOVIE", "TV"))
                         dupes.setdefault(
                             (str(name), release.get("size"), release.get("id")),
                             {
                                 "name": str(name),
                                 "size": release.get("size"),
                                 "files": files,
-                                "file_count": len(files),
+                                "file_count": file_count,
                                 "link": release.get("url"),
                                 "id": release.get("id"),
                                 "type": await self._game_platform(meta, str(name)) if game else site_release_type(str(name), release.get("source")),

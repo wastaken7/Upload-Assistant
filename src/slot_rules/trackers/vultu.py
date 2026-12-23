@@ -134,6 +134,15 @@ class VultuSlotRules(SlotRules):
         editions = [label for pattern, label in _EDITIONS if pattern.search(technical) or (three_d and label == "3D")]
         return (resolution, release_type, _dynamic_range(technical), " + ".join(editions))
 
+    def evaluate(self, upload: ReleaseProfile, existing: Sequence[ReleaseProfile]) -> SlotDecision | None:
+        decision = super().evaluate(upload, existing)
+        # Only the same release is a BLOCK: a newer REPACK already there is for the moderation to compare.
+        # An unattended run has nobody to ask, and may upload on a REVIEW, so there the BLOCK stays.
+        unattended = bool(self.meta and self.meta.unattended and not self.meta.unattended_confirm)
+        if decision and decision.verdict is Verdict.BLOCK and not unattended and not any(profile.exact for profile in existing):
+            return replace(decision, verdict=Verdict.REVIEW, why=WHY_REVIEW)
+        return decision
+
     def decide(self, upload: ReleaseProfile, existing: Sequence[ReleaseProfile]) -> SlotDecision | None:
         # The core's name leaves 3D out of encodes, and the name sent to Vultu has it.
         three_d = bool(self.meta and self.meta.three_d)
@@ -149,5 +158,5 @@ class VultuSlotRules(SlotRules):
         rivals = [profile for profile in existing if family is None or codec_family(profile) in (None, family)]
         label = " · ".join(part for part in (slot_label(key(upload)), family) if part)
 
-        # Never BLOCK: the moderation decides which one stays, so even a REPACK only asks.
+        # The moderation decides which one stays, so even a REPACK only asks.
         return self.by_slot(upload, rivals, key, label, trump=lambda _upload, _existing: (Verdict.REVIEW, WHY_REVIEW))
