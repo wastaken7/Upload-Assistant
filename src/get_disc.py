@@ -1,6 +1,5 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import itertools
-import os
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
@@ -9,6 +8,7 @@ from typing import Any, cast
 import aiofiles
 
 from bin.get_bdinfo import BDInfoBinaryManager
+from src import release_inventory
 from src.binaries import configured_binary
 from src.console import logger
 from src.discparse import DiscParse
@@ -29,7 +29,7 @@ class DiscInfoManager:
         bdinfo: Any = None
         discs: list[Disc] = []
 
-        for path, directories, _files in sorted(os.walk(base_path)):
+        for path, directories, _files in sorted(release_inventory.walk(base_path)):
             for each in directories:
                 if each.upper() == "BDMV":  # BDMVs
                     is_disc = "BDMV"

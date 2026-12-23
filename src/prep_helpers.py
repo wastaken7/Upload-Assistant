@@ -17,7 +17,7 @@ import cli_ui
 import guessit
 from torf import Torrent
 
-from src import upload_history, webui_events
+from src import release_inventory, upload_history, webui_events
 from src.bluray_com import find_bluray_url, get_bluray_releases, use_bluray_url
 from src.book_prep import AUDIOBOOK_EXTENSIONS, BOOK_EXTENSIONS, BOOK_SERVICES
 from src.cleanup import cleanup_manager
@@ -144,7 +144,7 @@ def is_xxx_video_release(path: str | Path) -> bool:
 
     if not candidate.is_dir() or not _XXX_RELEASE_MARKER_RE.search(candidate.name):
         return False
-    return any(file.is_file() and file.suffix.lower() in _VIDEO_EXTENSIONS for file in candidate.rglob("*"))
+    return release_inventory.has_regular_file(candidate, _VIDEO_EXTENSIONS)
 
 
 def _is_igdb_url(url: str) -> bool:
@@ -441,13 +441,9 @@ async def detect_disc_and_category(prep_instance: Any, meta: Meta) -> tuple[str,
             from src.audio_classifier import AUDIOBOOK_CONTAINER_EXTENSIONS, SHARED_AUDIO_EXTENSIONS
 
             audio_exts = SHARED_AUDIO_EXTENSIONS | AUDIOBOOK_CONTAINER_EXTENSIONS
-            if path_to_check.is_file() and path_to_check.suffix.lower() in audio_exts:
+            is_audio_file = path_to_check.is_file() and path_to_check.suffix.lower() in audio_exts
+            if is_audio_file or (path_to_check.is_dir() and release_inventory.has_regular_file(path_to_check, audio_exts)):
                 meta.audiobook = True
-            elif path_to_check.is_dir():
-                for item in path_to_check.rglob("*"):
-                    if item.is_file() and item.suffix.lower() in audio_exts:
-                        meta.audiobook = True
-                        break
 
     # Auto-detect audio release category (BOOK audiobook vs MUSIC) if category/manual_category is not already set and it's not a disc
     if not meta.category and not meta.manual_category and not meta.is_disc:
@@ -516,7 +512,7 @@ async def detect_disc_and_category(prep_instance: Any, meta: Meta) -> tuple[str,
                 has_books = False
                 has_audio = False
                 has_video = False
-                for _root, _, files in os.walk(path_to_check):
+                for _root, _, files in release_inventory.walk(path_to_check):
                     for file in files:
                         ext = Path(file).suffix.lower()
                         if ext in BOOK_EXTENSIONS:
@@ -589,7 +585,7 @@ async def detect_disc_and_category(prep_instance: Any, meta: Meta) -> tuple[str,
                     break
 
             if Path(path_to_check).is_dir():
-                for root, _, files in os.walk(path_to_check):
+                for root, _, files in release_inventory.walk(path_to_check):
                     for file in files:
                         file_lower = file.lower()
                         ext = Path(file_lower).suffix
@@ -784,7 +780,7 @@ async def process_media_files(prep_instance: Any, meta: Meta, videoloc: str, bdi
             meta.subtitle_files = cast(list[str], [])
             subtitle_exts = {".srt", ".sub", ".vtt", ".ssa", ".ass", ".idx"}
             if meta.isdir:
-                for root, _, files in os.walk(meta_path):
+                for root, _, files in release_inventory.walk(meta_path):
                     if any(x in root.upper() for x in ["BDMV", "VIDEO_TS", "HVDVD_TS"]):
                         continue
                     for file in files:

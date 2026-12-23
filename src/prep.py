@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 from collections.abc import Awaitable, Callable
@@ -13,12 +14,36 @@ from src.content_duration import populate_content_duration
 from src.meta import Meta
 from src.meta_file import write_meta_file
 from src.metadata_cache import set_run_disabled
+from src.release_inventory import InventoryCache
 from src.screenshot_manifest import files as manifest_files
 from src.stats import stats_collection_enabled
+from src.temp_paths import release_temp_dir
 
 console: Any = None
 
 _FRAME_OVERLAY_FORBIDDEN_TRACKERS = frozenset({"AVISTAZ", "CINEMAZ", "PRIVATEHD"})
+
+# Meta fields prepare_artwork() reads or writes. finalize_metadata() never
+# assigns any of them; only a user-args.json override (--poster, --banner,
+# --category) can, which is why override runs keep the sequential order.
+_SHARED_ARTWORK_INPUT_FIELDS = ("path", "uuid", "base_dir")
+_POSTER_ARTWORK_INPUT_FIELDS = ("explicit_poster", "artwork_url", "artwork_download_url", "artwork_path", "category")
+_BANNER_ARTWORK_INPUT_FIELDS = ("explicit_banner", "artwork_banner_url", "artwork_banner_path")
+_ARTWORK_INPUT_FIELDS = _SHARED_ARTWORK_INPUT_FIELDS + _POSTER_ARTWORK_INPUT_FIELDS + _BANNER_ARTWORK_INPUT_FIELDS
+
+
+def _artwork_fields(meta: Meta, names: tuple[str, ...]) -> tuple[Any, ...]:
+    return tuple(getattr(meta, name, None) for name in names)
+
+
+def _discard_stale_artwork_file(stale_path: str | None, *, keep_paths: set[str], expected_dir: Path) -> None:
+    if not stale_path or stale_path in keep_paths:
+        return
+    candidate = Path(stale_path)
+    if candidate.parent == expected_dir:
+        with contextlib.suppress(OSError):
+            candidate.unlink(missing_ok=True)
+
 
 try:
     import re
@@ -268,6 +293,71 @@ class Prep:
         if self.publish_preview is not None:
             self.publish_preview(str(meta.path or ""), meta.uuid)
 
+    def _artwork_can_overlap_finalize(self, meta: Meta) -> bool:
+        """Whether prepare_artwork() may run while finalize_metadata() is still working.
+
+        Artwork only needs fields settled by search_metadata(). The exception is
+        a user-args.json override, which finalize_metadata() applies and which
+        may pass --poster/--banner/--category, so those runs stay sequential.
+        """
+        user_overrides = self.config["DEFAULT"].get("user_overrides", False)
+        return not (user_overrides and not meta.no_override)
+
+    async def _finalize_metadata_and_artwork(
+        self, meta: Meta, videopath: str, bdinfo: dict[str, Any], mi: dict[str, Any] | None, filename: str, untouched_filename: str, video: str
+    ) -> None:
+        """Finalize metadata and prepare artwork, downloading artwork during the metadata lookups."""
+        if not self._artwork_can_overlap_finalize(meta):
+            await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
+            await prepare_artwork(meta)
+            return
+
+        shared_inputs = _artwork_fields(meta, _SHARED_ARTWORK_INPUT_FIELDS)
+        poster_inputs = _artwork_fields(meta, _POSTER_ARTWORK_INPUT_FIELDS)
+        banner_inputs = _artwork_fields(meta, _BANNER_ARTWORK_INPUT_FIELDS)
+        initial_artwork_path = meta.artwork_path
+        initial_artwork_banner_path = meta.artwork_banner_path
+        # Run the speculative artwork pass on a snapshot so prepare_artwork()
+        # and finalize_metadata() never race on meta.artwork_path /
+        # meta.artwork_banner_path / meta.artwork_url, and stale first-pass
+        # output paths never mask changed download URLs on retry.
+        artwork_meta = Meta({name: getattr(meta, name, None) for name in _ARTWORK_INPUT_FIELDS})
+        artwork_task = asyncio.create_task(prepare_artwork(artwork_meta))
+        try:
+            await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
+        except BaseException:
+            artwork_task.cancel()
+            with contextlib.suppress(BaseException):
+                await artwork_task
+            raise
+        await artwork_task
+
+        shared_changed = _artwork_fields(meta, _SHARED_ARTWORK_INPUT_FIELDS) != shared_inputs
+        poster_changed = shared_changed or _artwork_fields(meta, _POSTER_ARTWORK_INPUT_FIELDS) != poster_inputs
+        banner_changed = shared_changed or _artwork_fields(meta, _BANNER_ARTWORK_INPUT_FIELDS) != banner_inputs
+
+        if not poster_changed:
+            meta.artwork_path = artwork_meta.artwork_path
+            meta.artwork_url = artwork_meta.artwork_url
+        if not banner_changed:
+            meta.artwork_banner_path = artwork_meta.artwork_banner_path
+
+        if poster_changed or banner_changed:
+            # Not expected (see _ARTWORK_INPUT_FIELDS), but never keep artwork
+            # prepared from inputs that changed underneath it. Only unchanged
+            # poster/banner outputs were applied above, so changed kinds keep
+            # their pre-overlap or finalize_metadata()-assigned paths rather
+            # than reusing a stale first-pass file.
+            expected_dir = release_temp_dir(artwork_meta.base_dir, artwork_meta.uuid) / "artwork"
+            if poster_changed:
+                keep_poster = {str(p) for p in (initial_artwork_path, meta.artwork_path, meta.explicit_poster) if p}
+                _discard_stale_artwork_file(artwork_meta.artwork_path, keep_paths=keep_poster, expected_dir=expected_dir)
+            if banner_changed:
+                keep_banner = {str(p) for p in (initial_artwork_banner_path, meta.artwork_banner_path, meta.explicit_banner) if p}
+                _discard_stale_artwork_file(artwork_meta.artwork_banner_path, keep_paths=keep_banner, expected_dir=expected_dir)
+            logger.debug("[yellow]Artwork inputs changed during metadata finalization; preparing artwork again.[/yellow]")
+            await prepare_artwork(meta)
+
     async def gather_prep(self, meta: Meta, mode: str) -> Meta:
         """Collect everything known about the release before the upload: category, media info, IDs and artwork."""
         reset_release_subheader_cache()
@@ -279,8 +369,12 @@ class Prep:
         await upload_history.load_release_memory(meta)
         await self._publish_initial_webui_snapshot(meta)
 
-        # 2. Disc and Category Detection
-        videoloc, bdinfo = await prep_helpers.detect_disc_and_category(self, meta)
+        # 2. Disc and Category Detection. Disc, category, video and subtitle
+        # discovery share one scandir pass over the release instead of each
+        # walking it again (costly on network mounts).
+        release_inventory = InventoryCache()
+        with release_inventory.activate():
+            videoloc, bdinfo = await prep_helpers.detect_disc_and_category(self, meta)
         upload_history.apply_saved_ids(meta)
 
         # Music has its own release-oriented metadata pipeline.  It must not flow
@@ -304,7 +398,8 @@ class Prep:
             return meta
 
         # 3. File information and basic media processing
-        filename, untouched_filename, videopath, search_term, search_file_folder, mi, video = await prep_helpers.process_media_files(self, meta, videoloc, bdinfo)
+        with release_inventory.activate():
+            filename, untouched_filename, videopath, search_term, search_file_folder, mi, video = await prep_helpers.process_media_files(self, meta, videoloc, bdinfo)
 
         if meta.category == "XXX" and meta.screens > 0:
             _rows, _columns, max_videos = (
@@ -347,10 +442,8 @@ class Prep:
             self, meta, filename, untouched_filename, videopath, search_term, search_file_folder, use_sonarr, use_radarr, skip_tracker_descriptions, client, bdinfo, mi
         )
 
-        # 8. Set Final Metadata and tags
-        await prep_helpers.finalize_metadata(self, meta, videopath, bdinfo, mi, filename, untouched_filename, video)
-
-        await prepare_artwork(meta)
+        # 8. Set Final Metadata and tags; artwork downloads during the lookups
+        await self._finalize_metadata_and_artwork(meta, videopath, bdinfo, mi, filename, untouched_filename, video)
 
         if meta.category == "XXX":
             await self.takescreens_manager.xxx_fallback_cover(meta.filelist or [], meta.uuid, meta.base_dir, meta)
