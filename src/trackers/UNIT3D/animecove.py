@@ -201,7 +201,7 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
             return SOURCES[release_type]
         if source in ("NTSC", "PAL", "DVD", "NTSC DVD", "PAL DVD"):
             return "DVDRip" if release_type == "ENCODE" else "DVD"
-        return "BDRemux" if release_type == "REMUX" and source == "BluRay" else source
+        return "Remux" if release_type == "REMUX" and source == "BluRay" else source
 
     async def _audio(self, meta: Meta, audio: str) -> str:
         # Detects the languages when needed, and only returns a label without English audio.
