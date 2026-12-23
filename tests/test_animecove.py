@@ -95,18 +95,23 @@ SHOW = "Example Show: Second Journey"
         ({"repack": "REPACK", "uuid": "Example.Show.S01.UNCENSORED.1080p"}, f"{SHOW} S01 UNCENSORED REPACK 1080p WEB-DL JAPANESE AAC 2.0 H.264-GROUP"),
         (
             BLURAY | {"category": "MOVIE", "type": "ENCODE", "title": "Example Film", "aka": "AKA Reidai", "year": 2016, "audio": "FLAC 5.1", "video_encode": "x264"},
-            "Example Film AKA Reidai (2016) 1080p BluRay JAPANESE FLAC 5.1 H.264-GROUP",
+            "Example Film AKA Reidai (2016) 1080p BluRay JAPANESE FLAC 5.1 x264-GROUP",
         ),
         (BLURAY | {"type": "REMUX", "audio": "LPCM 2.0"}, f"{SHOW} S01 1080p BDRemux JAPANESE PCM 2.0 H.264-GROUP"),
         (
             BLURAY | {"type": "ENCODE", "audio": "FLAC 2.0", "video_codec": "HEVC", "video_encode": "x265", "bit_depth": "10"},
-            f"{SHOW} S01 1080p BluRay JAPANESE FLAC 2.0 10bit H.265-GROUP",
+            f"{SHOW} S01 1080p BluRay JAPANESE FLAC 2.0 10bit x265-GROUP",
         ),
         (
             {"resolution": "2160p", "video_codec": "HEVC", "bit_depth": "10", "hdr": "DV HDR10+"},
             f"{SHOW} S01 2160p WEB-DL JAPANESE AAC 2.0 Dolby Vision HDR10+ H.265-GROUP",
         ),
         ({"type": "ENCODE", "source": "NTSC", "resolution": "480p"}, f"{SHOW} S01 480p DVDRip JAPANESE AAC 2.0 H.264-GROUP"),
+        ({"type": "HDTV", "resolution": "1080i", "video_encode": "Hi10P x264"}, f"{SHOW} S01 1080i HDTV JAPANESE AAC 2.0 x264-GROUP"),
+        ({"webdv": True, "repack": "REPACK"}, f"{SHOW} S01 REPACK Hybrid 1080p WEB-DL JAPANESE AAC 2.0 H.264-GROUP"),
+        (BLURAY | {"type": "REMUX", "audio": "TrueHD 7.1 Atmos"}, f"{SHOW} S01 1080p BDRemux JAPANESE TrueHD 7.1 Atmos H.264-GROUP"),
+        (BLURAY | {"type": "REMUX", "audio": "DTS:X 7.1"}, f"{SHOW} S01 1080p BDRemux JAPANESE DTS-HD MA 7.1 DTS:X H.264-GROUP"),
+        (BLURAY | {"type": "REMUX", "audio": "DD EX 5.1"}, f"{SHOW} S01 1080p BDRemux JAPANESE AC3 5.1 EX H.264-GROUP"),
         ({"manual_name": "Chosen Name"}, "Chosen Name"),
     ],
 )
