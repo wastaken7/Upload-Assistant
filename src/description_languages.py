@@ -250,12 +250,12 @@ COMMON_LABELS = {
     "en": {
         "audio_languages": "Audio Language/s",
         "subtitle_languages": "Subtitle Language/s",
-        "hardcoded_subtitles": "Hardcoded Subtitle Language/s",
+        "hardcoded_subtitles": "Hardcoded Subtitle Language",
     },
     "pt-BR": {
         "audio_languages": "Idioma(s) de Áudio",
         "subtitle_languages": "Idioma(s) das Legendas",
-        "hardcoded_subtitles": "Idioma(s) das Legendas Queimadas (HC)",
+        "hardcoded_subtitles": "Legenda Queimada (HC)",
     },
 }
 

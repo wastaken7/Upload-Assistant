@@ -55,3 +55,98 @@ def test_spectrogram_filter_keeps_stereo_channels_separate_without_resampling():
 
 def test_spectrogram_filter_downmixes_surround_streams():
     assert build_spectrogram_filter(1, 6).startswith("[0:1]aformat=channel_layouts=mono,showspectrumpic=")  # noqa: S101
+
+
+def test_generate_spectrogram_uses_uncompressed_intermediate_png(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from src import audio_spectrogram
+
+    recorded_cmd: list[str] = []
+    header_calls: list[tuple[str, str]] = []
+
+    def fake_run(command, **_kwargs):
+        recorded_cmd.extend(command)
+        output_path = tmp_path / command[-1] if not audio_spectrogram.Path(command[-1]).is_absolute() else audio_spectrogram.Path(command[-1])
+        output_path.write_bytes(b"png")
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(audio_spectrogram, "configured_binary", lambda _key: "ffmpeg")
+    monkeypatch.setattr(audio_spectrogram.subprocess, "run", fake_run)
+    monkeypatch.setattr(audio_spectrogram, "_add_header", lambda _p, title, subtitle: header_calls.append((title, subtitle)))
+
+    audio_file = tmp_path / "song.flac"
+    audio_file.touch()
+    result = audio_spectrogram.generate_spectrogram(0, "Track 1", "eng", 2, audio_file, tmp_path, 60, 1, "song")
+
+    assert result == tmp_path / "spectrogram_source_01_stream_0.png"  # noqa: S101
+    idx = recorded_cmd.index("-compression_level")
+    assert recorded_cmd[idx + 1] == "0"  # noqa: S101
+    assert len(header_calls) == 1  # noqa: S101
+
+
+def test_process_audio_spectrograms_runs_parallel_bounded_and_preserves_order(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    from src import audio_spectrogram
+    from src.meta import Meta
+
+    tracks = [tmp_path / f"track_{i:02d}.flac" for i in range(1, 5)]
+    for t in tracks:
+        t.write_bytes(b"flac")
+
+    lock = threading.Lock()
+    active_probes = 0
+    max_probes = 0
+    active_renders = 0
+    max_renders = 0
+
+    def fake_get_audio_streams(file_path):
+        nonlocal active_probes, max_probes
+        with lock:
+            active_probes += 1
+            max_probes = max(max_probes, active_probes)
+        time.sleep(0.05)
+        with lock:
+            active_probes -= 1
+        return [{"index": 0, "channels": 2, "tags": {"language": "eng", "title": audio_spectrogram.Path(file_path).stem}}]
+
+    def fake_generate_spectrogram(stream_index, _label, _lang, _ch, _fp, output_dir, _dur, source_position, _name):
+        nonlocal active_renders, max_renders
+        with lock:
+            active_renders += 1
+            max_renders = max(max_renders, active_renders)
+        # Earlier sources sleep longer so out-of-order completion tests deterministic ordering.
+        time.sleep(0.03 * (5 - source_position))
+        with lock:
+            active_renders -= 1
+        out = output_dir / f"spectrogram_source_{source_position:02d}_stream_{stream_index}.png"
+        out.write_bytes(b"png")
+        return out
+
+    monkeypatch.setattr(audio_spectrogram, "get_audio_streams", fake_get_audio_streams)
+    monkeypatch.setattr(audio_spectrogram, "generate_spectrogram", fake_generate_spectrogram)
+    monkeypatch.setattr(audio_spectrogram, "_spectrogram_concurrency", lambda: 2)
+
+    meta = Meta(
+        base_dir=str(tmp_path),
+        uuid="spec-parallel-test",
+        category="MUSIC",
+        filelist=[str(t) for t in tracks],
+        unattended=True,
+    )
+    config = {"DEFAULT": {"audio_spectrogram_max_files": 12, "audio_spectrogram_duration": 10, "process_all_audio_spectrogram": True}}
+
+    generated = asyncio.run(audio_spectrogram.process_audio_spectrograms(meta, config, uploadscreens_manager=None))
+
+    expected = [
+        "spectrogram_source_01_stream_0.png",
+        "spectrogram_source_02_stream_0.png",
+        "spectrogram_source_03_stream_0.png",
+        "spectrogram_source_04_stream_0.png",
+    ]
+    assert [audio_spectrogram.Path(p).name for p in generated] == expected  # noqa: S101
+    assert 2 <= max_probes <= 2  # noqa: S101
+    assert 2 <= max_renders <= 2  # noqa: S101

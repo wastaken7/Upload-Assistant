@@ -513,9 +513,9 @@ class TestBjShare:
     def test_site_resolution_is_used_when_the_name_has_none(self) -> None:
         assert verdict(self.rules, self.upload, self.site(f"{T}.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", res="1080p")) is BLOCK
 
-    def test_internal_release_needs_review(self) -> None:
+    def test_internal_release_is_a_dupe_of_a_regular_upload(self) -> None:
         internal = self.site(f"{T}.AMZN.WEB-DL.DDP5.1.H.264-NOGRPB", res="1080p", internal=True)
-        assert verdict(self.rules, self.upload, internal) is REVIEW
+        assert verdict(self.rules, self.upload, internal) is BLOCK
 
     def test_hdr_only_at_highest_resolution(self) -> None:
         upload = replace(self.upload, codec="H265", hdr=frozenset({"HDR10"}))

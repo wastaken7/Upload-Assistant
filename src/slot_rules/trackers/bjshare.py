@@ -5,7 +5,8 @@ BJ-Share has no fixed slots. Rule 4.2.1.2 removes a release when an equivalent o
 same quality, is already on the site, so releases compete with those of the same resolution, type,
 audio version (Dual Áudio, Dublado, Legendado) and edition. On top of that:
 
-- 4.1.14: INTERNAL releases are dupes only of each other.
+- 4.1.14: an INTERNAL upload is a dupe only of other INTERNAL releases (the first one stays); a
+  regular upload is a dupe of INTERNAL releases like of any other.
 - 4.1.10.2: up to 1080p SDR, H.265 is accepted only when no H.264 is on the site or at the source.
 - 4.2.1.9: 10-bit, HDR and Dolby Vision only at the highest resolution on the site.
 - 4.2.1.14: WEBRip, BRRip, DVDRip, HDTV and similar only as rarities, and nothing below 1080p
@@ -15,7 +16,7 @@ The dub/subtitle rules (4.1.17) are checked by the BJ-Share search itself.
 """
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from src.slot_rules.base import SlotKey, SlotRules, UnknownTraitError, is_repack_of
@@ -153,33 +154,11 @@ class BjShareSlotRules(SlotRules):
             )
 
         label = f"{res} · {kind} · {upload_audio}"
-        # 4.1.14: INTERNAL releases are dupes only of each other.
+        # 4.1.14: an INTERNAL upload is a dupe only of other INTERNAL releases; any other upload
+        # competes with every release, INTERNAL ones included.
         if self.internal_upload():
             return self.by_slot(upload, [profile for profile in existing if profile.internal], key, f"{label} · INTERNAL", trump=self.equivalent, notes=h265_note)
-
-        decision = self.by_slot(upload, [profile for profile in existing if not profile.internal], key, label, trump=self.equivalent, notes=h265_note)
-        if decision.verdict is not Verdict.ALLOW:
-            return decision
-
-        upload_key = key(upload)
-        internal = [profile for profile in existing if profile.internal and self._key_or_none(key, profile) == upload_key]
-        if internal:
-            return self.decision(
-                Verdict.REVIEW,
-                "An INTERNAL release with the same resolution, type and audio is on the site.",
-                internal,
-                h265_note,
-                slot=label,
-                why="4.1.14: INTERNAL releases are dupes only of other INTERNAL releases, so staff decide whether yours is equivalent.",
-            )
-        return decision
-
-    @staticmethod
-    def _key_or_none(key: Callable[[ReleaseProfile], SlotKey], profile: ReleaseProfile) -> SlotKey | None:
-        try:
-            return key(profile)
-        except UnknownTraitError:
-            return None
+        return self.by_slot(upload, existing, key, label, trump=self.equivalent, notes=h265_note)
 
     @staticmethod
     def equivalent(upload: ReleaseProfile, existing: ReleaseProfile) -> tuple[Verdict, str]:

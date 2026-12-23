@@ -6,8 +6,6 @@ import os
 import tempfile
 from pathlib import Path
 
-import aiofiles
-
 from src.cogs.redaction import PathAwareEncoder
 from src.meta import Meta
 
@@ -28,15 +26,23 @@ async def _replace_with_retry(source: Path, destination: Path) -> None:
             await asyncio.sleep(_REPLACE_RETRY_DELAY * attempt)
 
 
+def _write_temp_snapshot(content: str, directory: Path) -> Path:
+    fd, temp_name = tempfile.mkstemp(prefix=".meta-", suffix=".json", dir=directory)
+    temp_file = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as snapshot:
+            snapshot.write(content)
+    except Exception:
+        temp_file.unlink(missing_ok=True)
+        raise
+    return temp_file
+
+
 async def write_meta_file(meta: Meta) -> None:
     meta_file = Path(meta.base_dir) / "tmp" / meta.uuid / "meta.json"
     content = json.dumps(meta.to_dict(), indent=4, cls=PathAwareEncoder)
-    fd, temp_name = tempfile.mkstemp(prefix=".meta-", suffix=".json", dir=meta_file.parent)
-    os.close(fd)
-    temp_file = Path(temp_name)
+    temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent)
     try:
-        async with aiofiles.open(temp_file, "w", encoding="utf-8") as snapshot:
-            await snapshot.write(content)
         await _replace_with_retry(temp_file, meta_file)
     finally:
         temp_file.unlink(missing_ok=True)
