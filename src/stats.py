@@ -11,8 +11,8 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from contextlib import closing
+from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import asynccontextmanager, closing
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -223,20 +223,21 @@ async def record_media_profile_async(meta: Any, *, destination: str = "") -> Non
     """Record one item's category-appropriate technical profile."""
     category = str(getattr(meta, "category", "") or "")
     size = max(0, int(getattr(meta, "source_size", 0) or 0))
-    for dimension, value in media_profile_dimensions(meta):
-        await record_event_async("media", service=dimension, operation=value, category=category, destination=destination, bytes_count=size)
-    resolution = _dimension(getattr(meta, "resolution", ""))
-    if resolution and category.upper() in {"MOVIE", "TV", "FANRES", "XXX", "SPORTS"}:
-        codec = _dimension(_video_codec_bucket(getattr(meta, "video_codec", "") or getattr(meta, "video", "")), default="Unknown")
-        profile = _dimension(_hdr_bucket(meta), default="SDR")
-        await record_event_async(
-            "media_matrix",
-            service=resolution,
-            operation=f"{codec}__{profile}",
-            category=category,
-            destination=destination,
-            bytes_count=size,
-        )
+    async with batch_stats_async():
+        for dimension, value in media_profile_dimensions(meta):
+            await record_event_async("media", service=dimension, operation=value, category=category, destination=destination, bytes_count=size)
+        resolution = _dimension(getattr(meta, "resolution", ""))
+        if resolution and category.upper() in {"MOVIE", "TV", "FANRES", "XXX", "SPORTS"}:
+            codec = _dimension(_video_codec_bucket(getattr(meta, "video_codec", "") or getattr(meta, "video", "")), default="Unknown")
+            profile = _dimension(_hdr_bucket(meta), default="SDR")
+            await record_event_async(
+                "media_matrix",
+                service=resolution,
+                operation=f"{codec}__{profile}",
+                category=category,
+                destination=destination,
+                bytes_count=size,
+            )
 
 
 async def record_release_profile_async(meta: Any, outcome: str, *, destination: str = "") -> None:
@@ -296,7 +297,14 @@ def _event_row(
     bytes_count: int = 0,
 ) -> tuple[Any, ...] | None:
     """Return the stats_daily row for one event, or None when it adds nothing."""
-    if count <= 0:
+    try:
+        int_count = int(count)
+        if int_count <= 0:
+            return None
+        rounded_duration = max(0, round(duration_ms))
+        rounded_content = max(0, round(content_seconds))
+        int_bytes = max(0, int(bytes_count))
+    except ValueError, TypeError, OverflowError:
         return None
     dimensions = (
         datetime.now(UTC).date().isoformat(),
@@ -309,10 +317,7 @@ def _event_row(
         "debug" if (mode or _mode.get()).lower() == "debug" else "real",
         _dimension(destination),
     )
-    try:
-        return (*dimensions, int(count), max(0, round(duration_ms)), max(0, round(content_seconds)), max(0, int(bytes_count)))
-    except ValueError, TypeError:
-        return None
+    return (*dimensions, int_count, rounded_duration, rounded_content, int_bytes)
 
 
 def _write_rows(rows: list[tuple[Any, ...]], state_dir: str | Path | None = None) -> None:
@@ -365,6 +370,29 @@ def record_event(
     )
     if row is not None:
         _write_rows([row], state_dir)
+
+
+@asynccontextmanager
+async def batch_stats_async(state_dir: str | Path | None = None) -> AsyncIterator[None]:
+    """Collect stats events recorded inside the block and commit them in one transaction.
+
+    Nested calls without an explicit ``state_dir`` reuse the active outer batch so
+    all events commit together once when the outermost batch exits.
+    """
+    if not _enabled:
+        yield
+        return
+    if _pending_rows.get() is not None and state_dir is None:
+        yield
+        return
+    rows: list[tuple[Any, ...]] = []
+    token = _pending_rows.set(rows)
+    try:
+        yield
+    finally:
+        _pending_rows.reset(token)
+        if rows:
+            await asyncio.to_thread(_write_rows, rows, state_dir)
 
 
 async def record_event_async(family: str, **kwargs: Any) -> None:
@@ -441,16 +469,17 @@ async def record_item_timings_async() -> None:
         _stage_started_at.clear()
         _stage_totals.clear()
         _request_matches.clear()
-    for key, (seconds, failed) in stages.items():
-        await record_event_async("stage", service=key, operation="completed", outcome="error" if failed else "success", duration_ms=seconds * 1000)
-    for (tracker, exact), count in requests.items():
-        await record_event_async(
-            "post_upload",
-            service="request_match",
-            operation="exact" if exact else "partial",
-            destination=tracker,
-            count=count,
-        )
+    async with batch_stats_async():
+        for key, (seconds, failed) in stages.items():
+            await record_event_async("stage", service=key, operation="completed", outcome="error" if failed else "success", duration_ms=seconds * 1000)
+        for (tracker, exact), count in requests.items():
+            await record_event_async(
+                "post_upload",
+                service="request_match",
+                operation="exact" if exact else "partial",
+                destination=tracker,
+                count=count,
+            )
 
 
 # Hosts of metadata providers whose requests count as external operations.
@@ -696,16 +725,8 @@ async def record_completed_item_stats_async(meta: Any, tracker_class_map: Mappin
     An item sent to many trackers yields a few hundred events, so they are
     written in one transaction rather than one commit each.
     """
-    if not _enabled:
-        return
-    rows: list[tuple[Any, ...]] = []
-    token = _pending_rows.set(rows)
-    try:
+    async with batch_stats_async():
         await _record_completed_item_events(meta, tracker_class_map)
-    finally:
-        _pending_rows.reset(token)
-        if rows:
-            await asyncio.to_thread(_write_rows, rows)
 
 
 async def _record_completed_item_events(meta: Any, tracker_class_map: Mapping[str, Any]) -> None:
