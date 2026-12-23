@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +14,16 @@ from src.slot_rules.models import Verdict
 from src.slot_rules.registry import evaluate_slots
 from src.slot_rules.trackers.seedcore import SLOT_DECISION_KEY
 from src.trackers.UNIT3D import UNIT3D
+from src.trackers.UNIT3D.api_helpers import reset_unsupported_slot_urls
 from src.trackers.UNIT3D.seedcore import SeedCore
 from src.trackersetup import TrackerSetup, tracker_class_map
+
+
+@pytest.fixture(autouse=True)
+def _reset_unsupported_slot_urls() -> Iterator[None]:
+    reset_unsupported_slot_urls()
+    yield
+    reset_unsupported_slot_urls()
 
 
 def tracker(**options: Any) -> SeedCore:
@@ -355,8 +364,9 @@ def test_a_free_slot_allows_the_upload(monkeypatch, payload):
 def test_no_answer_leaves_the_basic_dupe_check(monkeypatch, slot):
     meta = video(tmdb=558449)
 
-    search(monkeypatch, slot, meta)
+    calls = search(monkeypatch, slot, meta)
 
+    assert any(url.endswith("/check-slot") for url, _params in calls)
     assert SLOT_DECISION_KEY not in meta
     assert asyncio.run(evaluate_slots([], meta, "SEEDCORE", {"DEFAULT": {}})) is None
 

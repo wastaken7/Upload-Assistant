@@ -10,7 +10,7 @@ from typing import Any, TypeIs, cast
 import aiofiles
 import cli_ui
 
-from src import webui_events
+from src import release_inventory, webui_events
 from src.cleanup import cleanup_manager
 from src.console import logger
 from src.exportmi import mi_resolution
@@ -148,15 +148,19 @@ class VideoManager:
         """
         root = Path(videoloc)
         if not recursive:
+            cached = release_inventory.cached_regular_files(root)
+            if cached is not None:
+                return [root / name for name in cached if not name.startswith("._")]
             return [p for p in root.iterdir() if p.is_file() and not p.name.startswith("._")]
 
         def walk_error(error: OSError) -> None:
             raise error
 
         entries: list[Path] = []
-        for dirpath, dirnames, filenames in os.walk(root, onerror=walk_error):
+        # regular_only keeps the files for which Path.is_file() holds, without a stat per file.
+        for dirpath, dirnames, filenames in release_inventory.walk(root, onerror=walk_error, regular_only=True):
             dirnames[:] = [d for d in dirnames if not d.startswith("._") and d.lower() not in ("sample", "samples")]
-            entries.extend(Path(dirpath) / name for name in filenames if not name.startswith("._") and (Path(dirpath) / name).is_file())
+            entries.extend(Path(dirpath) / name for name in filenames if not name.startswith("._"))
         return entries
 
     async def get_video(self, videoloc: str, sorted_filelist: bool = False, recursive: bool = False) -> tuple[str, list[str]]:
@@ -289,8 +293,11 @@ class VideoManager:
                         mi = {}
                 dvd_mi_text = str(disc.get("vob_mi", "") or disc.get("ifo_mi", ""))
         else:
-            async with aiofiles.open(f"{base_dir}{'/' + 'tmp' + '/'}{folder_id}/MediaInfo.json", encoding="utf-8") as f:
-                mi = cast(dict[str, Any], json.loads(await f.read()))
+            if _is_str_dict(meta.mediainfo) and meta.mediainfo:
+                mi = meta.mediainfo
+            else:
+                async with aiofiles.open(f"{base_dir}{'/' + 'tmp' + '/'}{folder_id}/MediaInfo.json", encoding="utf-8") as f:
+                    mi = cast(dict[str, Any], json.loads(await f.read()))
 
         raw_tracks: object = mi.get("media", {}).get("track", []) if _is_str_dict(mi) else []
         tracks: list[Any] = raw_tracks if _is_any_list(raw_tracks) else []

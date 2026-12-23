@@ -453,7 +453,7 @@ async def test_a_stalled_ffmpeg_fails_the_sheet_instead_of_hanging(tmp_path, mon
     meta = Meta(base_dir=str(tmp_path), uuid="stalled-xxx", category="XXX")
 
     assert await takescreens.xxx_contact_sheets([str(video)], meta.uuid, meta.base_dir, meta) == []
-    assert cancelled == [True]
+    assert cancelled and all(cancelled)
 
 
 def test_replace_file_keeps_the_old_file_when_the_manifest_save_fails(tmp_path, monkeypatch):

@@ -178,6 +178,21 @@ def region_name(id_value: int | str | None, tracker: str = "") -> str:
     return reverse.get(value, "")
 
 
+@cache
+def _distributor_labels() -> dict[str, str]:
+    default = json.loads((_CATALOG_DIR / "default.json").read_text(encoding="utf-8"))
+    names = {id_value: html.unescape(label) for id_value, label in default["distributors"].items()}
+    labels = {alias.upper(): names[str(id_value)] for alias, id_value in default["aliases"].items() if str(id_value) in names}
+    labels.update({label.upper(): label for label in names.values()})
+    return labels
+
+
+def distributor_label(distributor: str | None) -> str:
+    """Distributor as the catalog spells it, e.g. CRITERION -> Criterion."""
+    name = (distributor or "").strip()
+    return _distributor_labels().get(name.upper(), name)
+
+
 def distributor_choices(tracker: str = "") -> list[tuple[str, str]]:
     """``(id, name)`` pairs of a tracker's distributors, sorted by name."""
     _, reverse = _load_distributor_maps(tracker.strip().lower() or "default")
