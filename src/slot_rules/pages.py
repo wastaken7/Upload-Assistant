@@ -46,4 +46,5 @@ RULES_PAGES: dict[str, RulesPage] = {
     "SEEDPOOL": RulesPage("https://forums.seedpool.org/t/upload-guide/17437", date(2026, 12, 2)),
     "SKIPTHECOMMERCIALS": RulesPage("https://skipthecommercials.xyz/wikis/2#coex", date(2026, 9, 24)),
     "ULCX": RulesPage("https://upload.cx/pages/12", date(2026, 11, 22)),
+    "VULTU": RulesPage("https://vultu.org/help/upload", date(2026, 12, 9)),
 }

@@ -1704,6 +1704,7 @@ async def _process_meta_screens(
                     "SKIPTHECOMMERCIALS",
                     "TORRENTHR",
                     "TVCHAOSUK",
+                    "VULTU",
                 }
 
                 # Trackers skipped at the dupe check (or declined) do not get their images rehosted.

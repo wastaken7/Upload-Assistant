@@ -3766,9 +3766,10 @@ config: dict[str, Any] = {
             "cli_alias": "VLT",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
-            # Generate a token at Settings > Upload API.
+            # Generate a token at Configurações > API.
             "api_key": "",
             "anon": True,
+            "allow_ext_subtitles": True,
         },
         "XINGYUNGEPT": {
             "cli_alias": "XYPT",
