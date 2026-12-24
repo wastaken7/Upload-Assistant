@@ -83,14 +83,27 @@ def test_seedpool_scene_without_confirmed_name_uses_original_filename():
     assert asyncio.run(_tracker().get_name(meta)) == {"name": release_name}
 
 
-@pytest.mark.parametrize("overrides", [{"is_disc": "BDMV"}, {"mal_id": 123}])
-def test_seedpool_retains_generated_names_for_discs_and_anime(overrides):
+@pytest.mark.parametrize("single_file", [False, True])
+def test_seedpool_preserves_original_names_for_anime(single_file):
+    release_name = "[Group] Fictional Show - 01 (1080p) [ABCD1234]" if single_file else "[Group] Fictional Show (01-12) (1080p) [Batch]"
+    meta = Meta(
+        category="TV",
+        mal_id=123,
+        name="Fictional Show S01 1080p WEB-DL AAC 2.0 H.264-Group",
+        basename_no_ext="Containing folder" if single_file else release_name,
+        filelist=[f"D:/TV/{release_name}.mkv"] if single_file else ["D:/TV/Show - 01.mkv", "D:/TV/Show - 02.mkv"],
+    )
+
+    assert asyncio.run(_tracker().get_name(meta)) == {"name": release_name}
+
+
+def test_seedpool_retains_generated_names_for_discs():
     meta = Meta(
         category="MOVIE",
         name="Movie 2025 1080p BluRay DDP 5.1-GROUP",
         basename_no_ext="Containing folder",
         filelist=["D:/Movies/movie.mkv"],
-        **overrides,
+        is_disc="BDMV",
     )
 
     assert asyncio.run(_tracker().get_name(meta)) == {"name": "Movie.2025.1080p.BluRay.DDP.5.1-GROUP"}
