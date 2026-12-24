@@ -161,16 +161,29 @@ class TestUlcx:
         assert verdict(self.rules, prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA")) is REVIEW
 
     def test_bitrate_shown_as_ceiling_is_compact(self) -> None:
-        # MediaInfo shows 12 040 kb/s as "12.0 Mb/s", which is still the Compact tier.
+        # MediaInfo shows 12 040 kb/s as "12.0 Mb/s", so site text and local JSON must land in the same tier.
         transparent = prof(f"{T}.1080p.BluRay.DTS.x264-NOGRPB", media_info=mediainfo(bitrate="20.0 Mb/s"))
-        for kbps in (12_040, 12_000):
+        compact_site = prof(f"{T}.1080p.BluRay.DTS.x264-NOGRPB", media_info=mediainfo(bitrate="12.0 Mb/s"))
+        for kbps in (11_999, 12_000, 12_040):
             upload = replace(prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), video_bitrate_kbps=kbps)
+            assert self.rules.tier(upload) == self.rules.tier(compact_site) == "Compact"
             assert verdict(self.rules, upload, transparent) is ALLOW
+            assert verdict(self.rules, upload, compact_site) is BLOCK
         upload = replace(prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), video_bitrate_kbps=12_050)
+        assert self.rules.tier(upload) == "Transparent"
         assert verdict(self.rules, upload, transparent) is BLOCK
-        upload_2160p = replace(prof(f"{T}.2160p.BluRay.DD5.1.x265-NOGRPA"), video_bitrate_kbps=18_049, hdr=frozenset())
-        transparent_2160p = prof(f"{T}.2160p.BluRay.DTS.x265-NOGRPB", media_info=mediainfo(bitrate="30.0 Mb/s"))
+        assert verdict(self.rules, upload, compact_site) is ALLOW
+
+        transparent_2160p = prof(f"{T}.2160p.BluRay.DTS.x265-NOGRPB", media_info=mediainfo(bitrate="30.0 Mb/s").replace("Format : AVC", "Format : HEVC"))
+        compact_2160p = prof(f"{T}.2160p.BluRay.DTS.x265-NOGRPB", media_info=mediainfo(bitrate="18.0 Mb/s").replace("Format : AVC", "Format : HEVC"))
+        upload_2160p = replace(prof(f"{T}.2160p.BluRay.DD5.1.x265-NOGRPA"), video_bitrate_kbps=18_040, hdr=frozenset())
+        assert self.rules.tier(upload_2160p) == self.rules.tier(compact_2160p) == "Compact"
         assert verdict(self.rules, upload_2160p, transparent_2160p) is ALLOW
+        assert verdict(self.rules, upload_2160p, compact_2160p) is BLOCK
+        upload_2160p_transparent = replace(upload_2160p, video_bitrate_kbps=18_050)
+        assert self.rules.tier(upload_2160p_transparent) == "Transparent"
+        assert verdict(self.rules, upload_2160p_transparent, transparent_2160p) is BLOCK
+        assert verdict(self.rules, upload_2160p_transparent, compact_2160p) is ALLOW
 
     def test_overall_bitrate_is_not_video_bitrate(self) -> None:
         mediainfo_json = {"media": {"track": [{"@type": "General", "OverallBitRate": "15000000"}, {"@type": "Video", "Format": "AVC"}]}}
@@ -183,6 +196,43 @@ class TestUlcx:
         upload = prof(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.DV.HDR.H.265-NOGRPA")
         assert verdict(self.rules, upload, prof(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.HDR10+.H.265-NOGRPB")) is ALLOW
         assert verdict(self.rules, upload, prof(f"{T}.2160p.AMZN.WEB-DL.DDP5.1.DV.HDR10+.H.265-NOGRPB")) is BLOCK
+
+    def test_internal_protection(self) -> None:
+        upload = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPA")
+        external = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPB", internal="0")
+        internal = replace(external, internal=True)
+        assert verdict(self.rules, replace(upload, internal=True), external) is ALLOW
+        assert verdict(self.rules, upload, internal) is BLOCK
+        assert verdict(self.rules, replace(upload, internal=True), internal) is REVIEW
+
+    def test_webdl_codec_only_change_needs_review(self) -> None:
+        upload = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPA")
+        same_provider = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.265-GRPB")
+        other_provider = prof(f"{T}.1080p.NF.WEB-DL.DDP5.1.H.265-GRPB")
+        assert verdict(self.rules, upload, same_provider) is REVIEW
+        assert verdict(self.rules, upload, other_provider) is ALLOW
+        assert verdict(self.rules, upload, replace(same_provider, codec=None)) is BLOCK
+
+    def test_dual_audio_requires_original_language_and_english(self) -> None:
+        upload = replace(prof(f"{T}.1080p.NF.WEB-DL.H.264-GRPA"), audio_languages=frozenset({"en", "fr"}))
+        old = replace(prof(f"{T}.1080p.NF.WEB-DL.H.264-GRPB"), audio_languages=frozenset({"en"}))
+        assert verdict(UlcxSlotRules(Meta(original_language="en")), upload, old) is BLOCK
+        assert verdict(UlcxSlotRules(Meta(original_language="ja")), upload, old) is BLOCK
+        assert verdict(UlcxSlotRules(Meta(original_language="fr")), upload, old) is ALLOW
+        assert verdict(UlcxSlotRules(Meta(original_language="", language="")), upload, old) is REVIEW
+        assert verdict(UlcxSlotRules(), upload, old) is REVIEW
+
+    def test_reissue_title_does_not_hide_proper2_newer_release_block(self) -> None:
+        upload = prof("Re-Issue.2024.1080p.BluRay.REMUX.REPACK.AVC-GRP")
+        existing = prof("Re-Issue.2024.1080p.BluRay.REMUX.PROPER2.AVC-GRP")
+        assert verdict(self.rules, upload, existing) is BLOCK
+
+    def test_unknown_competing_traits_still_require_review(self) -> None:
+        upload = prof(f"{T}.1080p.NF.WEB-DL.H.264-GRPA")
+        for old in (replace(upload, resolution=None), replace(upload, kind=None), replace(upload, provider=None)):
+            assert verdict(self.rules, upload, old) is REVIEW
+        encode = replace(prof(f"{T}.1080p.BluRay.x264-GRPA"), video_bitrate_kbps=8000)
+        assert verdict(self.rules, encode, prof(f"{T}.1080p.NF.WEBRip.x264-GRPB")) is REVIEW
 
 
 class TestLuminarr:
