@@ -2,10 +2,12 @@
 import errno
 import os
 import platform
+import re
 import shutil
 import ssl
 import time
 import traceback
+import uuid
 import xmlrpc.client  # nosec B411 - Secured with defusedxml.xmlrpc.monkey_patch() below
 from collections.abc import Callable
 from pathlib import Path
@@ -248,15 +250,18 @@ class RtorrentClientMixin:
 
         isdir = Path(path).is_dir()
         # Remote path mount
-        modified_fr = False
-        path_dir = ""
+        local_fr_path: Path | None = None
         path = str(path)
         if is_path_under(path, local_path) and os.path.normcase(local_path) != os.path.normcase(remote_path):
-            path_dir = str(Path(path).parent)
+            path_dir = Path(path).parent
             path = map_save_path(path, local_path, remote_path, trailing_slash=False)
-            shutil.copy(fr_file, f"{path_dir}/fr.torrent")
-            fr_file = f"{Path(path).parent.as_posix()}/fr.torrent"
-            modified_fr = True
+            raw_hash = str(getattr(torrent, "infohash", "") or "")
+            safe_hash = re.sub(r"[^A-Za-z0-9_-]", "", raw_hash)[:64]
+            unique_id = uuid.uuid4().hex[:8]
+            fr_filename = f"fr-{safe_hash}-{unique_id}.torrent" if safe_hash else f"fr-{unique_id}.torrent"
+            local_fr_path = path_dir / fr_filename
+            shutil.copy(fr_file, local_fr_path)
+            fr_file = f"{Path(path).parent.as_posix()}/{fr_filename}"
             logger.debug(f"[cyan]Modified fast resume file path because path mapping: {fr_file}")
         if isdir is False:
             path = Path(path).parent.as_posix()
@@ -264,24 +269,25 @@ class RtorrentClientMixin:
 
         logger.info("[bold yellow]Adding and starting torrent")
         directory_command = f"d.directory_base.set={rtorrent_quote(path)}"
-        rtorrent.load.start_verbose("", fr_file, directory_command)
-        logger.debug(f"[green]rTorrent load start for {fr_file} with {directory_command}")
-        time.sleep(1)
-        # Add labels
-        if client.get("rtorrent_label") is not None:
-            logger.debug(f"[cyan]Setting rTorrent label: {client['rtorrent_label']}")
-            rtorrent.d.custom1.set(torrent.infohash, client["rtorrent_label"])
-        if meta.rtorrent_label is not None:
-            rtorrent.d.custom1.set(torrent.infohash, meta.rtorrent_label)
-            logger.debug(f"[cyan]Setting rTorrent label from meta: {meta.rtorrent_label}")
-
-        # Delete modified fr_file location
-        if modified_fr:
-            logger.debug(f"[cyan]Removing modified fast resume file: {fr_file}")
-            try:
-                Path(f"{path_dir}/fr.torrent").unlink()
-            except OSError as e:
-                logger.debug(f"[yellow]Warning: Could not remove modified fast resume file: {e}[/yellow]")
+        try:
+            rtorrent.load.start_verbose("", fr_file, directory_command)
+            logger.debug(f"[green]rTorrent load start for {fr_file} with {directory_command}")
+            time.sleep(1)
+            # Add labels
+            if client.get("rtorrent_label") is not None:
+                logger.debug(f"[cyan]Setting rTorrent label: {client['rtorrent_label']}")
+                rtorrent.d.custom1.set(torrent.infohash, client["rtorrent_label"])
+            if meta.rtorrent_label is not None:
+                rtorrent.d.custom1.set(torrent.infohash, meta.rtorrent_label)
+                logger.debug(f"[cyan]Setting rTorrent label from meta: {meta.rtorrent_label}")
+        finally:
+            # Delete modified fr_file location
+            if local_fr_path is not None:
+                logger.debug(f"[cyan]Removing modified fast resume file: {fr_file}")
+                try:
+                    local_fr_path.unlink(missing_ok=True)
+                except OSError as e:
+                    logger.debug(f"[yellow]Warning: Could not remove modified fast resume file: {e}[/yellow]")
         logger.debug(f"[cyan]Path: {path}")
         return
 

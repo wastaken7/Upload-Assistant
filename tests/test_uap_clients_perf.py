@@ -7,12 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import bencode
 import httpx
 import pytest
 from torf import Torrent
 
 from src.clients import Clients
 from src.meta import Meta
+from src.torrent_clients.qbittorrent import qbittorrent_cached_clients, qbittorrent_locks
 from src.torrent_manifest import TorrentManifest
 
 
@@ -398,3 +400,144 @@ async def test_prefetch_qui_fallback_state_is_reused_without_reprobing(tmp_path,
     direct_init.assert_awaited_once()
     assert len(sessions) == 2 and all(session.is_closed for session in sessions)
     assert meta.reuse_torrent_client == "primary"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_mapped_rtorrent_injections_isolate_staged_fast_resume_files(tmp_path, monkeypatch):
+    local_root = tmp_path / "local"
+    release_dir = local_root / "Fictional.Release.2026"
+    release_dir.mkdir(parents=True)
+    payload = release_dir / "movie.mkv"
+    payload.write_bytes(b"fictional movie data")
+
+    torrents_dir = tmp_path / "torrents"
+    torrents_dir.mkdir()
+    torrent_paths = {}
+    for tracker, announce in (("TRACKER_A", "https://a.invalid/announce"), ("TRACKER_B", "https://b.invalid/announce")):
+        path = torrents_dir / f"[{tracker}].torrent"
+        bencode.bwrite(
+            {
+                "announce": announce,
+                "info": {
+                    "files": [{"length": payload.stat().st_size, "path": [payload.name]}],
+                    "name": release_dir.name,
+                    "piece length": 16384,
+                    "pieces": b"0" * 20,
+                },
+            },
+            str(path),
+        )
+        torrent_paths[tracker] = path
+
+    both_started = threading.Barrier(2, timeout=5)
+    first_done = threading.Event()
+    staged_remote_paths: list[str] = []
+    staged_lock = threading.Lock()
+    second_file_existed_after_first_cleanup: list[bool] = []
+
+    def start_verbose(_target, fr_file, _directory_cmd):
+        with staged_lock:
+            idx = len(staged_remote_paths)
+            staged_remote_paths.append(fr_file)
+        local_staged = local_root / Path(fr_file).name
+        assert local_staged.is_file()
+        both_started.wait()
+        if idx == 1:
+            assert first_done.wait(timeout=5)
+            # First worker already finished and unlinked its file; ours must still be intact.
+            second_file_existed_after_first_cleanup.append(local_staged.is_file())
+
+    fake_server = SimpleNamespace(load=SimpleNamespace(start_verbose=start_verbose))
+    monkeypatch.setattr("src.torrent_clients.rtorrent.xmlrpc.client.Server", lambda *_args, **_kwargs: fake_server)
+    monkeypatch.setattr("src.torrent_clients.rtorrent.time.sleep", lambda _seconds: None)
+
+    clients = Clients({})
+    client_cfg = {"linking": None, "rtorrent_label": None, "rtorrent_url": "https://rtorrent.invalid"}
+    meta = Meta(filelist=[str(payload)], path=str(release_dir))
+
+    def inject(tracker: str, infohash: str) -> None:
+        clients.rtorrent(
+            str(release_dir),
+            str(torrent_paths[tracker]),
+            SimpleNamespace(infohash=infohash),
+            meta,
+            str(local_root),
+            "/remote",
+            client_cfg,
+            tracker,
+        )
+        # Only the idx == 0 worker can return while idx == 1 waits on first_done.
+        first_done.set()
+
+    # Use one normal hash and one containing path traversal characters to verify sanitization too.
+    t1 = asyncio.to_thread(inject, "TRACKER_A", "a" * 40)
+    t2 = asyncio.to_thread(inject, "TRACKER_B", "../evil/hash?name")
+    await asyncio.gather(t1, t2)
+
+    assert len(staged_remote_paths) == 2
+    assert staged_remote_paths[0] != staged_remote_paths[1]
+    assert all(p.startswith("/remote/fr-") and p.endswith(".torrent") for p in staged_remote_paths)
+    assert all(".." not in Path(p).name and "/" not in Path(p).name for p in staged_remote_paths)
+    assert second_file_existed_after_first_cleanup == [True]
+    # Both staged fast-resume files must be cleaned up.
+    assert list(local_root.glob("fr*.torrent")) == []
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_cache_isolates_tls_verification_settings(monkeypatch):
+    qbittorrent_cached_clients.clear()
+    qbittorrent_locks.clear()
+
+    created: list[SimpleNamespace] = []
+
+    def make_client(**kwargs):
+        instance = SimpleNamespace(
+            kwargs=kwargs,
+            auth_log_in=lambda: None,
+            app_version=lambda: "5.0.0",
+        )
+        created.append(instance)
+        return instance
+
+    monkeypatch.setattr("src.torrent_clients.qbittorrent.qbittorrentapi.Client", make_client)
+
+    clients = Clients({})
+    base = {"qbit_url": "https://seedbox.invalid", "qbit_port": 443, "qbit_user": "user", "qbit_pass": "pass"}
+    insecure_cfg = {**base, "VERIFY_WEBUI_CERTIFICATE": False}
+    strict_cfg = {**base, "VERIFY_WEBUI_CERTIFICATE": True}
+    default_strict_cfg = dict(base)
+    custom_ca_cfg = {**base, "VERIFY_WEBUI_CERTIFICATE": "/etc/ssl/custom-ca.pem"}
+
+    try:
+        # Populate cache with VERIFY_WEBUI_CERTIFICATE=False first, simulating a lower-priority entry winning a race.
+        insecure_client = await clients.init_qbittorrent_client(insecure_cfg)
+        strict_client, default_strict_client, custom_ca_client = await asyncio.gather(
+            clients.init_qbittorrent_client(strict_cfg),
+            clients.init_qbittorrent_client(default_strict_cfg),
+            clients.init_qbittorrent_client(custom_ca_cfg),
+        )
+
+        assert insecure_client is not None
+        assert strict_client is not None
+        assert default_strict_client is not None
+        assert custom_ca_client is not None
+        assert strict_client is not insecure_client
+        assert strict_client.kwargs["VERIFY_WEBUI_CERTIFICATE"] is True
+        assert insecure_client.kwargs["VERIFY_WEBUI_CERTIFICATE"] is False
+        assert default_strict_client is strict_client
+        assert custom_ca_client is not strict_client
+        assert custom_ca_client is not insecure_client
+        assert custom_ca_client.kwargs["VERIFY_WEBUI_CERTIFICATE"] == "/etc/ssl/custom-ca.pem"
+        assert len(created) == 3
+
+        # Also verify API-key auth isolates VERIFY_WEBUI_CERTIFICATE.
+        api_base = {"qbit_url": "https://seedbox.invalid", "qbit_port": 443, "qbit_api_key": "secret-key"}
+        api_insecure = await clients.init_qbittorrent_client({**api_base, "VERIFY_WEBUI_CERTIFICATE": False})
+        api_strict = await clients.init_qbittorrent_client({**api_base, "VERIFY_WEBUI_CERTIFICATE": True})
+        assert api_insecure is not None and api_strict is not None
+        assert api_strict is not api_insecure
+        assert api_strict.kwargs["VERIFY_WEBUI_CERTIFICATE"] is True
+        assert api_insecure.kwargs["VERIFY_WEBUI_CERTIFICATE"] is False
+    finally:
+        qbittorrent_cached_clients.clear()
+        qbittorrent_locks.clear()

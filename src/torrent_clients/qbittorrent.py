@@ -45,8 +45,8 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
 
 
 # These have to be global variables to be shared across all instances since a new instance is made every time
-qbittorrent_cached_clients: dict[tuple[str, int, str], qbittorrentapi.Client] = {}  # Cache for qbittorrent clients that have been successfully logged into
-qbittorrent_locks: collections.defaultdict[tuple[str, int, str], asyncio.Lock] = collections.defaultdict(
+qbittorrent_cached_clients: dict[tuple[str, int, str, bool | str], qbittorrentapi.Client] = {}  # Cache for qbittorrent clients that have been successfully logged into
+qbittorrent_locks: collections.defaultdict[tuple[str, int, str, bool | str], asyncio.Lock] = collections.defaultdict(
     asyncio.Lock
 )  # Locks for qbittorrent clients to prevent concurrent logins
 
@@ -428,10 +428,12 @@ class QbittorrentClientMixin:
     async def init_qbittorrent_client(self, client: dict[str, Any]) -> qbittorrentapi.Client | None:
         # Creates and logs into a qbittorrent client, with caching to avoid redundant logins
         # If login fails, returns None
+        raw_verify = client.get("VERIFY_WEBUI_CERTIFICATE", True)
+        verify_cert: bool | str = str(raw_verify) if isinstance(raw_verify, (str, os.PathLike)) and str(raw_verify).strip() else bool(raw_verify)
         if client.get("qbit_api_key"):
-            client_key = (client["qbit_url"], client["qbit_port"], "APIKEY:" + client["qbit_api_key"])
+            client_key = (client["qbit_url"], client["qbit_port"], "APIKEY:" + client["qbit_api_key"], verify_cert)
         else:
-            client_key = (client["qbit_url"], client["qbit_port"], client.get("qbit_user", ""))
+            client_key = (client["qbit_url"], client["qbit_port"], client.get("qbit_user", ""), verify_cert)
 
         async with qbittorrent_locks[client_key]:
             # We lock to further prevent concurrent logins for the same client. If two clients try to init at the same time, if the first one succeeds, the second one can use the cached client.
@@ -444,7 +446,7 @@ class QbittorrentClientMixin:
                     host=client["qbit_url"],
                     port=client["qbit_port"],
                     api_key=client["qbit_api_key"],
-                    VERIFY_WEBUI_CERTIFICATE=client.get("VERIFY_WEBUI_CERTIFICATE", True),
+                    VERIFY_WEBUI_CERTIFICATE=verify_cert,
                     FORCE_SCHEME_FROM_HOST=True,
                 )
                 try:
@@ -464,7 +466,7 @@ class QbittorrentClientMixin:
                     port=client["qbit_port"],
                     username=client.get("qbit_user"),
                     password=client.get("qbit_pass"),
-                    VERIFY_WEBUI_CERTIFICATE=client.get("VERIFY_WEBUI_CERTIFICATE", True),
+                    VERIFY_WEBUI_CERTIFICATE=verify_cert,
                     FORCE_SCHEME_FROM_HOST=True,
                 )
                 try:

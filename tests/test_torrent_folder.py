@@ -143,3 +143,69 @@ def test_link_into_folder_symlink_follows_a_symlinked_folder(tmp_path, monkeypat
     link = link_into_folder(video, video.stem)
 
     assert link.samefile(video)
+
+
+def test_link_into_folder_accepts_concurrent_same_file_hardlink_race(tmp_path, monkeypatch):
+    video = tmp_path / "Film.2024.1080p.WEB-DL-GRP.mkv"
+    video.write_bytes(b"film")
+    real_link = os.link
+    symlink_calls = []
+
+    def racing_link(src, dst):
+        real_link(src, dst)
+        raise FileExistsError(dst)
+
+    def unexpected_symlink(self, target):
+        symlink_calls.append((self, target))
+        raise AssertionError("symlink fallback must not run after same-file FileExistsError")
+
+    monkeypatch.setattr(os, "link", racing_link)
+    monkeypatch.setattr(Path, "symlink_to", unexpected_symlink)
+
+    linked = link_into_folder(video, video.stem)
+
+    assert linked == tmp_path / video.stem / video.name
+    assert linked.samefile(video)
+    assert symlink_calls == []
+
+
+def test_link_into_folder_rejects_concurrent_different_file_hardlink_race(tmp_path, monkeypatch):
+    video = tmp_path / "Film.2024.1080p.WEB-DL-GRP.mkv"
+    video.write_bytes(b"film")
+
+    def racing_link(_src, dst):
+        Path(dst).write_bytes(b"different content")
+        raise FileExistsError(dst)
+
+    monkeypatch.setattr(os, "link", racing_link)
+
+    with pytest.raises(FileExistsError, match="already exists and is a different file"):
+        link_into_folder(video, video.stem)
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_link_into_folder_handles_concurrent_symlink_race(tmp_path, monkeypatch, same_file):
+    video = tmp_path / "Film.2024.1080p.WEB-DL-GRP.mkv"
+    video.write_bytes(b"film")
+    real_link = os.link
+
+    def refuse_hardlink(*_args):
+        raise OSError("cross-device link")
+
+    def racing_symlink(self, _target):
+        if same_file:
+            real_link(video, self)
+        else:
+            self.write_bytes(b"different content")
+        raise FileExistsError(str(self))
+
+    monkeypatch.setattr(os, "link", refuse_hardlink)
+    monkeypatch.setattr(Path, "symlink_to", racing_symlink)
+
+    if same_file:
+        linked = link_into_folder(video, video.stem)
+        assert linked == tmp_path / video.stem / video.name
+        assert linked.samefile(video)
+    else:
+        with pytest.raises(FileExistsError, match="already exists and is a different file"):
+            link_into_folder(video, video.stem)
