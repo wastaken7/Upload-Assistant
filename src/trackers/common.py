@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, TypeIs, cast
+from urllib.parse import urlparse
 
 import aiofiles
 import bencodepy
@@ -43,6 +44,15 @@ from src.usenetcreate import verify_nzb_has_password
 
 def _is_obj_list(val: object) -> TypeIs[list[object]]:
     return isinstance(val, list)
+
+
+_UNSUPPORTED_INFO_HASH_URLS: set[tuple[str, str]] = set()
+_UNSUPPORTED_INFO_HASH_STATUS_CODES: frozenset[int] = frozenset({400, 404, 405, 422, 501})
+
+
+def reset_unit3d_info_hash_cache() -> None:
+    """Clear the session cache of UNIT3D search URLs that reject or ignore info_hash."""
+    _UNSUPPORTED_INFO_HASH_URLS.clear()
 
 
 class Common:
@@ -96,6 +106,7 @@ class Common:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
         self.parser = self.MediaInfoParser()
+        self._tracker_comment_hosts: dict[str, tuple[str, ...]] | None = None
 
     def _normalize_language_token(self, language: str) -> str:
         normalized = unicodedata.normalize("NFKD", language)
@@ -684,6 +695,232 @@ class Common:
             logger.info(f"[yellow]Invalid Response from {tracker} API. Error: {e!s}[/yellow]")
             return
 
+    @staticmethod
+    def _extract_hostname(value: object) -> str | None:
+        if not isinstance(value, str):
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parsed = urlparse(cleaned if "://" in cleaned else f"//{cleaned}")
+        return parsed.hostname.lower() if parsed.hostname else None
+
+    @staticmethod
+    def _host_matches_domains(host: str, domains: tuple[str, ...]) -> bool:
+        return any(host == domain or host.endswith(f".{domain}") for domain in domains)
+
+    def _get_tracker_comment_hosts(self) -> dict[str, tuple[str, ...]]:
+        if self._tracker_comment_hosts is None:
+            from src.trackersetup import get_tracker_comment_hosts
+
+            self._tracker_comment_hosts = get_tracker_comment_hosts(self.config)
+        return self._tracker_comment_hosts
+
+    def _tracker_domains(self, tracker: str, search_url: str) -> tuple[str, ...]:
+        canonical = Meta.canonical_tracker_name(tracker)
+        domains: list[str] = []
+        if host := self._extract_hostname(search_url):
+            domains.append(host)
+        trackers_cfg = self.config.get("TRACKERS", {})
+        if isinstance(trackers_cfg, Mapping):
+            for key in (tracker, canonical):
+                tracker_cfg = trackers_cfg.get(key)
+                if isinstance(tracker_cfg, Mapping):
+                    domains.extend(host for cfg_key in ("base_url", "announce_url") if (host := self._extract_hostname(tracker_cfg.get(cfg_key))))
+        from src.trackersetup import tracker_class_map
+
+        tracker_class = tracker_class_map.get(canonical)
+        if tracker_class is not None:
+            if host := self._extract_hostname(getattr(tracker_class, "base_url", "")):
+                domains.append(host)
+            for attribute_name in ("comment_hosts", "tracker_urls"):
+                values: object = getattr(tracker_class, attribute_name, ())
+                if isinstance(values, str):
+                    values = (values,)
+                if isinstance(values, (tuple, list)):
+                    domains.extend(host for value in values if (host := self._extract_hostname(value)))
+        return tuple(dict.fromkeys(domains))
+
+    def _tracker_source_labels(self, tracker: str) -> set[str]:
+        canonical = Meta.canonical_tracker_name(tracker)
+        labels = {tracker.strip().casefold(), canonical.casefold()}
+        for alias, target in Meta.tracker_name_aliases().items():
+            if target == canonical:
+                labels.add(alias.casefold())
+        trackers_cfg = self.config.get("TRACKERS", {})
+        if isinstance(trackers_cfg, Mapping):
+            for key in (tracker, canonical):
+                tracker_cfg = trackers_cfg.get(key)
+                if isinstance(tracker_cfg, Mapping):
+                    source_flag = tracker_cfg.get("source_flag")
+                    if isinstance(source_flag, str) and source_flag.strip():
+                        labels.add(source_flag.strip().casefold())
+        from src.trackersetup import tracker_class_map
+
+        tracker_class = tracker_class_map.get(canonical)
+        if tracker_class is not None:
+            for attr in ("source_flag", "display_name", "tracker"):
+                value = getattr(tracker_class, attr, None)
+                if isinstance(value, str) and value.strip():
+                    labels.add(value.strip().casefold())
+        return {label for label in labels if label}
+
+    async def _should_probe_info_hash(self, tracker: str, search_url: str, meta: Meta, info_hash: str) -> bool:
+        canonical = Meta.canonical_tracker_name(tracker)
+
+        raw_source_tracker = meta.get("source_tracker")
+        if isinstance(raw_source_tracker, str) and raw_source_tracker.strip():
+            return Meta.canonical_tracker_name(raw_source_tracker.strip()) == canonical
+        if isinstance(raw_source_tracker, (list, tuple, set)):
+            explicit_sources = {Meta.canonical_tracker_name(item.strip()) for item in raw_source_tracker if isinstance(item, str) and item.strip()}
+            if explicit_sources:
+                return canonical in explicit_sources
+
+        matched_trackers: set[str] = set()
+        tracker_hosts: set[str] = set()
+        comment_hosts: set[str] = set()
+        source_flags: set[str] = set()
+
+        raw_comments = meta.torrent_comments
+        if isinstance(raw_comments, list):
+            hash_entries = [entry for entry in raw_comments if isinstance(entry, Mapping) and str(entry.get("hash") or "").strip().casefold() == info_hash]
+            candidate_entries = hash_entries or [entry for entry in raw_comments if isinstance(entry, Mapping) and not str(entry.get("hash") or "").strip()]
+            for entry in candidate_entries:
+                comment_text = entry.get("comment")
+                if isinstance(comment_text, str) and comment_text:
+                    for found_url in re.findall(r"https?://[^\s\"'<>]+", comment_text):
+                        if host := self._extract_hostname(found_url):
+                            comment_hosts.add(host)
+                raw_trackers = entry.get("trackers")
+                if isinstance(raw_trackers, str):
+                    if host := self._extract_hostname(raw_trackers):
+                        tracker_hosts.add(host)
+                elif isinstance(raw_trackers, (list, tuple, set)):
+                    for item in raw_trackers:
+                        if host := self._extract_hostname(item):
+                            tracker_hosts.add(host)
+                raw_tracker_urls = entry.get("tracker_urls")
+                if isinstance(raw_tracker_urls, (list, tuple, set)):
+                    for item in raw_tracker_urls:
+                        if isinstance(item, Mapping):
+                            raw_id = item.get("id") or item.get("tracker")
+                            if isinstance(raw_id, str) and raw_id.strip():
+                                matched_trackers.add(Meta.canonical_tracker_name(raw_id.strip()))
+                        elif isinstance(item, str) and item.strip():
+                            if "://" in item or "." in item:
+                                if host := self._extract_hostname(item):
+                                    tracker_hosts.add(host)
+                            else:
+                                matched_trackers.add(Meta.canonical_tracker_name(item.strip()))
+
+        for candidate_path in (meta.reuse_torrent_path, meta.base_reuse_torrent_path, meta.subs_reuse_torrent_path):
+            if not isinstance(candidate_path, str) or not candidate_path.strip():
+                continue
+            path = Path(candidate_path)
+            if not await self.path_exists(str(path)):
+                continue
+            try:
+                torrent = await asyncio.to_thread(Torrent.read, path)
+            except Exception as error:
+                logger.debug(f"Skipping unreadable reuse torrent {path} while checking torrenthash source: {error}")
+                continue
+            torrent_hash = str(getattr(torrent, "infohash", "") or "").strip().casefold()
+            if path.stem.strip().casefold() != info_hash and torrent_hash != info_hash:
+                continue
+            metainfo = getattr(torrent, "metainfo", {})
+            if isinstance(metainfo, Mapping):
+                if host := self._extract_hostname(metainfo.get("announce")):
+                    tracker_hosts.add(host)
+                announce_list = metainfo.get("announce-list")
+                if isinstance(announce_list, list):
+                    for tier in announce_list:
+                        if isinstance(tier, list):
+                            for announce_url in tier:
+                                if host := self._extract_hostname(announce_url):
+                                    tracker_hosts.add(host)
+                        elif host := self._extract_hostname(tier):
+                            tracker_hosts.add(host)
+                torrent_comment = metainfo.get("comment")
+                if isinstance(torrent_comment, str) and torrent_comment:
+                    for found_url in re.findall(r"https?://[^\s\"'<>]+", torrent_comment):
+                        if host := self._extract_hostname(found_url):
+                            comment_hosts.add(host)
+                info_dict = metainfo.get("info")
+                if isinstance(info_dict, Mapping):
+                    raw_source = info_dict.get("source")
+                    if isinstance(raw_source, bytes):
+                        raw_source = raw_source.decode("utf-8", errors="ignore")
+                    if isinstance(raw_source, str) and raw_source.strip():
+                        source_flags.add(raw_source.strip().casefold())
+            break
+
+        if not (matched_trackers or tracker_hosts or comment_hosts or source_flags):
+            return True
+
+        own_domains = self._tracker_domains(tracker, search_url)
+        if canonical in matched_trackers:
+            return True
+        if any(self._host_matches_domains(host, own_domains) for host in tracker_hosts | comment_hosts):
+            return True
+        if source_flags:
+            own_labels = self._tracker_source_labels(tracker)
+            if source_flags & own_labels:
+                return True
+
+        if matched_trackers or tracker_hosts or source_flags:
+            return False
+
+        all_tracker_hosts = self._get_tracker_comment_hosts()
+        for host in comment_hosts:
+            for other_tracker, domains in all_tracker_hosts.items():
+                if Meta.canonical_tracker_name(other_tracker) != canonical and self._host_matches_domains(host, domains):
+                    return False
+
+        return True
+
+    async def _unit3d_exact_torrent(
+        self,
+        client: httpx.AsyncClient,
+        tracker: str,
+        url: str,
+        headers: dict[str, str],
+        api_key: str,
+        info_hash: str,
+    ) -> tuple[httpx.Response, dict[str, Any]] | None:
+        cache_key = (tracker.upper(), url)
+        if cache_key in _UNSUPPORTED_INFO_HASH_URLS:
+            return None
+        response = await client.get(
+            url=url,
+            params={"api_token": api_key, "info_hash": info_hash, "perPage": 1},
+            headers=headers,
+            **request_timeout_kwargs(5.0),
+        )
+        if response.status_code in {401, 403}:
+            response.raise_for_status()
+        if response.status_code in _UNSUPPORTED_INFO_HASH_STATUS_CODES:
+            _UNSUPPORTED_INFO_HASH_URLS.add(cache_key)
+            return None
+        if not 200 <= response.status_code < 300:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        rows = payload.get("data")
+        if isinstance(rows, list):
+            for row in rows:
+                attributes = row.get("attributes") if isinstance(row, dict) else None
+                returned_hash = attributes.get("info_hash") if isinstance(attributes, dict) else None
+                # Some sites ignore the query parameter or omit hashes from search results.
+                if isinstance(returned_hash, str) and returned_hash.casefold() == info_hash:
+                    return response, {**payload, "data": [row]}
+            if rows:
+                _UNSUPPORTED_INFO_HASH_URLS.add(cache_key)
+        return None
+
     async def unit3d_torrent_info(
         self,
         tracker: str,
@@ -737,10 +974,28 @@ class Common:
                     logger.info(f"Searching for information on [bold cyan]{tracker.title()}[/bold cyan] ({public_torrent_url.rstrip('/')}/{id})")
                 else:
                     logger.info(f"Searching for information on [bold cyan]{tracker}[/bold cyan]")
-                response = await client.get(url=url, params=params, headers=headers, **request_timeout_kwargs(5.0))
-                json_response = response.json()
+                exact = None
+                supplied_hash = meta.get("torrenthash")
+                # Only the explicitly supplied torrent hash refers to the requested source.
+                if (
+                    file_name
+                    and not id
+                    and url.endswith("/filter")
+                    and isinstance(supplied_hash, str)
+                    and re.fullmatch(r"[0-9a-fA-F]{40}", supplied_hash)
+                    and await self._should_probe_info_hash(tracker, url, meta, supplied_hash.lower())
+                ):
+                    exact = await self._unit3d_exact_torrent(client, tracker, url, headers, api_key, supplied_hash.lower())
+                if exact is not None:
+                    response, json_response = exact
+                else:
+                    response = await client.get(url=url, params=params, headers=headers, **request_timeout_kwargs(5.0))
+                    json_response = response.json()
                 observe_tracker_response(self.config, meta, tracker, response, json_response)
-        except (httpx.RequestError, httpx.TimeoutException) as e:
+        except httpx.HTTPStatusError as e:
+            logger.info(f"[yellow]{tracker} metadata lookup returned HTTP {e.response.status_code}[/yellow]")
+            return None, None, None, None, None, None, None, [], None
+        except httpx.RequestError as e:
             logger.info(f"[yellow]Request error in unit3d_torrent_info: {e}[/yellow]")
             return None, None, None, None, None, None, None, [], None
         except ValueError:

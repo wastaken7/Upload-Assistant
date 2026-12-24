@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import subprocess
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, cast
 
 from src.binaries import configured_binary
@@ -69,6 +70,32 @@ def _mediainfo_seconds(meta: Any) -> float:
     tracks = (_mapping(track) for track in _list(media.get("track", [])))
     general = next((track for track in tracks if track.get("@type") == "General"), None)
     return _positive_number(general.get("Duration")) if general else 0.0
+
+
+def _normalized_path(path: str) -> Path:
+    with contextlib.suppress(OSError, RuntimeError):
+        return Path(path).resolve(strict=False)
+    return Path(os.path.normpath(path))
+
+
+def _mediainfo_matched_index(meta: Any, files: list[str]) -> int | None:
+    """Return the index in *files* whose duration is already in ``meta.mediainfo``, if identifiable."""
+    mediainfo = _mapping(cast(object, getattr(meta, "mediainfo", {})))
+    media = _mapping(mediainfo.get("media", {}))
+    ref = str(media.get("@ref") or "").strip()
+    if not ref:
+        return None
+    is_bare_name = "/" not in ref and "\\" not in ref and not PureWindowsPath(ref).drive
+    ref_path = Path(ref)
+    if is_bare_name:
+        name_matches = [idx for idx, file_path in enumerate(files) if Path(file_path).name == ref_path.name]
+        return name_matches[0] if len(name_matches) == 1 else None
+    normalized_ref = _normalized_path(ref)
+    for idx, file_path in enumerate(files):
+        candidate = Path(file_path)
+        if candidate == ref_path or str(candidate) == ref or _normalized_path(file_path) == normalized_ref:
+            return idx
+    return None
 
 
 def _disc_seconds(meta: Any) -> float:
@@ -159,7 +186,17 @@ async def populate_content_duration(meta: Any, config: Mapping[str, Any] | None 
         except FileNotFoundError as exc:
             logger.debug(f"[yellow]Unable to resolve ffprobe for content duration: {exc}[/yellow]")
             executable = ""
-        duration = await _probe_video_pack(files, executable) if executable else 0.0
+        if executable:
+            cached_duration = _mediainfo_seconds(meta)
+            matched_idx = _mediainfo_matched_index(meta, files) if cached_duration > 0 else None
+            if matched_idx is not None:
+                remaining_files = [path for idx, path in enumerate(files) if idx != matched_idx]
+                remaining_duration = await _probe_video_pack(remaining_files, executable)
+                duration = cached_duration + remaining_duration if remaining_duration > 0 else 0.0
+            else:
+                duration = await _probe_video_pack(files, executable)
+        else:
+            duration = 0.0
     else:
         duration = existing_content_duration(meta)
 

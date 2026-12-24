@@ -23,7 +23,7 @@ from src.qbitwait import Wait
 from src.rehostimages import ImageHostPolicy, check_tracker_image_hosts, has_restricted_image_hosts, select_common_image_host
 from src.slot_rules.models import Verdict
 from src.slot_rules.registry import evaluate_slots
-from src.stats import exception_error_reason, record_event_async
+from src.stats import batch_stats_async, exception_error_reason, record_event_async
 from src.torrent_provision import provision_tracker_torrents
 from src.trackers.GAZELLE.passthepopcorn import PassThePopcorn
 from src.trackersetup import TrackerSetup
@@ -497,18 +497,19 @@ async def process_trackers(
             logger.info(f"[red]{tracker} encountered an error: {escape(str(e))}[/red]")
             logger.debug(traceback.format_exc(), extra={"markup": False})
 
-    for tracker_name in enabled_trackers:
-        normalized = tracker_name.replace(" ", "").upper().strip()
-        if normalized in {"MANUAL", "USENET"}:
-            continue
-        status = cast(Mapping[str, Any], meta.tracker_status.get(normalized, {}))
-        duration_ms = float(meta.get(f"{normalized}_upload_duration") or 0) * 1000
-        if "upload_success" in status:
-            outcome = "success" if status.get("upload_success") is True else "error"
-        elif status.get("upload") is True:
-            outcome = "error"
-        else:
-            continue
-        await record_event_async("api", service=normalized, operation="upload", outcome=outcome, duration_ms=duration_ms)
+    async with batch_stats_async():
+        for tracker_name in enabled_trackers:
+            normalized = tracker_name.replace(" ", "").upper().strip()
+            if normalized in {"MANUAL", "USENET"}:
+                continue
+            status = cast(Mapping[str, Any], meta.tracker_status.get(normalized, {}))
+            duration_ms = float(meta.get(f"{normalized}_upload_duration") or 0) * 1000
+            if "upload_success" in status:
+                outcome = "success" if status.get("upload_success") is True else "error"
+            elif status.get("upload") is True:
+                outcome = "error"
+            else:
+                continue
+            await record_event_async("api", service=normalized, operation="upload", outcome=outcome, duration_ms=duration_ms)
 
     logger.info(f"[green]All {upload_target} uploads processed.[/green]")

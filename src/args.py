@@ -14,10 +14,25 @@ from typing import Any, TextIO, cast
 import argcomplete
 
 from src.app_paths import DATA_DIR
-from src.audible import normalize_audible_url
-from src.bluray_com import normalize_bluray_url
 from src.meta import Meta
 from src.upload_schedule import parse_duration, resolve_upload_at
+
+
+# src.audible and src.bluray_com are slow to import (~360 ms together) and are
+# only needed when a URL is actually normalized, so `upload.py -h` and shell
+# tab completion skip them. The wrappers keep the original names because
+# argparse uses a type callable's __name__ in its "invalid ... value" errors.
+def normalize_audible_url(value: str) -> str:
+    from src.audible import normalize_audible_url as _normalize_audible_url
+
+    return _normalize_audible_url(value)
+
+
+def normalize_bluray_url(value: str) -> str:
+    from src.bluray_com import normalize_bluray_url as _normalize_bluray_url
+
+    return _normalize_bluray_url(value)
+
 
 MUSIC_MEDIA_CHOICES = ("cd", "web", "vinyl", "dvd", "bd", "soundboard", "sacd", "dat", "cassette")
 MUSIC_RELEASE_TYPE_CHOICES = (
