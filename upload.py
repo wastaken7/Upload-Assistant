@@ -2333,7 +2333,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
             meta.artwork_url = ""
             await _prompt_book_meta(meta)
 
-    if meta.category == "GAME":
+    if meta.category == "GAME" and (meta.manual_category or "").upper() != "SOFTWARE":
         await _prompt_game_meta(meta)
 
     if meta.category == "MUSIC":

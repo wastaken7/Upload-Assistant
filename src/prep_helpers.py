@@ -430,7 +430,7 @@ async def detect_disc_and_category(prep_instance: Any, meta: Meta) -> tuple[str,
         manual_category = meta.manual_category.strip().upper()
         # Sports is a tracker classification; metadata still needs TV/MOVIE.
         if manual_category != "SPORTS":
-            meta.category = manual_category
+            meta.category = "GAME" if manual_category == "SOFTWARE" else manual_category
     else:
         apply_category_from_args(meta)
 
