@@ -12,6 +12,7 @@ from src.get_name import NameComponents, build_name_components
 from src.languages import languages_manager
 from src.meta import Meta
 from src.tmdb import get_tmdb_localized_data
+from src.unit3d_catalogs import distributor_label
 
 DVD_SOURCES = ("PAL DVD", "NTSC DVD", "DVD")
 
@@ -33,6 +34,8 @@ class VideoNameRules:
 
     # Where a foreign-language label goes when no English audio exists ("" disables it).
     language_slot: Literal["", "before_cut", "before_resolution", "before_audio"] = ""
+    # Full discs carry the language label too.
+    disc_language: bool = False
     # Dual-Audio only for a non-English original plus an English dub (Blutopia-style Dub rule).
     english_dub_only: bool = False
     # Keep MULTI for three or more languages instead of folding it into Dual-Audio.
@@ -43,6 +46,8 @@ class VideoNameRules:
     # DVD-sourced releases: whether resolution and video codec appear (most guides omit both).
     dvd_resolution: bool = False
     dvd_video_codec: bool = False
+    # Full discs name the distributor before the region.
+    disc_distributor: bool = False
     # "cut": next to the cut (generic order); "source": right before the source; "source_on_discs": only full discs move.
     three_d_slot: Literal["cut", "source", "source_on_discs"] = "source"
     aka: bool = True
@@ -122,7 +127,8 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
         if tv_year is not None:
             year = tv_year
 
-    language = "" if is_disc or not rules.language_slot else await get_language_label(meta, tracker)
+    labels_language = bool(rules.language_slot) and (rules.disc_language or not is_disc)
+    language = await get_language_label(meta, tracker) if labels_language else ""
     audio = await _get_audio(meta, parts.audio, rules)
     if rules.language_slot == "before_audio":
         audio = f"{language} {audio}"
@@ -135,6 +141,7 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
     language_before_cut = language if rules.language_slot == "before_cut" else ""
     language_before_resolution = language if rules.language_slot == "before_resolution" else ""
     region = meta.region or ""
+    distributor = distributor_label(meta.distributor) if rules.disc_distributor and is_disc else ""
     video_codec = meta.video_codec
     dvd_video_codec = video_codec if rules.dvd_video_codec else ""
     video_encode = meta.video_encode
@@ -142,11 +149,11 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
 
     details: list[str]
     if is_disc and meta.is_disc == "BDMV":
-        details = [hybrid, parts.repack, language_before_resolution, resolution, region, three_d_source, uhd, source, parts.hdr, video_codec, audio]
+        details = [hybrid, parts.repack, language_before_resolution, resolution, distributor, region, three_d_source, uhd, source, parts.hdr, video_codec, audio]
     elif is_disc and meta.is_disc == "DVD":
-        details = [parts.repack, language_before_resolution, resolution, region, source, meta.dvd_size, dvd_video_codec, audio]
+        details = [parts.repack, language_before_resolution, resolution, distributor, region, source, meta.dvd_size, dvd_video_codec, audio]
     elif is_disc and meta.is_disc == "HDDVD":
-        details = [parts.repack, language_before_resolution, resolution, region, source, video_codec, audio]
+        details = [parts.repack, language_before_resolution, resolution, distributor, region, source, video_codec, audio]
     elif name_type == "REMUX" and source in ("BluRay", "HDDVD"):
         details = [hybrid, parts.repack, language_before_resolution, resolution, three_d_source, uhd, source, "REMUX", parts.hdr, video_codec, audio]
     elif name_type == "REMUX" and source in DVD_SOURCES:
@@ -155,7 +162,7 @@ async def build_video_name(meta: Meta, rules: VideoNameRules, tracker: str, comp
         details = [hybrid, parts.repack, language_before_resolution, resolution, three_d_source, uhd, source, audio, parts.hdr, video_encode]
     elif name_type in ("WEBDL", "WEBRIP"):
         web_type = "WEB-DL" if name_type == "WEBDL" else "WEBRip"
-        details = [hybrid, parts.repack, language_before_resolution, resolution, uhd, parts.service, web_type, parts.hardcoded_subs, audio, parts.hdr, video_encode]
+        details = [hybrid, parts.repack, language_before_resolution, resolution, uhd, parts.service, web_type, audio, parts.hdr, video_encode]
     elif name_type == "HDTV":
         details = [parts.repack, language_before_resolution, resolution, source, audio, video_encode]
     elif name_type == "DVDRIP":

@@ -628,6 +628,17 @@ class DescriptionBuilder:
             if not self._get_bool_config("add_logo", False, meta):
                 return logo, logo_size
 
+            if self.tracker == "RETROFLIX":
+                # RetroFlix renders images at native size. Only use a TMDB rendition.
+                filename = (meta.tmdb_logo or "").lstrip("/")
+                if not filename:
+                    match = re.fullmatch(r"https://image\.tmdb\.org/t/p/(?:original|w\d+)/([^/]+)", meta.logo or "")
+                    filename = match[1] if match else ""
+                if not re.fullmatch(r"[\w.-]+\.(?:png|jpe?g|svg)", filename, re.IGNORECASE):
+                    return "", ""
+                filename = re.sub(r"\.svg$", ".png", filename, flags=re.IGNORECASE)
+                return f"https://image.tmdb.org/t/p/w300/{filename}", "300"
+
             if self.tracker in ("BJSHARE", "ANTHELION", "GREATPOSTERWALL", "BRASILTRACKER", "FUNFILE", "HDSPACE", "HDTORRENTS", "SPEEDAPP"):
                 logo_resize_url = meta.tmdb_logo
                 if logo_resize_url:
@@ -1803,7 +1814,11 @@ class DescriptionBuilder:
                 if meta.subtitle_languages and meta.write_subtitle_languages:
                     desc_parts.append(f"[code]{language_labels['subtitle_languages']}: {', '.join(meta.subtitle_languages)}[/code]\n")
                 if meta.subtitle_languages and meta.write_hc_languages:
-                    desc_parts.append(f"[code]{language_labels['hardcoded_subtitles']}: {', '.join(meta.subtitle_languages)}[/code]\n")
+                    from src.trackersetup import get_tracker_framework
+
+                    # UNIT3D renders [note] as a highlighted notice; other frameworks keep [code].
+                    hc_tag = "note" if get_tracker_framework(self.tracker) == "UNIT3D" else "code"
+                    desc_parts.append(f"[{hc_tag}]{language_labels['hardcoded_subtitles']}: {', '.join(meta.subtitle_languages)}[/{hc_tag}]\n")
             except Exception as e:
                 logger.warning(f"[yellow]Warning: Error processing language: {e!s}[/yellow]")
 
