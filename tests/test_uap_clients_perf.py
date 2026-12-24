@@ -1,6 +1,7 @@
 # ruff: noqa: S101
 
 import asyncio
+import os
 import threading
 from collections import Counter
 from pathlib import Path
@@ -481,6 +482,201 @@ async def test_concurrent_mapped_rtorrent_injections_isolate_staged_fast_resume_
     assert second_file_existed_after_first_cleanup == [True]
     # Both staged fast-resume files must be cleaned up.
     assert list(local_root.glob("fr*.torrent")) == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_hardlinked_rtorrent_injections_serialize_link_population(tmp_path, monkeypatch):
+    local_root = tmp_path / "local"
+    release_dir = local_root / "Fictional.Release.2026"
+    sub_dir = release_dir / "subs"
+    sub_dir.mkdir(parents=True)
+    payload = release_dir / "movie.mkv"
+    payload.write_bytes(b"fictional movie data")
+    subtitle = sub_dir / "movie.srt"
+    subtitle.write_bytes(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n")
+
+    linked_root = local_root / "linked"
+    linked_root.mkdir()
+    expected_dst = linked_root / "shared_links" / release_dir.name
+
+    torrents_dir = tmp_path / "torrents"
+    torrents_dir.mkdir()
+    torrent_paths = {}
+    for tracker, announce in (("TRACKER_A", "https://a.invalid/announce"), ("TRACKER_B", "https://b.invalid/announce")):
+        path = torrents_dir / f"[{tracker}].torrent"
+        bencode.bwrite(
+            {
+                "announce": announce,
+                "info": {
+                    "files": [
+                        {"length": payload.stat().st_size, "path": [payload.name]},
+                        {"length": subtitle.stat().st_size, "path": ["subs", subtitle.name]},
+                    ],
+                    "name": release_dir.name,
+                    "piece length": 16384,
+                    "pieces": b"0" * 20,
+                },
+            },
+            str(path),
+        )
+        torrent_paths[tracker] = path
+
+    real_link = os.link
+    first_dir_created_and_paused = threading.Event()
+    allow_linking_to_finish = threading.Event()
+    linking_calls: list[Path] = []
+    linking_calls_lock = threading.Lock()
+    first_paused = False
+
+    def pausing_link(src_file, dst_file):
+        nonlocal first_paused
+        with linking_calls_lock:
+            should_pause = not first_paused
+            first_paused = True
+        if should_pause:
+            assert expected_dst.is_dir()
+            first_dir_created_and_paused.set()
+            assert allow_linking_to_finish.wait(timeout=5)
+        real_link(src_file, dst_file)
+        with linking_calls_lock:
+            linking_calls.append(Path(dst_file))
+
+    monkeypatch.setattr("src.torrent_clients.rtorrent.os.link", pausing_link)
+
+    rpc_calls: list[str] = []
+    rpc_lock = threading.Lock()
+
+    def start_verbose(_target, fr_file, _directory_cmd):
+        with rpc_lock:
+            rpc_calls.append(fr_file)
+
+    fake_server = SimpleNamespace(load=SimpleNamespace(start_verbose=start_verbose))
+    monkeypatch.setattr("src.torrent_clients.rtorrent.xmlrpc.client.Server", lambda *_args, **_kwargs: fake_server)
+    monkeypatch.setattr("src.torrent_clients.rtorrent.time.sleep", lambda _seconds: None)
+
+    clients = Clients(
+        {
+            "TRACKERS": {
+                "TRACKER_A": {"link_dir_name": "shared_links"},
+                "TRACKER_B": {"link_dir_name": "shared_links"},
+            }
+        }
+    )
+
+    original_add_fast_resume = clients.add_fast_resume
+    fast_resume_saw_complete_files: list[bool] = []
+    fast_resume_lock = threading.Lock()
+
+    def tracking_add_fast_resume(metainfo, datapath, torrent):
+        saw_all = (Path(datapath) / payload.name).is_file() and (Path(datapath) / "subs" / subtitle.name).is_file()
+        with fast_resume_lock:
+            fast_resume_saw_complete_files.append(saw_all)
+        return original_add_fast_resume(metainfo, datapath, torrent)
+
+    monkeypatch.setattr(clients, "add_fast_resume", tracking_add_fast_resume)
+
+    client_cfg = {
+        "linking": "hardlink",
+        "linked_folder": [str(linked_root)],
+        "rtorrent_label": None,
+        "rtorrent_url": "https://rtorrent.invalid",
+    }
+    meta = Meta(filelist=[str(payload), str(subtitle)], path=str(release_dir))
+
+    def inject(tracker: str, infohash: str) -> None:
+        clients.rtorrent(
+            str(release_dir),
+            str(torrent_paths[tracker]),
+            SimpleNamespace(infohash=infohash),
+            meta,
+            str(local_root),
+            "/remote",
+            client_cfg,
+            tracker,
+        )
+
+    worker1 = asyncio.create_task(asyncio.to_thread(inject, "TRACKER_A", "a" * 40))
+    await asyncio.to_thread(first_dir_created_and_paused.wait, 5)
+    assert first_dir_created_and_paused.is_set()
+
+    # Worker 1 created expected_dst but has not finished linking files yet.
+    # Start worker 2 targeting the exact same dst; it must block on the per-dst lock.
+    worker2 = asyncio.create_task(asyncio.to_thread(inject, "TRACKER_B", "b" * 40))
+    await asyncio.sleep(0.05)
+    with fast_resume_lock:
+        assert fast_resume_saw_complete_files == []
+
+    allow_linking_to_finish.set()
+    await asyncio.gather(worker1, worker2)
+
+    assert fast_resume_saw_complete_files == [True, True]
+    assert len(linking_calls) == 2
+    assert len(rpc_calls) == 2
+    assert (expected_dst / payload.name).is_file()
+    assert (expected_dst / "subs" / subtitle.name).is_file()
+    assert list((linked_root / "shared_links").glob("fr-*.torrent")) == []
+
+
+def test_rtorrent_cleans_up_partial_staged_fast_resume_when_copy_fails(tmp_path, monkeypatch):
+    local_root = tmp_path / "local"
+    release_dir = local_root / "Fictional.Release.2026"
+    release_dir.mkdir(parents=True)
+    payload = release_dir / "movie.mkv"
+    payload.write_bytes(b"fictional movie data")
+
+    torrent_path = tmp_path / "[TRACKER_A].torrent"
+    bencode.bwrite(
+        {
+            "announce": "https://a.invalid/announce",
+            "info": {
+                "files": [{"length": payload.stat().st_size, "path": [payload.name]}],
+                "name": release_dir.name,
+                "piece length": 16384,
+                "pieces": b"0" * 20,
+            },
+        },
+        str(torrent_path),
+    )
+
+    partial_targets: list[Path] = []
+    rpc_called = False
+
+    def failing_copy(_src, dst):
+        dst_path = Path(dst)
+        dst_path.write_bytes(b"partial-fast-resume")
+        partial_targets.append(dst_path)
+        raise OSError("simulated copy failure")
+
+    def start_verbose(*_args):
+        nonlocal rpc_called
+        rpc_called = True
+
+    monkeypatch.setattr("src.torrent_clients.rtorrent.shutil.copy", failing_copy)
+    monkeypatch.setattr(
+        "src.torrent_clients.rtorrent.xmlrpc.client.Server",
+        lambda *_args, **_kwargs: SimpleNamespace(load=SimpleNamespace(start_verbose=start_verbose)),
+    )
+
+    clients = Clients({})
+    client_cfg = {"linking": None, "rtorrent_label": None, "rtorrent_url": "https://rtorrent.invalid"}
+    meta = Meta(filelist=[str(payload)], path=str(release_dir))
+
+    with pytest.raises(OSError, match="simulated copy failure"):
+        clients.rtorrent(
+            str(release_dir),
+            str(torrent_path),
+            SimpleNamespace(infohash="c" * 40),
+            meta,
+            str(local_root),
+            "/remote",
+            client_cfg,
+            "TRACKER_A",
+        )
+
+    assert len(partial_targets) == 1
+    assert not partial_targets[0].exists()
+    assert list(local_root.glob("fr-*.torrent")) == []
+    assert not rpc_called
 
 
 @pytest.mark.asyncio
