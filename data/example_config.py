@@ -893,10 +893,14 @@ config: dict[str, Any] = {
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
             "use_for_search": False,
+            # You can find your api key at https://beyond-hd.me/settings/security/apikey
             "api_key": "",
+            # You can find your rss key at https://beyond-hd.me/settings/security/rsskey
             "bhd_rss_key": "",
+            # You can find your announce url at https://beyond-hd.me/upload
             "announce_url": "",
             # Send uploads to BeyondHD drafts
+            # Recruit class members can only send their api uploads to drafts
             "draft_default": False,
             "anon": True,
             # The configurations below override the DEFAULT configuration
