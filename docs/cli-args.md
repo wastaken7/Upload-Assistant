@@ -260,7 +260,7 @@ policy.
 
 ## Torrent client integration
 
-- `-client`, `--client NAME[,NAME...]`: Use these torrent clients instead of the configured ones. Separate several clients with commas (for example `--client qbit,rtorrent`); new torrents are added to each of them, and existing torrents are searched for in each of them. `--client none` skips the client entirely.
+- `-client`, `--client NAME[,NAME...]` selects the named clients to search and add to, for example `--client qbit,rtorrent`. With [automatic routing](automatic-routing.md) enabled, `--client qui:7` selects a specific Qui instance for injection. Only named clients support base torrent searches. `--client none` skips injection. Configured base torrent searches can still run, including when only a Qui ID is selected.
 - `-qbt`, `--qbit-tag TAG`: Add to qBittorrent with this tag.
 - `-qbc`, `--qbit-cat CATEGORY`: Add to qBittorrent with this category.
 - `-qbcon`, `--qbit-bw-control`: Enable all qBittorrent bandwidth checks for the upload workflow.

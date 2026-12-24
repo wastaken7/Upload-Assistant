@@ -7108,7 +7108,7 @@ function AudionutsUAGUI() {
    * prepared screenshots, image links and description, and its results
    * replace the failed rows.
    */
-  const retryFailedTrackers = async (item, trackers) => {
+  const retryFailedTrackers = async (item, trackers, client) => {
     if (screenshotMode || !trackers.length) return;
     const tabId = activeTabIdRef.current;
     const runtime = getTabRuntime(tabId);
@@ -7127,7 +7127,7 @@ function AudionutsUAGUI() {
       const response = await apiFetch(`${API_BASE}/session_retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: session, item, trackers }),
+        body: JSON.stringify({ session_id: session, item, trackers, client }),
         signal: controller.signal,
       });
       const data = await response.json().catch(() => ({}));
@@ -11343,17 +11343,41 @@ function AudionutsUAGUI() {
     screenshotMode ? "" : getTabRuntime(activeTabId)?.sessionRecord || "";
 
   /** A compact "Retry" button for failed trackers of a finished upload. */
-  const renderRunGuiRetryButton = (item, trackers, label, title) => (
-    <button
-      type="button"
-      onClick={() => retryFailedTrackers(item, trackers)}
-      disabled={isExecuting}
-      title={title}
-      className="ua-run-gui-choice inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold disabled:opacity-50"
+  const renderRunGuiRetryButton = (item, trackers, label, title, clients) => (
+    <form
+      key={JSON.stringify([runGuiRetrySession(), item, trackers, clients])}
+      className="inline-flex items-center gap-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const client = new FormData(event.currentTarget).get("client");
+        return retryFailedTrackers(item, trackers, client || undefined);
+      }}
     >
-      <LucideIcon name="refresh-cw" className="h-3.5 w-3.5" />
-      {label}
-    </button>
+      {clients?.length > 0 && (
+        <select
+          name="client"
+          aria-label={`Retry client for ${trackers.join(", ")}`}
+          disabled={isExecuting}
+          className="ua-run-gui-choice rounded-md border px-2 py-0.5 text-xs"
+        >
+          <option value="">Automatic</option>
+          {clients.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      )}
+      <button
+        type="submit"
+        disabled={isExecuting}
+        title={title}
+        className="ua-run-gui-choice inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold disabled:opacity-50"
+      >
+        <LucideIcon name="refresh-cw" className="h-3.5 w-3.5" />
+        {label}
+      </button>
+    </form>
   );
 
   /** "Retry all failed" when several trackers of an item failed, and why a retry was refused. */
@@ -11375,6 +11399,7 @@ function AudionutsUAGUI() {
             failed,
             "Retry all failed",
             `Upload again to ${failed.join(", ")}, reusing the prepared screenshots and description`,
+            RunGui.retryClientChoices(rows, failed),
           )}
         {error && (
           <span
@@ -11426,6 +11451,7 @@ function AudionutsUAGUI() {
               [entry.tracker],
               "Retry",
               `Upload again to ${entry.tracker}, reusing the prepared screenshots and description`,
+              entry.retryClients,
             )}
         </div>
         {entry.message && (

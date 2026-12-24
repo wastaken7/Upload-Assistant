@@ -250,7 +250,7 @@ Configuration is arranged by task rather than mirroring the raw Python dictionar
 | Group          | Page                   | Includes                                                                                   |
 | -------------- | ---------------------- | ------------------------------------------------------------------------------------------ |
 | Settings       | General                | Main settings, WebUI settings, logging, and external tool paths.                           |
-| Settings       | Torrent Clients        | qBittorrent, rTorrent, Deluge, Transmission, and related client definitions.               |
+| Settings       | Torrent Clients        | qBittorrent, rTorrent, Deluge, Transmission and [automatic routing](automatic-routing.md). |
 | Settings       | Metadata Services      | Metadata credentials, Arr integration, caching, and music metadata.                        |
 | Settings       | Image Hosting          | Image-host priority and host credentials.                                                  |
 | Settings       | Screenshot Handling    | Capture, processing, enhancements, disc menus, and contact sheets.                         |

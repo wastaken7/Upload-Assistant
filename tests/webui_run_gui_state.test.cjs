@@ -22,6 +22,7 @@ const {
   markRunGuiPromptAnswered,
   selectRunGuiView,
   getRetryableTrackers,
+  retryClientChoices,
   getDebugRunRows,
   readPayloadPreviews,
   payloadFieldValue,
@@ -1189,4 +1190,73 @@ test("an earlier attempt's errors move under the item once it is retried", () =>
   assert.equal(repeated.errors.length, 1);
   assert.equal(repeated.errors[0].count, 1);
   assert.equal(repeated.itemNotes[1].problems.length, 1);
+});
+
+test("routing holds survive item updates without failing a tracker", () => {
+  const item = { kind: "item", index: 1, total: 1, name: "Film" };
+  const state = run(
+    gui(item),
+    gui({ kind: "tracker", item: 1, tracker: "TEST", status: "success" }),
+    gui({
+      ...item,
+      routing_hold: {
+        tracker: "TEST",
+        client: "qui:7",
+        reason: "Check placement",
+      },
+    }),
+    gui(item),
+  );
+  assert.equal(state.notices[0].item, 1);
+  assert.match(state.notices[0].text, /qui:7.*Check placement/);
+  assert.equal(state.notices[0].level, "warning");
+  assert.equal(state.trackers["1:TEST"].status, "success");
+  const finished = selectRunGuiView(
+    reduceRunGuiEvent(state, { type: "exit", code: 0 }),
+  );
+  assert.equal(finished.finished, true);
+  assert.deepEqual(plain(getRetryableTrackers(finished, 1)), []);
+});
+
+test("preflight failures retain only shared retry clients and never retry accepted uploads", () => {
+  const failed = (tracker, clients) =>
+    gui({
+      kind: "tracker",
+      item: 1,
+      tracker,
+      status: "failed",
+      retry_clients: clients,
+    });
+  const state = run(
+    failed("A", ["qui:7", "qui:8"]),
+    failed("B", ["qui:8"]),
+    failed("A"), // final snapshot
+    gui({
+      kind: "tracker",
+      item: 1,
+      tracker: "C",
+      status: "failed",
+      torrent_id: "900",
+    }),
+    { type: "exit", code: 0 },
+  );
+  const view = selectRunGuiView(state);
+  const failedNames = getRetryableTrackers(view, 1);
+  assert.deepEqual(plain(failedNames), ["A", "B"]);
+  assert.deepEqual(plain(retryClientChoices(view.trackers, failedNames)), [
+    "qui:8",
+  ]);
+  assert.deepEqual(plain(retryClientChoices(view.trackers, ["A", "C"])), []);
+  const retrying = reduceRunGuiEvent(state, {
+    type: "retry",
+    item: 1,
+    trackers: ["A"],
+  });
+  const ordinary = reduceRunGuiEvent(retrying, failed("A"));
+  assert.equal(ordinary.trackers["1:A"].retryClients, undefined);
+  const success = reduceRunGuiEvent(
+    retrying,
+    gui({ kind: "tracker", item: 1, tracker: "A", status: "success" }),
+  );
+  assert.equal(success.trackers["1:A"].retryClients, undefined);
 });

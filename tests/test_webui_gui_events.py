@@ -670,3 +670,27 @@ def test_dupe_links_keep_the_release_id_only(gui_env, capsys) -> None:
     with_id, without_id = event["entries"]
     assert with_id["link"] == f"https://fictional.example/details?id={FICTIONAL_HASH_ID}"
     assert without_id["link"] == "https://fictional.example/getnzb/[REDACTED].nzb"
+
+
+def test_client_badge_matches_injection(gui_env, capsys):
+    webui_events.begin_item("/media/Movie.mkv", 1, 1)
+    webui_events.update_item(run_options={"client": "none,NONE"})
+    assert _events(capsys.readouterr().out)[-1]["run_options"]["client_disabled"] is True
+
+
+def test_routing_hold_preserves_literal_client_name(gui_env, capsys):
+    webui_events.begin_item("/media/Movie.mkv", 1, 1)
+    webui_events.routing_hold("TEST", "[red]", "Check placement")
+    assert _events(capsys.readouterr().out)[-1]["routing_hold"]["client"] == "[red]"
+
+
+def test_preflight_failure_offers_only_literal_unredacted_client_choices(gui_env, capsys):
+    webui_events.begin_item("/media/Movie.mkv", 1, 1)
+    webui_events.tracker_result("TEST", "failed", message="Owner [red]", retry_clients=["[red]", "qui:9", "a" * 100])
+    result = _events(capsys.readouterr().out)[-1]
+    assert result["retry_clients"] == ["[red]", "qui:9"]
+    assert result["message"] == "Owner [red]"
+    status = {"upload_success": False, "status_message": "Owner [red]", "retry_clients": ["[red]", "qui:9"]}
+    webui_events.publish_tracker_statuses({"TEST": status}, final=True)
+    final = _events(capsys.readouterr().out)[-1]
+    assert final["message"] == result["message"] and final["retry_clients"] == result["retry_clients"]

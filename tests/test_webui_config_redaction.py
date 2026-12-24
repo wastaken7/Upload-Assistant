@@ -425,3 +425,196 @@ def test_confirmation_records_the_2fa_state_that_was_checked(redaction_config, r
     with server.app.test_request_context("/api/settings_reauth", method="POST", json={"password": "right-password"}):
         assert account_routes.settings_reauth().get_json()["success"] is True
         assert not webui_security._settings_reauth_valid()
+
+
+def test_automatic_routing_editor_keeps_native_credentials_server_side(redaction_config, monkeypatch):
+    monkeypatch.setattr(webui_security, "_settings_reauth_required_response", lambda: None)
+    draft = {
+        "enabled": True,
+        "url": "https://qui.invalid/base",
+        "api_key": "fictional-native",
+        "instances": {
+            "qui:9": {
+                "defaults": {"start_cross_seeds": True},
+                "types": {"TV": {"qbit_tag": "series"}, "ANIME": {"qbit_cross_cat": "Ani", "start_cross_seeds": False}},
+            },
+        },
+    }
+
+    def save(body):
+        return _call("/api/config_routing_save", config_routes.config_routing_save, body)
+
+    def request(body):
+        return _call("/api/config_routing", config_routes.config_routing, body)
+
+    saved, status = save(draft)
+    assert status == 200 and "fictional-native" not in json.dumps(saved)
+    loaded, status = request({"action": "load"})
+    assert status == 200 and loaded["has_key"] and loaded["instances"] == draft["instances"]
+    assert "fictional-native" not in json.dumps(loaded)
+    result, status = request({**loaded, "action": "preview", "sample": {"media": "TV", "anime": True, "cross": True}})
+    assert status == 200 and result["client"] == "qui:9" and result["category"] == "Ani"
+    assert result["start_cross_seeds"] is False
+    result, status = request({**loaded, "action": "preview", "sample": {"media": "TV", "cross": True}})
+    assert status == 200 and result["start_cross_seeds"] is True
+    assert save({**loaded, "enabled": False})[1] == 200
+    before = redaction_config.read_bytes()
+    assert b"fictional-native" in before
+    changed = {**loaded, "url": "https://elsewhere.invalid"}
+    assert request({**changed, "action": "discover"})[1] == 400
+    assert save(changed)[1] == 400
+    assert redaction_config.read_bytes() == before
+    assert "fictional-native" not in json.dumps(_call("/api/config_options", config_routes.config_options))
+    monkeypatch.setattr(webui_security, "_verify_csrf_header", lambda: False)
+    assert request({"action": "load"})[1] == 403
+    assert save(draft)[1] == 403
+
+
+def test_routing_repair_validation_and_safe_preview(redaction_config):
+    def request(**data):
+        return _call("/api/config_routing", config_routes.config_routing, data)
+
+    def save(**data):
+        return _call("/api/config_routing_save", config_routes.config_routing_save, data)
+
+    redaction_config.write_text("config = {'TORRENT_ROUTING': None}")
+    loaded, status = request(action="load")
+    assert status == 200 and loaded["invalid"]
+    assert save(enabled=False, instances={})[1] == 200
+    original = redaction_config.read_bytes()
+    assert request(action="other", sample={"media": "TV"})[1] == 400
+    cards = {"qui:2": {"types": {"MOVIE": {}, "ANIME": {"tracker": "NYAA"}}}}
+    preview, status = request(action="preview", url="https://changed.invalid", instances=cards, sample={"media": "MOVIE", "anime": True, "tracker": "BLU"})
+    assert status == 200 and preview["media"] == "MOVIE"
+    assert request(action="preview", instances=cards, sample={"media": "ANIME"})[1] == 400
+    assert save(url="https://qui.invalid:99999", api_key="fictional")[1] == 400
+    assert save(instances={"qui:7": {"types": {"TV": {"path": "relative"}}}})[1] == 400
+    assert redaction_config.read_bytes() == original
+    redaction_config.unlink()
+    assert request(action="load")[1] == 400
+    assert save()[1] == 400
+
+
+@pytest.mark.real_settings_reauth
+def test_routing_reauth_required(redaction_config, reauth_account):
+    original = redaction_config.read_bytes()
+    for action in ("discover", "save"):
+        path = "/api/config_routing" + ("_save" if action == "save" else "")
+        view = config_routes.config_routing_save if action == "save" else config_routes.config_routing
+        result, status = _call(path, view, {"action": action, "url": "https://qui.invalid", "api_key": "fixture"})
+        assert status == 403 and not result["success"]
+    assert original == redaction_config.read_bytes()
+
+
+def test_routing_named_rename_and_delete(redaction_config):
+    card = {"types": {"MOVIE": {}}}
+    draft = {"enabled": True, "instances": {"qbittorrent": card}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    assert _call("/api/config_rename_torrent_client", config_routes.config_rename_torrent_client, {"old_name": "qbittorrent", "new_name": "films"})[1] == 200
+    result, _ = _call("/api/config_routing", config_routes.config_routing, {"action": "load"})
+    assert result["instances"] == {"films": card}
+    assert _call("/api/config_remove_subsection", config_routes.config_remove_subsection, {"path": ["TORRENT_CLIENTS", "films"]})[1] == 409
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_only_referenced_client_deletions_are_blocked(redaction_config, native):
+    name = "qui:1" if native else "qbittorrent"
+    draft = {"enabled": False, "instances": {name: {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+
+    def remove(*parts):
+        return _call("/api/config_remove_subsection", config_routes.config_remove_subsection, {"path": ["TORRENT_CLIENTS", *parts]})[1]
+
+    assert remove("qbittorrent", "torrent_client") == (200 if native else 409)
+    assert remove("qbittorrent", "qbit_port") == 200
+    assert "qbit_port" not in redaction_config.read_text(encoding="utf-8")
+    assert remove() == (200 if native else 409)
+
+
+def test_routing_credential_audit_and_editor_only(redaction_config, monkeypatch):
+    audit = MagicMock()
+    monkeypatch.setattr(webui_security, "_write_audit_log", audit)
+    draft = {"enabled": True, "url": "https://qui.invalid", "api_key": "native-fixture", "instances": {"qui:1": {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    assert {call.args[1][-1] for call in audit.call_args_list} >= {"enabled", "url", "api_key", "instances"}
+    assert "native-fixture" not in str(audit.call_args_list)
+    before = redaction_config.read_bytes()
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, {**draft, "api_key": "", "ca_file": "/changed.pem"})[1] == 400
+    assert _call("/api/config_update", config_routes.config_update, {"updates": [{"path": ["TORRENT_ROUTING", "enabled"], "value": False}]})[1] == 400
+    assert redaction_config.read_bytes() == before
+
+
+def test_routing_discover_native_permission_check(redaction_config, monkeypatch):
+    import httpx
+    from src.torrent_clients.qui import Qui
+    from unittest.mock import AsyncMock
+
+    request = AsyncMock(
+        side_effect=[
+            httpx.Response(200, json={}),
+            httpx.Response(200, json={"version": "test"}),
+            httpx.Response(200, json=[{"id": 1, "name": "Test", "connected": True}]),
+            httpx.Response(200, json={"total": 0, "torrents": []}),
+        ]
+    )
+    monkeypatch.setattr(Qui, "request", request)
+    monkeypatch.setattr("src.torrent_clients.qui.check_schema", lambda _: None)
+    result, status = _call("/api/config_routing", config_routes.config_routing, {"action": "discover", "url": "https://qui.invalid", "api_key": "fixture"})
+    assert status == 200 and result["instances"]["qui:1"]["online"]
+    assert request.await_args.args[0] == "instances/1/torrents?limit=1"
+
+
+@pytest.mark.parametrize("body", [{}, {"enabled": False}, {"instances": {}}, [], {"enabled": True, "instances": {"gone": {"types": {"TV": {}}}}}])
+def test_invalid_routing_save_leaves_config_untouched(redaction_config, body):
+    before = redaction_config.read_bytes()
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, body)[1] == 400
+    assert redaction_config.read_bytes() == before
+
+
+def test_routing_save_utf8_offsets_and_generic_client_removal(redaction_config):
+    redaction_config.write_text("config = {'label': 'Caf\u00e9', 'TORRENT_CLIENTS': {'qbittorrent': {'torrent_client': 'qbit'}}, 'TORRENT_ROUTING': {}}", encoding="utf8")
+    draft = {"enabled": True, "instances": {"qbittorrent": {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    before = redaction_config.read_bytes()
+    assert _call("/api/config_update", config_routes.config_update, {"path": ["TORRENT_CLIENTS"], "value": {}})[1] == 400
+    assert redaction_config.read_bytes() == before
+
+
+def test_preview_relative_path_and_stale_named_reference(redaction_config, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    card = {"types": {"TV": {"path": str(tmp_path), "local_path": str(tmp_path), "remote_path": "/remote"}}}
+    draft = {"enabled": True, "instances": {"qbittorrent": card}}
+    preview = {**draft, "action": "preview", "sample": {"media": "TV", "path": "sample.mkv"}}
+    data, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and data["path"] == "/remote/sample.mkv"
+    redaction_config.write_text(f"config = {{'TORRENT_ROUTING': {draft!r}}}")
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    card["types"]["TV"]["qbit_tag"] = "changed"
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 400
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, {"enabled": False, "instances": {}})[1] == 200
+
+
+def test_discovery_timeout_has_retry_message(redaction_config, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(config_routes.Qui, "discover", AsyncMock(side_effect=TimeoutError))
+    body = {"action": "discover", "url": "https://qui.invalid", "api_key": "fixture"}
+    data, status = _call("/api/config_routing", config_routes.config_routing, body)
+    assert status == 400 and "retry" in data["error"]
+
+
+def test_routing_card_keeps_referenced_example_client_visible(redaction_config):
+    example_with_unused = json.loads(json.dumps(EXAMPLE))
+    example_with_unused["TORRENT_CLIENTS"]["qbittorrent_unused"] = dict(example_with_unused["TORRENT_CLIENTS"]["qbittorrent"])
+    (webui_context.CODE_DIR / "data" / "example_config.py").write_text(f"config = {example_with_unused!r}\n", encoding="utf-8")
+    redaction_config.write_text(f"config = {example_with_unused!r}\n", encoding="utf-8")
+
+    def named():
+        body, status = _call("/api/config_routing", config_routes.config_routing, {"action": "load"})
+        assert status == 200
+        return body["named"]
+
+    assert named() == []
+    draft = {"enabled": True, "instances": {"qbittorrent": {"types": {"TV": {}}}}}
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    assert named() == ["qbittorrent"]

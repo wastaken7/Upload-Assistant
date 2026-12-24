@@ -28,10 +28,9 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Literal, TypeIs, cast
+from typing import Any, Literal, TypeIs, cast
 
-if TYPE_CHECKING:
-    from src.meta import Meta
+from src.meta import Meta, client_disabled
 
 GUI_EVENT_STDOUT_PREFIX = "UA_GUI_EVENT_JSON:"
 GUI_EVENTS_ENV = "UA_WEBUI_GUI_EVENTS"
@@ -252,12 +251,24 @@ def update_item(*, personal_release: bool | None = None, run_options: Mapping[st
         _current_item["personal_release"] = bool(personal_release)
     if run_options is not None:
         options: dict[str, Any] = {key: run_options.get(key) is True for key in ("debug", "no_seed", "skip_imghost_upload", "nohash", "ffdebug", "anon")}
-        options["client_disabled"] = run_options.get("client") == "none"
+        options["client_disabled"] = client_disabled(run_options.get("client"))
         options["category"] = plain_text(run_options.get("category", ""), 20, markup=False)
         base_dir, folder = run_options.get("base_dir"), run_options.get("uuid")
         options["prep_directory"] = plain_text(Path(str(base_dir)) / "tmp" / str(folder), markup=False) if base_dir and folder else ""
         _current_item["run_options"] = options
     _emit("item", _current_item)
+
+
+def routing_hold(tracker: str, client: str, reason: str) -> None:
+    """Expose the injection hold without converting a successful upload to a failed tracker."""
+    if enabled() and _current_item is not None:
+        _emit(
+            "item",
+            {
+                **_current_item,
+                "routing_hold": {"tracker": plain_text(tracker, 32), "client": plain_text(client, 80, markup=False), "reason": plain_text(reason, 240, markup=False)},
+            },
+        )
 
 
 def stage(key: str, status: StageStatus) -> None:
@@ -702,6 +713,7 @@ def tracker_result(
     torrent_id: Any = None,
     message: Any = None,
     duration: float | None = None,
+    retry_clients: list[str] | None = None,
 ) -> None:
     if not _wants_details() or status not in TRACKER_STATUSES:
         return
@@ -712,7 +724,9 @@ def tracker_result(
         payload["link"] = url
     if torrent_id not in (None, ""):
         payload["torrent_id"] = plain_text(torrent_id, 64, public_ids=(torrent_id,))
-    text = plain_text(message) if message else ""
+    if retry_clients is not None:
+        payload["retry_clients"] = [key for key in retry_clients if key == plain_text(key, 80, markup=False)]
+    text = plain_text(message, markup=retry_clients is None) if message else ""
     if text:
         payload["message"] = text
     if isinstance(duration, (int, float)) and duration > 0:
@@ -790,6 +804,8 @@ def publish_tracker_statuses(tracker_status: Mapping[str, Any], *, final: bool =
         message = status.get("status_message") or DEFAULT_STATUS_MESSAGES.get(resolved)
         if resolved == "failed":
             # A torrent ID or link means the site accepted the upload before a later step failed.
-            tracker_result(str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), message=message)
+            tracker_result(
+                str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), message=message, retry_clients=status.get("retry_clients")
+            )
             continue
         tracker_result(str(tracker), resolved, message=message)

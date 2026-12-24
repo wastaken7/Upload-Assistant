@@ -383,3 +383,31 @@ def test_referenced_or_edited_torrent_client_templates_remain_visible() -> None:
         "qbittorrent",
         "rtorrent",
     ]
+
+
+def test_routing_referenced_example_client_is_configured_while_unreferenced_stays_hidden() -> None:
+    example_config = {
+        "DEFAULT": {"default_torrent_client": "none"},
+        "TORRENT_CLIENTS": {
+            "qbittorrent": {"torrent_client": "qbit", "qbit_url": "localhost"},
+            "qbittorrent_alt": {"torrent_client": "qbit", "qbit_url": "localhost"},
+            "rtorrent": {"torrent_client": "rtorrent", "rtorrent_url": "localhost"},
+        },
+    }
+    user_config = {
+        "DEFAULT": {"default_torrent_client": "none"},
+        "TORRENT_CLIENTS": {
+            "qbittorrent": {"torrent_client": "qbit", "qbit_url": "localhost"},
+            "qbittorrent_alt": {"torrent_client": "qbit", "qbit_url": "localhost"},
+            "rtorrent": {"torrent_client": "rtorrent", "rtorrent_url": "localhost"},
+        },
+        "TORRENT_ROUTING": {
+            "enabled": True,
+            "instances": {
+                "qbittorrent": {"types": {"TV": {}}},
+                "qui:7": {"types": {"MOVIE": {}}},
+            },
+        },
+    }
+
+    assert webui_config_store._configured_torrent_client_names(user_config, example_config) == ["qbittorrent"]

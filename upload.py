@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.app_paths import CONFIG_PATH, LegacyConfigLocationError, bundled_example_config_path, ensure_legacy_config_absent, ensure_user_config
-from src.config_sync import ConfigSyncError, sync_user_config
+from src.config_sync import ConfigSyncError, remember_config, sync_user_config
 
 _entrypoint_name = Path(sys.argv[0]).stem.lower()
 _is_uploader_entrypoint = __name__ == "__main__" or _entrypoint_name == "ua"
@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from src.queuemanage import QueueManager
     from src.rehostimages import check_tracker_image_hosts
     from src.takescreens import TakeScreensManager, download_artwork_from_meta
+    from src.torrent_clients.injection import prepare_routing
     from src.torrent_manifest import TorrentManifest
     from src.trackerhandle import process_trackers
     from src.trackers.common import Common
@@ -213,6 +214,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "check_tracker_image_hosts": ("src.rehostimages", "check_tracker_image_hosts"),
     "TakeScreensManager": ("src.takescreens", "TakeScreensManager"),
     "download_artwork_from_meta": ("src.takescreens", "download_artwork_from_meta"),
+    "prepare_routing": ("src.torrent_clients.injection", "prepare_routing"),
     "TorrentManifest": ("src.torrent_manifest", "TorrentManifest"),
     "TorrentCreator": ("src.torrentcreate", "TorrentCreator"),
     "TORRENT_CREATOR": ("src.torrentcreate", "TorrentCreator"),
@@ -464,6 +466,7 @@ _config_loaded_once = False
 
 if Path(_config_path).exists():
     try:
+        remember_config(Path(_config_path))
         from data.config import config as _imported_config  # pyright: ignore[reportMissingImports,reportUnknownVariableType]
 
         config = cast(dict[str, Any], _imported_config)
@@ -2243,6 +2246,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         "get_early_artifact_tasks",
         "name_manager",
         "parser",
+        "prepare_routing",
         "release_early_artifact_progress",
         "start_early_artifact_tasks",
         "takescreens_manager",
@@ -2636,6 +2640,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
             logger.warning("[yellow]Skipping randomized torrents: no base torrent is available and --nohash is set.")
     webui_events.stage("torrent", "done")
 
+    prepare_routing(config, meta)
     await write_meta_file(meta)
     _publish_webui_preview_target(cast(str, meta.path or ""), meta.uuid or None)
     return True
