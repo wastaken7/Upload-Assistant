@@ -152,7 +152,7 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
         return {int(season) for season in found} - {0}
 
     async def get_name(self, meta: Meta) -> dict[str, str]:
-        """Title AKA Original SXXEYY|(Year) Resolution Source Audio Codec Channels Video HC-GROUP, for every release type."""
+        """Title AKA Original SXXEYY|(Year) Hybrid Resolution Source Audio Codec Channels Extension Video HC-GROUP, for every release type."""
         if meta.manual_name is not None:
             return await super().get_name(meta)
 
@@ -177,8 +177,8 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
             parts.part if episode else "",
             parts.three_d,
             edition,
-            parts.hybrid,
             parts.repack,
+            parts.hybrid,
             parts.resolution,
             self._source(parts.type, parts.source),
             await self._audio(meta, parts.audio),
@@ -201,7 +201,7 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
             return SOURCES[release_type]
         if source in ("NTSC", "PAL", "DVD", "NTSC DVD", "PAL DVD"):
             return "DVDRip" if release_type == "ENCODE" else "DVD"
-        return "BDRemux" if release_type == "REMUX" and source == "BluRay" else source
+        return "Remux" if release_type == "REMUX" and source == "BluRay" else source
 
     async def _audio(self, meta: Meta, audio: str) -> str:
         # Detects the languages when needed, and only returns a label without English audio.
@@ -213,14 +213,22 @@ class AnimeCove(TmdbTvNaming, UNIT3D):
             else:
                 label = "ENGLISH" if self._is_language(meta.original_language or "", "English") else "Dubbed"
 
-        codec, _, rest = re.sub(r"^(?:Dual-Audio|MULTI|Dubbed)\s+", "", audio).partition(" ")
+        audio = re.sub(r"^(?:Dual-Audio|MULTI|Dubbed)\s+", "", audio)
+        # Audio extensions follow the channels; DTS:X is an extension of DTS-HD MA.
+        audio = re.sub(r"^DTS:X\b(.*)", r"DTS-HD MA\1 DTS:X", audio)
+        audio = re.sub(r"\bEX (\S+)", r"\1 EX", audio)
+        codec, _, rest = audio.partition(" ")
         return f"{label} {AUDIO_CODECS.get(codec, codec)} {rest}"
 
     @staticmethod
     def _video(meta: Meta, hdr: str) -> str:
         codec = meta.video_codec or ""
-        if codec == "MPEG-4 Visual":
-            codec = (meta.video_encode or "").strip() or codec
+        encode = (meta.video_encode or "").strip()
+        # x264 and x265 are preferred over H.264 and H.265 when the encoder is known.
+        if encoder := re.search(r"\bx26[45]\b", encode):
+            codec = encoder.group()
+        elif codec == "MPEG-4 Visual":
+            codec = encode or codec
         # HDR already implies the bit depth.
         bit_depth = f"{meta.bit_depth}bit" if not hdr and str(meta.bit_depth) in ("10", "12") else ""
         return f"{re.sub(r'\bDV\b', 'Dolby Vision', hdr)} {bit_depth} {VIDEO_CODECS.get(codec, codec)}"
