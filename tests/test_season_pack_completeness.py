@@ -110,6 +110,7 @@ def test_user_decides_whether_to_mark_pack(manager, monkeypatch, response, marke
     meta = _meta(range(2, 11), tvdb_id=123)
     asyncio.run(manager.check_season_pack_completeness(meta))
     assert meta.season_pack_incomplete is marked
+    assert meta.season_pack_missing_episodes == (["S03E01"] if marked else [])
     assert meta.season == "S03"
     assert meta.season_int == 3
     prompt.assert_awaited_once()
@@ -138,6 +139,7 @@ def test_unattended_mode_respects_confirmation_flag(manager, monkeypatch, confir
     meta = _meta([2], unattended=True, unattended_confirm=confirm)
     asyncio.run(manager.check_season_pack_completeness(meta))
     assert meta.season_pack_incomplete is marked
+    assert meta.season_pack_missing_episodes == ["S03E01"]
     assert prompt.await_count == int(confirm)
 
 

@@ -8,6 +8,7 @@ import os
 import platform
 import random
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -23,7 +24,7 @@ from torf import Torrent
 
 from bin.binary_dependencies import static_release_system
 from bin.get_mkbrr import MkbrrBinaryManager
-from src.app_paths import CODE_DIR
+from src.app_paths import CODE_DIR, STATE_DIR
 from src.binaries import configured_binary
 from src.console import console, is_cli_progress_suppressed, logger, progress_display
 from src.meta import Meta
@@ -43,6 +44,35 @@ def _torrent_content_size(path: str | os.PathLike[str], fallback: int) -> int:
         return int(Torrent.read(path).size or 0) or fallback
     except Exception:
         return fallback
+
+
+def _scan_path_size(path: str | os.PathLike[str]) -> int:
+    """Return total byte size of a file or directory tree using os.scandir."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return 0
+    if stat.S_ISREG(st.st_mode):
+        return st.st_size
+    if not stat.S_ISDIR(st.st_mode):
+        return 0
+    total = 0
+    stack: list[str | os.PathLike[str]] = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=True):
+                            total += entry.stat(follow_symlinks=True).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
 
 
 DISC_EXCLUDE_GLOBS = ("._*", "*/._*", "*.lwi")
@@ -329,16 +359,7 @@ class TorrentCreator:
                         exclude.extend(f"*{extension}" for extension in SUBTITLE_EXTENSIONS)
 
                 # Calculate initial size
-                def calculate_size() -> int:
-                    size = 0
-                    if Path(path).is_file():
-                        size = Path(path).stat().st_size
-                    elif Path(path).is_dir():
-                        for root, _dirs, files in os.walk(path):
-                            size += sum((Path(root) / f).stat().st_size for f in files if (Path(root) / f).is_file())
-                    return size
-
-                initial_size = await asyncio.to_thread(calculate_size)
+                initial_size = await asyncio.to_thread(_scan_path_size, path)
 
                 mkbrr_exclude: str | None = None
                 use_mkbrr = bool(meta.mkbrr)
@@ -354,7 +375,7 @@ class TorrentCreator:
                         # Validate input path to prevent potential command injection
                         if not Path(path).exists():
                             raise ValueError(f"Path does not exist: {path}")
-                        mkbrr_binary = cls.get_mkbrr_path(meta)
+                        mkbrr_binary = await cls.ensure_mkbrr_path(meta)
                         # Validate mkbrr binary exists and is executable
                         if not Path(mkbrr_binary).exists():
                             raise FileNotFoundError(f"mkbrr binary not found: {mkbrr_binary}")
@@ -543,8 +564,8 @@ class TorrentCreator:
                     exclude_globs=exclude,
                     include_globs=include,
                     creation_date=datetime.now(UTC),
-                    comment=f"{meta.ua_name} (fork)",
-                    created_by=f"{meta.ua_name} (fork)",
+                    comment=meta.ua_name,
+                    created_by=meta.ua_name,
                     piece_size=piece_size,
                 )
                 progress_id = f"torrent-hash-{meta.uuid}"
@@ -719,6 +740,19 @@ class TorrentCreator:
             raise FileNotFoundError(f"mkbrr binary not found: {binary_path}")
 
         return str(binary_path)
+
+    @classmethod
+    async def ensure_mkbrr_path(cls, meta: Meta) -> str:
+        """Return the mkbrr binary path, lazily provisioning it on demand if missing."""
+        try:
+            return cls.get_mkbrr_path(meta)
+        except FileNotFoundError:
+            pass
+        resolved_base_dir = meta.base_dir or str(STATE_DIR)
+        ensured = await MkbrrBinaryManager.ensure_mkbrr_binary(resolved_base_dir)
+        if ensured and Path(ensured).exists():
+            return ensured
+        return cls.get_mkbrr_path(meta)
 
 
 def build_mkbrr_exclude_string(root_folder: str, filelist: Sequence[str], allow_subs: bool = False) -> str:

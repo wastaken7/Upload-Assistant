@@ -105,7 +105,7 @@ def test_peergarden_uploads_native_screenshot_files(
 ) -> None:
     tracker = PeerGarden({"DEFAULT": {}, "TRACKERS": {"PEERGARDEN": {"api_key": "test-key"}}})
     hosted_url = "https://images.example/old.png"
-    signature = "Shared with Upload-Assistant 1.2.3 (fork)"
+    signature = "Upload-Assistant 1.2.3"
     meta = Meta(
         base_dir=str(tmp_path),
         uuid="release",

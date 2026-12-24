@@ -584,7 +584,7 @@ class AmigosShare:
             return (path.name, await cover_file.read(), IMAGE_TYPES[path.suffix.casefold()])
 
     def signature(self, meta: Meta) -> str:
-        return f"[center][url=https://github.com/wastaken7/Upload-Assistant][size=13]Compartilhado com {meta.ua_name} {meta.current_version} (fork)[/size][/url][/center]"
+        return f"[center][url=https://github.com/wastaken7/Upload-Assistant][size=13]{meta.ua_signature}[/size][/url][/center]"
 
     async def build_description(self, meta: Meta) -> str:
         """Videos need no description of their own (rule 6.7); other categories need one in Portuguese (6.8)."""

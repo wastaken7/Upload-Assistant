@@ -81,3 +81,28 @@ def test_replace_retries_while_meta_is_locked(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert json.loads(meta_file.read_text(encoding="utf-8"))["title"] == "New fictional release"
     assert list(meta_file.parent.glob(".meta-*.json")) == []
+
+
+def test_write_meta_file_serializes_before_yielding_to_thread(tmp_path, monkeypatch):
+    meta, meta_file = _meta(tmp_path)
+    meta.tracker_status = {"ALPHA": {"status": "pending"}}
+    original_to_thread = asyncio.to_thread
+    observed_args = []
+
+    async def recording_to_thread(func, *args, **kwargs):
+        observed_args.append((func, args))
+        # Mutate nested structures after write_meta_file yields to the worker thread.
+        meta.tracker_status["BETA"] = {"status": "uploaded"}
+        meta.tracker_status["ALPHA"]["status"] = "mutated"
+        return await original_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr("src.meta_file.asyncio.to_thread", recording_to_thread)
+
+    asyncio.run(write_meta_file(meta))
+
+    assert len(observed_args) == 1
+    _func, args = observed_args[0]
+    assert isinstance(args[0], str)
+    written = json.loads(meta_file.read_text(encoding="utf-8"))
+    assert written["tracker_status"] == {"ALPHA": {"status": "pending"}}
+    assert list(meta_file.parent.glob(".meta-*.json")) == []
