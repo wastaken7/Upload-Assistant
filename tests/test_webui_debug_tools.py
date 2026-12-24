@@ -216,6 +216,32 @@ async def test_check_release_name_strips_every_media_extension(name, expected):
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
+        ("[SubsPlease] Example Anime - 01 (1080p) [12345678].mkv", "SubsPlease"),
+        ("[Judas] Example Anime - S01E01 [1080p][HEVC x265 10bit][Dual-Audio].mkv", "Judas"),
+        ("Example Show (2023) S01 (1080p BluRay x265 10bit) [EMBER]", "EMBER"),
+        ("Example Movie (2024) 1080p BluRay x265 10bit Dual-Audio [Judas].mkv", "Judas"),
+        ("[REC] (2007) 1080p BluRay x264-GROUP.mkv", "GROUP"),
+        ("[REC] [2007] [1080p BluRay] x264-GROUP.mkv", "GROUP"),
+        ("[REC] (2007).mkv", None),
+        ("Film.2024.1080p.BluRay.x264 - GROUP [HDR10].mkv", "GROUP"),
+        ("Film.2024.1080p.WEB-DL.DDP5.1 - GROUP [HDR10].mkv", "GROUP"),
+        ("Show [1080p] S01E02 - The Beginning [Judas].mkv", "Judas"),
+        ("Show - 01 [1080p][Judas][Multi Subs 23 Languages].mkv", "Judas"),
+        ("Show - 01 [Judas] (1080p).mkv", "Judas"),
+        ("Spider-Man [Judas].mkv", "Judas"),
+        ("Film (2024) [1080p] [DTS-HD MA 5.1 24bit].mkv", None),
+    ],
+)
+async def test_check_release_name_reads_bracketed_anime_groups(name, expected):
+    result = await check_release_name(name)
+
+    assert result["ua"]["release_group"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
         ("Artist.Album.2020-GROUP.flac", "MUSIC"),
         ("Show.S01E02.1080p.WEB-DL-GROUP.mkv", "TV"),
         ("Show.S01.1080p.WEB-DL-GROUP", "TV"),
