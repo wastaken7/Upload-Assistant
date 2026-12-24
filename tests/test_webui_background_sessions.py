@@ -159,6 +159,10 @@ def test_closed_tab_keeps_upload_running_and_reattach_replays_missed_output(star
     client = server.app.test_client()
     sessions = client.get("/api/sessions").get_json()["sessions"]
     assert [(item["session_id"], item["label"], item["running"]) for item in sessions] == [("keep-running", "Fictional Journey 2024", True)]
+    # A reloaded WebUI matches the restored tab to the release paths it runs.
+    item_paths = webui_session_state.active_processes["keep-running"]["item_paths"]
+    assert item_paths
+    assert sessions[0]["paths"] == item_paths
 
     resumed = client.get(f"/api/session_stream?session_id=keep-running&after={first['seq']}", buffered=False)
     resumed_events = _events(resumed)
@@ -448,3 +452,13 @@ def test_session_settings_are_reparsed_only_when_a_config_changes(monkeypatch) -
     first = webui_sessions._webui_session_settings()
     assert webui_sessions._webui_session_settings() == first
     assert len(calls) == 2  # user and example config, parsed once
+
+
+def test_display_paths_preserve_aliases_only_for_matching_items(tmp_path) -> None:
+    from web_ui.routes.sessions import _display_paths
+
+    canonical = [os.path.normcase(os.path.realpath(tmp_path / "release"))]
+    alias = str(tmp_path / "folder" / ".." / "release")
+    assert _display_paths([alias], canonical) == [alias]
+    assert _display_paths([str(tmp_path / "other")], canonical) == canonical
+    assert _display_paths([], canonical) == canonical
