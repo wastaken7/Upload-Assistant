@@ -236,11 +236,17 @@ async def _fetch_verified_image(url: str, timeout: httpx.Timeout | None = None) 
     # Handle when pixhost url points to web_url and convert to raw_url
     if url.startswith("https://pixhost.to/show/"):
         url = url.replace("https://pixhost.to/show/", "https://img1.pixhost.to/images/", 1)
-    if not is_public_http_url(url):
-        logger.info(f"[red]Refusing non-public image URL: {url}[/red]")
-        return None
     if timeout is None:
         timeout = httpx.Timeout(20.0, connect=10.0)
+    dns_timeout = timeout.connect if timeout.connect is not None else timeout.read
+    try:
+        is_public = await asyncio.wait_for(asyncio.to_thread(is_public_http_url, url), timeout=dns_timeout)
+    except TimeoutError:
+        logger.info(f"[red]Timeout resolving image link: {url}[/red]")
+        return None
+    if not is_public:
+        logger.info(f"[red]Refusing non-public image URL: {url}[/red]")
+        return None
 
     try:
         async with stateless_async_client(timeout=timeout) as session:

@@ -559,6 +559,39 @@ def test_fetch_verified_image_rejects_non_public_urls_before_http_request(monkey
     assert requests_made == []
 
 
+def test_fetch_verified_image_times_out_during_dns_check_without_http_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    requests_made: list[str] = []
+
+    def slow_is_public(_url: str) -> bool:
+        started.set()
+        release.wait(timeout=5.0)
+        return True
+
+    class FailingAsyncClient:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            requests_made.append("client-created")
+            raise AssertionError("HTTP client must not be created when URL resolution times out")
+
+    monkeypatch.setattr(trackermeta, "is_public_http_url", slow_is_public)
+    monkeypatch.setattr(httpx, "AsyncClient", FailingAsyncClient)
+
+    async def exercise() -> tuple[bytes, int, int] | None:
+        try:
+            return await trackermeta._fetch_verified_image(
+                "https://iili.io/slow-dns.png",
+                timeout=httpx.Timeout(0.05, connect=0.05),
+            )
+        finally:
+            release.set()
+
+    result = asyncio.run(exercise())
+    assert started.is_set()
+    assert result is None
+    assert requests_made == []
+
+
 def test_pooled_requests_share_client_with_distinct_per_request_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
     orig_client = httpx.AsyncClient
     clients_created = 0
