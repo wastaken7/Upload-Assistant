@@ -297,7 +297,9 @@ async def _download_image_for_rehost(meta: Meta, collection_name: str, raw_url: 
     destination = directory / f"{filename}{suffix}"
 
     try:
-        # Manually follow redirects to validate each hop against SSRF
+        # Manually follow redirects to validate each hop against SSRF.
+        # Use an isolated per-download client so transient cookies set during redirects
+        # stay available to subsequent hops of this download without leaking across downloads.
         current_url = raw_url
         async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=60.0) as client:
             for _ in range(4):

@@ -32,6 +32,7 @@ from src.distributors import distributor_id as resolve_distributor_id
 from src.distributors import distributor_name
 from src.exportmi import export_info
 from src.genre_map import AUDIBLE_ENG_GENRE_MAP, AUDIBLE_PTBR_GENRE_MAP, ENG_TO_PTBR_GENRE_MAP
+from src.http_client import request_timeout_kwargs, stateless_async_client
 from src.languages import languages_manager
 from src.manual_input import Question, ask
 from src.meta import Meta
@@ -666,8 +667,8 @@ class Common:
         }
         url = f"{torrent_url}{id}"
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.get(url=url, params=params, headers=headers)
+            async with stateless_async_client(timeout=30.0) as client:
+                response = await client.get(url=url, params=params, headers=headers, **request_timeout_kwargs(30.0))
                 json_response = response.json()
                 observe_tracker_response(self.config, meta, tracker, response, json_response)
         except (httpx.RequestError, httpx.TimeoutException) as e:
@@ -889,7 +890,12 @@ class Common:
         cache_key = (tracker.upper(), url)
         if cache_key in _UNSUPPORTED_INFO_HASH_URLS:
             return None
-        response = await client.get(url=url, params={"api_token": api_key, "info_hash": info_hash, "perPage": 1}, headers=headers)
+        response = await client.get(
+            url=url,
+            params={"api_token": api_key, "info_hash": info_hash, "perPage": 1},
+            headers=headers,
+            **request_timeout_kwargs(5.0),
+        )
         if response.status_code in {401, 403}:
             response.raise_for_status()
         if response.status_code in _UNSUPPORTED_INFO_HASH_STATUS_CODES:
@@ -963,7 +969,7 @@ class Common:
 
         # Make the GET request with proper encoding handled by 'params'
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with stateless_async_client(timeout=5.0) as client:
                 if id and public_torrent_url:
                     logger.info(f"Searching for information on [bold cyan]{tracker.title()}[/bold cyan] ({public_torrent_url.rstrip('/')}/{id})")
                 else:
@@ -983,7 +989,7 @@ class Common:
                 if exact is not None:
                     response, json_response = exact
                 else:
-                    response = await client.get(url=url, params=params, headers=headers)
+                    response = await client.get(url=url, params=params, headers=headers, **request_timeout_kwargs(5.0))
                     json_response = response.json()
                 observe_tracker_response(self.config, meta, tracker, response, json_response)
         except httpx.HTTPStatusError as e:
@@ -1160,7 +1166,7 @@ class Common:
                 return None
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with stateless_async_client() as client:
                 # get douban url
                 if meta.imdb_tt:
                     data["search"] = meta.imdb_tt
