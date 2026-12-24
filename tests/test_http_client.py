@@ -108,6 +108,7 @@ def test_stateless_async_client_respects_monkeypatched_factory(monkeypatch: pyte
 
     async def exercise() -> None:
         assert http_client.is_mocked_async_client()
+        assert http_client.request_timeout_kwargs(60.0) == {}
         async with http_client.stateless_async_client(follow_redirects=True, timeout=15.0) as client:
             assert isinstance(client, FakeClient)
             assert client.entered
@@ -393,8 +394,127 @@ def test_rehostimages_download_respects_mocked_async_client_without_timeout_arg(
     assert result is not None
     assert result.read_bytes() == png_bytes
     assert requested_urls == ["https://example.test/screen.png"]
-    assert created_kwargs == [{"timeout": 60.0, "trust_env": False}]
-    assert http_client.request_timeout_kwargs(60.0) == {}
+    assert created_kwargs == [{"follow_redirects": False, "trust_env": False, "timeout": 60.0}]
+
+
+def test_rehostimages_download_preserves_redirect_cookies_without_leaking_between_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    orig_client = httpx.AsyncClient
+    png_bytes = _make_png(64, 64)
+    seen_cookies: dict[str, list[str | None]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        seen_cookies.setdefault(path, []).append(request.headers.get("Cookie"))
+        if path == "/redirect.png":
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://images.example.test/final.png",
+                    "Set-Cookie": "rehost_token=hop-secret; Path=/",
+                },
+                request=request,
+            )
+        if path == "/final.png":
+            if request.headers.get("Cookie") != "rehost_token=hop-secret":
+                return httpx.Response(403, content=b"missing cookie", request=request)
+            return httpx.Response(200, headers={"Content-Type": "image/png"}, content=png_bytes, request=request)
+        if path == "/other.png":
+            return httpx.Response(200, headers={"Content-Type": "image/png"}, content=png_bytes, request=request)
+        if path == "/private-redirect.png":
+            return httpx.Response(
+                302,
+                headers={"Location": "http://127.0.0.1/secret.png"},
+                request=request,
+            )
+        return httpx.Response(404, request=request)
+
+    class MockTransportClient(orig_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockTransportClient)
+    monkeypatch.setattr(
+        rehostimages,
+        "is_public_http_url",
+        lambda url: not url.startswith("http://127.0.0.1"),
+    )
+
+    meta = Meta(base_dir=str(tmp_path), uuid="rehost-cookies")
+
+    async def exercise() -> tuple[Path | None, Path | None, Path | None]:
+        first = await rehostimages._download_image_for_rehost(meta, "screenshots", "https://images.example.test/redirect.png")
+        second = await rehostimages._download_image_for_rehost(meta, "screenshots", "https://images.example.test/other.png")
+        blocked = await rehostimages._download_image_for_rehost(meta, "screenshots", "https://images.example.test/private-redirect.png")
+        return first, second, blocked
+
+    first_path, second_path, blocked_path = asyncio.run(exercise())
+
+    assert first_path is not None
+    assert first_path.read_bytes() == png_bytes
+    assert second_path is not None
+    assert second_path.read_bytes() == png_bytes
+    assert blocked_path is None
+    assert seen_cookies["/redirect.png"] == [None]
+    assert seen_cookies["/final.png"] == ["rehost_token=hop-secret"]
+    assert seen_cookies["/other.png"] == [None]
+    assert "/secret.png" not in seen_cookies
+
+
+def test_trackermeta_check_images_saves_query_string_urls_safely(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    orig_client = httpx.AsyncClient
+    png_bytes_a = _make_png(1920, 1080)
+    png_bytes_b = _make_png(1920, 1080) + b"\x00"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = png_bytes_b if "v=2" in str(request.url) else png_bytes_a
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=content, request=request)
+
+    class MockTransportClient(orig_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+            kwargs.pop("verify", None)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockTransportClient)
+    monkeypatch.setattr(trackermeta, "expected_images", 5)
+
+    meta = Meta(base_dir=str(tmp_path), uuid="query-urls", resolution="1080p")
+    url_a = "https://iili.io/screen.png?v=1&token=abc"
+    url_b = "https://iili.io/screen.png?v=2&token=xyz"
+    url_root = "https://iili.io/?id=42"
+    imagelist = [
+        {"raw_url": url_a, "img_url": url_a, "web_url": "https://freeimage.host/i/a"},
+        {"raw_url": url_b, "img_url": url_b, "web_url": "https://freeimage.host/i/b"},
+        {"raw_url": url_root, "img_url": url_root, "web_url": "https://freeimage.host/i/c"},
+    ]
+
+    async def exercise() -> list[dict[str, Any]]:
+        try:
+            return await trackermeta.check_images_concurrently(imagelist, meta)
+        finally:
+            await http_client.close_shared_async_clients()
+
+    valid = asyncio.run(exercise())
+    assert len(valid) == 3
+    save_dir = tmp_path / "tmp" / "query-urls"
+    saved_files = sorted(save_dir.iterdir())
+    assert len(saved_files) == 3
+    for saved in saved_files:
+        assert "?" not in saved.name
+        assert "&" not in saved.name
+    assert (save_dir / trackermeta._safe_image_filename(url_a)).read_bytes() == png_bytes_a
+    assert (save_dir / trackermeta._safe_image_filename(url_b)).read_bytes() == png_bytes_b
+    assert (save_dir / trackermeta._safe_image_filename(url_root)).read_bytes() == png_bytes_a
+    assert meta.image_sizes[url_a] == len(png_bytes_a)
+    assert meta.image_sizes[url_b] == len(png_bytes_b)
+    assert meta.image_sizes[url_root] == len(png_bytes_a)
 
 
 def test_pooled_requests_share_client_with_distinct_per_request_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:

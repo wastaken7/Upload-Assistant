@@ -13,7 +13,6 @@ import httpx
 
 from src.artwork import is_public_http_url, is_valid_image_bytes
 from src.console import logger
-from src.http_client import request_timeout_kwargs, stateless_async_client
 from src.meta import Meta
 from src.release_locks import release_image_lock
 from src.screenshot_manifest import files as manifest_files
@@ -298,15 +297,17 @@ async def _download_image_for_rehost(meta: Meta, collection_name: str, raw_url: 
     destination = directory / f"{filename}{suffix}"
 
     try:
-        # Manually follow redirects to validate each hop against SSRF
+        # Manually follow redirects to validate each hop against SSRF.
+        # Use an isolated per-download client so transient cookies set during redirects
+        # stay available to subsequent hops of this download without leaking across downloads.
         current_url = raw_url
-        async with stateless_async_client(follow_redirects=False, trust_env=False, timeout=60.0) as client:
+        async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=60.0) as client:
             for _ in range(4):
                 if not is_public_http_url(current_url):
                     logger.warning(f"[yellow]Cannot download {collection_name} image: redirect target {current_url} is not a public HTTP(S) URL[/yellow]")
                     return None
 
-                response = await client.get(current_url, **request_timeout_kwargs(60.0))
+                response = await client.get(current_url)
                 if response.is_redirect:
                     location = response.headers.get("Location")
                     if not location:

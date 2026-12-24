@@ -1,5 +1,7 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import asyncio
+import hashlib
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from io import BytesIO
@@ -32,6 +34,25 @@ type ImageDict = dict[str, Any]
 
 
 expected_images = 0
+
+
+def _safe_image_filename(img_url: str) -> str:
+    """Derive a cross-platform safe local filename from an image URL without query strings."""
+    parsed = urlparse(img_url)
+    raw_name = Path(parsed.path).name
+    sanitized = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).rstrip(" .")
+    if sanitized in {"", ".", ".."}:
+        stem, suffix = "image", ".img"
+    else:
+        parsed_path = Path(sanitized)
+        stem = parsed_path.stem.rstrip(" .")[:120] or "image"
+        suffix = parsed_path.suffix.rstrip(" .")
+        if suffix == ".":
+            suffix = ""
+    if parsed.query or sanitized in {"", ".", ".."}:
+        digest = hashlib.sha256(img_url.encode("utf-8")).hexdigest()[:12]
+        return f"{stem}_{digest}{suffix or '.img'}"
+    return f"{stem}{suffix}"
 
 
 def _apply_config(next_config: dict[str, Any]) -> None:
@@ -171,7 +192,7 @@ async def check_images_concurrently(imagelist: Sequence[ImageDict], meta: Meta) 
 
             # Save image
             Path(save_directory).mkdir(parents=True, exist_ok=True)
-            image_filename = Path(save_directory) / Path(img_url).name
+            image_filename = Path(save_directory) / _safe_image_filename(img_url)
             await asyncio.to_thread(Path(image_filename).write_bytes, image_content)
 
             logger.info(f"Saved {img_url} as {image_filename}")
