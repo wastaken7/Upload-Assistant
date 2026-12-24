@@ -15,6 +15,7 @@ import httpx
 from PIL import Image
 
 from src import webui_events
+from src.artwork import is_public_http_url
 from src.bbcode import BBCODE
 from src.btnid import BtnIdManager
 from src.console import buffer_console_logs, logger
@@ -41,7 +42,8 @@ def _safe_image_filename(img_url: str) -> str:
     parsed = urlparse(img_url)
     raw_name = Path(parsed.path).name
     sanitized = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).rstrip(" .")
-    if sanitized in {"", ".", ".."}:
+    unusable = sanitized in {"", ".", ".."}
+    if unusable:
         stem, suffix = "image", ".img"
     else:
         parsed_path = Path(sanitized)
@@ -49,10 +51,11 @@ def _safe_image_filename(img_url: str) -> str:
         suffix = parsed_path.suffix.rstrip(" .")
         if suffix == ".":
             suffix = ""
-    if parsed.query or sanitized in {"", ".", ".."}:
+    candidate = f"{stem}{suffix}"
+    if parsed.query or unusable or candidate != raw_name:
         digest = hashlib.sha256(img_url.encode("utf-8")).hexdigest()[:12]
         return f"{stem}_{digest}{suffix or '.img'}"
-    return f"{stem}{suffix}"
+    return candidate
 
 
 def _apply_config(next_config: dict[str, Any]) -> None:
@@ -233,6 +236,9 @@ async def _fetch_verified_image(url: str, timeout: httpx.Timeout | None = None) 
     # Handle when pixhost url points to web_url and convert to raw_url
     if url.startswith("https://pixhost.to/show/"):
         url = url.replace("https://pixhost.to/show/", "https://img1.pixhost.to/images/", 1)
+    if not is_public_http_url(url):
+        logger.info(f"[red]Refusing non-public image URL: {url}[/red]")
+        return None
     if timeout is None:
         timeout = httpx.Timeout(20.0, connect=10.0)
 

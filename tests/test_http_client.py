@@ -194,6 +194,7 @@ def test_trackermeta_check_images_downloads_each_image_once(monkeypatch: pytest.
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", CountingAsyncClient)
+    monkeypatch.setattr(trackermeta, "is_public_http_url", lambda _url: True)
     monkeypatch.setattr(trackermeta, "expected_images", 3)
 
     meta = Meta(base_dir=str(tmp_path), uuid="single-dl", resolution="1080p")
@@ -269,6 +270,7 @@ def test_fetch_verified_image_uses_tls_verification(monkeypatch: pytest.MonkeyPa
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", RecordingAsyncClient)
+    monkeypatch.setattr(trackermeta, "is_public_http_url", lambda _url: True)
 
     async def exercise() -> tuple[bytes, int, int] | None:
         try:
@@ -483,6 +485,7 @@ def test_trackermeta_check_images_saves_query_string_urls_safely(
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", MockTransportClient)
+    monkeypatch.setattr(trackermeta, "is_public_http_url", lambda _url: True)
     monkeypatch.setattr(trackermeta, "expected_images", 5)
 
     meta = Meta(base_dir=str(tmp_path), uuid="query-urls", resolution="1080p")
@@ -515,6 +518,45 @@ def test_trackermeta_check_images_saves_query_string_urls_safely(
     assert meta.image_sizes[url_a] == len(png_bytes_a)
     assert meta.image_sizes[url_b] == len(png_bytes_b)
     assert meta.image_sizes[url_root] == len(png_bytes_a)
+
+
+def test_safe_image_filename_hashes_truncated_and_sanitized_names() -> None:
+    assert trackermeta._safe_image_filename("https://iili.io/screen1.png") == "screen1.png"
+
+    long_a = f"https://iili.io/{'a' * 120}_01.png"
+    long_b = f"https://iili.io/{'a' * 120}_02.png"
+    name_a = trackermeta._safe_image_filename(long_a)
+    name_b = trackermeta._safe_image_filename(long_b)
+    assert name_a != name_b
+    assert name_a.endswith(".png")
+    assert name_b.endswith(".png")
+
+    sanitized_a = trackermeta._safe_image_filename("https://iili.io/shot:1.png")
+    sanitized_b = trackermeta._safe_image_filename("https://iili.io/shot*1.png")
+    assert sanitized_a != sanitized_b
+    assert ":" not in sanitized_a
+    assert "*" not in sanitized_b
+
+
+def test_fetch_verified_image_rejects_non_public_urls_before_http_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests_made: list[str] = []
+
+    class FailingAsyncClient:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            requests_made.append("client-created")
+            raise AssertionError("HTTP client must not be created for non-public image URLs")
+
+    monkeypatch.setattr(httpx, "AsyncClient", FailingAsyncClient)
+
+    async def exercise() -> tuple[tuple[bytes, int, int] | None, tuple[bytes, int, int] | None]:
+        loopback = await trackermeta._fetch_verified_image("http://127.0.0.1/secret.png")
+        private = await trackermeta._fetch_verified_image("http://10.0.0.1/internal.png")
+        return loopback, private
+
+    loopback_res, private_res = asyncio.run(exercise())
+    assert loopback_res is None
+    assert private_res is None
+    assert requests_made == []
 
 
 def test_pooled_requests_share_client_with_distinct_per_request_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
