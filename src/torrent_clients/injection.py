@@ -13,7 +13,14 @@ from uuid import uuid4
 import httpx
 from torf import Torrent
 
-from src.config_sync import ConfigSyncError, _parse_config, config_write_lock
+from src.config_sync import (
+    ConfigSyncError,
+    _parse_config,
+    config_write_lock,
+    remember_config,
+)
+from src.config_sync import _loaded_config_fingerprints as _loaded
+from src.config_sync import config_fingerprint as fingerprint
 from src.console import logger
 from src.meta import Meta
 from src.release_locks import release_routing_lock
@@ -25,17 +32,6 @@ from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold
 from src.torrent_clients.routed_qbit import Target
 from src.torrent_clients.routing import OPTIONS, OutsideMapping, Source, check_destination, mapped, media_type, named_qbit, options, route, validate_settings
 from src.torrent_manifest import TorrentManifest
-
-_loaded: dict[Path, bytes | None] = {}
-
-
-def fingerprint(path: Path) -> bytes | None:
-    return hashlib.sha256(path.read_bytes()).digest() if path.is_file() else None
-
-
-def remember_config(path: Path) -> None:
-    # The CLI imports Python once. Do not re-execute configuration on a retry.
-    _loaded[path] = fingerprint(path)
 
 
 def endpoint_id(config: dict[str, Any], name: str) -> str:

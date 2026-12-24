@@ -1,6 +1,7 @@
 """Safely add new bundled configuration defaults to a user's config file."""
 
 import ast
+import hashlib
 import os
 import pprint
 import shutil
@@ -25,6 +26,17 @@ _USER_MANAGED_PATHS = frozenset(
         ("DEFAULT", "tag_overrides"),
     }
 )
+
+_loaded_config_fingerprints: dict[Path, bytes | None] = {}
+
+
+def config_fingerprint(path: Path) -> bytes | None:
+    return hashlib.sha256(path.read_bytes()).digest() if path.is_file() else None
+
+
+def remember_config(path: Path) -> None:
+    # The CLI imports Python once. Do not re-execute configuration on a retry.
+    _loaded_config_fingerprints[path] = config_fingerprint(path)
 
 
 class ConfigSyncError(RuntimeError):

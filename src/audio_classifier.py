@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +11,7 @@ from typing import Any
 
 import mutagen
 
+from src import release_inventory
 from src.book_prep import BOOK_EXTENSIONS
 
 AUDIOBOOK_CONTAINER_EXTENSIONS = frozenset({".m4b", ".aax", ".aaxc"})
@@ -197,7 +197,7 @@ async def detect_audio_category(_meta: Any, path: Path | str) -> AudioCategoryRe
 
     all_files: list[Path] = []
     if path_obj.is_dir():
-        for root, _, files in os.walk(path_obj):
+        for root, _, files in release_inventory.walk(path_obj):
             all_files.extend(Path(root) / file for file in files)
     else:
         all_files = [path_obj]

@@ -177,6 +177,14 @@ def test_language_slot_before_resolution() -> None:
     assert _build(meta, rules) == "Synthetic Feature 2024 Extended REPACK FRENCH 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP"
 
 
+def test_disc_language_labels_full_discs() -> None:
+    rules = VideoNameRules(language_slot="before_resolution")
+    meta = _meta(type="DISC", is_disc="BDMV", source="Blu-ray", region="FRA", audio="DTS-HD MA 5.1", audio_languages=["French"], original_language="fr")
+
+    assert _build(meta, rules) == "Synthetic Feature 2024 1080p FRA Blu-ray AVC DTS-HD MA 5.1-TESTGROUP"
+    assert _build(meta, VideoNameRules(language_slot="before_resolution", disc_language=True)) == "Synthetic Feature 2024 FRENCH 1080p FRA Blu-ray AVC DTS-HD MA 5.1-TESTGROUP"
+
+
 def test_blutopia_uses_imdb_title_aka_and_year() -> None:
     meta = _meta(type="ENCODE", source="BluRay", video_encode="x264", aka="AKA Tmdb Alternate", imdb_info={"title": "Imdb Feature", "aka": "Imdb Original", "year": 2023})
 
@@ -202,6 +210,14 @@ def test_ulcx_omits_hybrid_for_webdl_and_aka_for_anime() -> None:
     meta = _meta(webdv=True, anime=True, imdb_info={"title": "Synthetic Feature", "aka": "Gensaku Taitoru", "year": 2024})
 
     assert _tracker_name(ULCX, meta) == "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP"
+
+
+@pytest.mark.parametrize("tracker_class", [Blutopia, LST, ULCX])
+@pytest.mark.parametrize("web_type", ["WEBDL", "WEBRIP"])
+def test_shared_names_omit_hardcoded_subtitle_marker(tracker_class: type, web_type: str) -> None:
+    name = _tracker_name(tracker_class, _meta(type=web_type, hardcoded_subs=True))
+
+    assert " HC " not in name
 
 
 def test_ulcx_keeps_hybrid_for_remux() -> None:

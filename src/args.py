@@ -14,10 +14,25 @@ from typing import Any, TextIO, cast
 import argcomplete
 
 from src.app_paths import DATA_DIR
-from src.audible import normalize_audible_url
-from src.bluray_com import normalize_bluray_url
 from src.meta import Meta
 from src.upload_schedule import parse_duration, resolve_upload_at
+
+
+# src.audible and src.bluray_com are slow to import (~360 ms together) and are
+# only needed when a URL is actually normalized, so `upload.py -h` and shell
+# tab completion skip them. The wrappers keep the original names because
+# argparse uses a type callable's __name__ in its "invalid ... value" errors.
+def normalize_audible_url(value: str) -> str:
+    from src.audible import normalize_audible_url as _normalize_audible_url
+
+    return _normalize_audible_url(value)
+
+
+def normalize_bluray_url(value: str) -> str:
+    from src.bluray_com import normalize_bluray_url as _normalize_bluray_url
+
+    return _normalize_bluray_url(value)
+
 
 CATEGORY_CHOICES = ("movie", "tv", "sports", "fanres", "book", "game", "music", "xxx")
 MUSIC_MEDIA_CHOICES = ("cd", "web", "vinyl", "dvd", "bd", "soundboard", "sacd", "dat", "cassette")
@@ -1074,6 +1089,13 @@ class Args:
         )
         _set_completer(action_ih, imghost_completer)
         parser.add_argument("-siu", "--skip-imagehost-upload", dest="skip_imghost_upload", action="store_true", required=False, help="Skip Uploading to an image host")
+        parser.add_argument(
+            "--skip-screens",
+            dest="skip_screens",
+            action="store_true",
+            required=False,
+            help="Skip screenshot capture while keeping the configured screenshot count for tracker rules",
+        )
         parser.add_argument("-th", "--torrenthash", nargs=1, required=False, help="Torrent Hash to re-use from your client's session directory")
         parser.add_argument("-nfo", "--nfo", action="store_true", required=False, help="Use .nfo in directory for description")
         parser.add_argument("-k", "--keywords", nargs=1, required=False, help="Add comma separated keywords e.g. 'keyword, keyword2, etc'")
@@ -1105,7 +1127,7 @@ class Args:
         parser.add_argument("-st", "--stream", action="store_true", required=False, help="Stream Optimized Upload")
         parser.add_argument("-webdv", "--webdv", action="store_true", required=False, help="Contains a Dolby Vision layer converted using dovi_tool (HYBRID)")
         parser.add_argument("-hc", "--hardcoded-subs", action="store_true", required=False, help="Contains hardcoded subs", dest="hardcoded_subs")
-        parser.add_argument("-hcl", "--hardcoded-subs-language", nargs=1, required=False, help="Language/s of hardcoded subtitles", dest="hardcoded_subs_language")
+        parser.add_argument("-hcl", "--hardcoded-subs-language", nargs=1, required=False, help="Language of the hardcoded subtitles", dest="hardcoded_subs_language")
         parser.add_argument("-pr", "--personalrelease", action="store_true", required=False, help="Personal Release")
         parser.add_argument("-sdc", "--skip-dupe-check", action="store_true", required=False, help="Ignore dupes and upload anyway (Skips dupe check)", dest="dupe")
         parser.add_argument(
