@@ -88,11 +88,12 @@ def name_mismatches(name: str, tracks: Sequence[Mapping[str, Any]]) -> list[str]
             if claim and len(distinct) < minimum:
                 problems.append(f"name says {claim}, audio is only in: {', '.join(distinct)}")
 
-    match = re.search(r"(?<![A-Z0-9])(DDP|DD\+|DD|E-?AC-?3|AC-?3|AAC|FLAC|OPUS)(?:[ .]?([1257]\.[01]))?(?![A-Z0-9])", tags, re.IGNORECASE)
-    if match and audio:
+    found = [(str(track.get("Format") or ""), _number(track.get("Channels"))) for track in audio]
+    # A track without a measured format proves nothing.
+    measured = bool(found) and all(track_codec for track_codec, _ in found)
+    for match in re.finditer(r"(?<![A-Z0-9])(DDP|DD\+|DD|E-?AC-?3|AC-?3|AAC|FLAC|OPUS)(?:[ .]?([1257]\.[01]))?(?![A-Z0-9])", tags, re.IGNORECASE):
         codec, channels = AUDIO_CODECS[match.group(1).upper().replace("-", "")], CHANNEL_COUNTS.get(match.group(2) or "")
-        found = [(str(track.get("Format") or ""), _number(track.get("Channels"))) for track in audio]
-        if not any(codec == found_codec and channels in (None, found_channels) for found_codec, found_channels in found):
+        if measured and not any(codec == found_codec and channels in (None, found_channels) for found_codec, found_channels in found):
             problems.append(f"name says {match.group(0)}, audio is {', '.join(dict.fromkeys(f'{found_codec} {found_channels}ch' for found_codec, found_channels in found))}")
     if (
         _claim("Atmos", tags)

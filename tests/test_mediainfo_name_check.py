@@ -40,6 +40,9 @@ DUAL = [audio("pt-BR"), audio("en")]
             [SDR, audio("en", Format="MLP FBA", Channels="8"), audio("en", Format="AC-3", Title="Compatibility Track")],
         ),
         ("Fictional.Film.2026.1080p.WEB-DL.DDP.H.264-Example.mkv", [SDR, audio("en")]),
+        ("Fictional.Film.2026.1080p.WEB-DL.DDP.AAC2.0.x264-Example.mkv", [SDR, audio("en"), audio("en", Format="AAC", Channels="2")]),
+        # A track without a measured format disproves nothing.
+        ("Fictional.Film.2026.1080p.WEB-DL.Opus.x264-Example.mkv", [SDR, {**audio("en"), "Format": {}}]),
         # Regional variants are different audio tracks, and a missing language proves nothing.
         ("Fictional.Film.2026.1080p.WEB-DL.DUAL-Example.mkv", [SDR, audio("pt-BR"), audio("pt-PT")]),
         ("Fictional.Film.2026.1080p.WEB-DL.DUAL-Example.mkv", [SDR, audio("pt"), audio("")]),
@@ -66,6 +69,7 @@ def test_names_that_match_are_silent(name, tracks) -> None:
         ("DV-Example.mkv", [SDR, audio("en")], "name says DV, video has no Dolby Vision"),
         ("HDR10+-Example.mkv", [SDR, audio("en")], "name says HDR10+, video is SDR"),
         ("DDP2.0-Example.mkv", [SDR, audio("en")], "name says DDP2.0, audio is E-AC-3 6ch"),
+        ("DDP.AAC2.0-Example.mkv", [SDR, audio("en")], "name says AAC2.0, audio is E-AC-3 6ch"),
         ("Opus-Example.mkv", [SDR, audio("en")], "name says Opus, audio is E-AC-3 6ch"),
         ("DUAL-Example.mkv", [SDR, audio("pt"), audio("en", Title="Compatibility Track")], "name says DUAL, audio is only in: pt"),
         ("DDP5.1.Atmos-Example.mkv", [SDR, audio("en")], "name says Atmos, no audio track has it"),
