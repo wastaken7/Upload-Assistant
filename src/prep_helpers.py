@@ -1044,7 +1044,8 @@ async def validate_media(prep_instance: Any, meta: Meta) -> None:
     mediainfo_tracks: list[dict[str, Any]] = [t for t in tracks_raw if _is_str_dict(t)] if _is_obj_list(tracks_raw) else []
     meta.has_multiple_default_subtitle_tracks = len([track for track in mediainfo_tracks if track.get("@type") == "Text" and track.get("Default") == "Yes"]) > 1
 
-    if not meta.is_disc and meta.category in ("MOVIE", "TV") and parse_bool(prep_instance.config["DEFAULT"].get("check_name_against_mediainfo", True)):
+    # Movies and TV may still have no category here: it is detected with the metadata.
+    if not meta.is_disc and (meta.category or "MOVIE").upper() in ("MOVIE", "TV") and parse_bool(prep_instance.config["DEFAULT"].get("check_name_against_mediainfo", True)):
         await confirm_release_name(meta, mediainfo_tracks)
 
     # Check if there's a language restriction

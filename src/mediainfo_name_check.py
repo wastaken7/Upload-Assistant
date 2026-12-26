@@ -32,9 +32,14 @@ def _number(value: Any) -> int:
 
 
 def _tags(name: str) -> str:
-    """The part after the year, season or resolution, so title words ("Dual", "HDR") are not claims."""
+    """The technical part of the name, so words of a title ("Dual", "HDR") or a group are not claims."""
     match = re.search(r"[ ._(\[](?:(?:19|20)\d{2}|S\d{1,4}(?:E\d+)*|\d{3,4}[pi])(?=[ ._)\]-])", name, re.IGNORECASE)
-    return name[match.start() :] if match else ""
+    if not match:
+        return ""
+    # An episode title sits between the episode number and the resolution.
+    episode = re.search(r"[ ._]S\d{1,4}[ ._]?E\d+.*?(?=[ ._]\d{3,4}[pi][ ._-])", name, re.IGNORECASE)
+    tags = name[episode.end() if episode else match.start() :]
+    return re.sub(r"-[^-. ]+(?:\.\w{2,4})?$", "", tags)
 
 
 def _resolution(width: int, height: int) -> int:
@@ -52,7 +57,7 @@ def name_mismatches(name: str, tracks: Sequence[Mapping[str, Any]]) -> list[str]
     """Claims in ``name`` that the MediaInfo ``tracks`` disprove, as messages for the uploader."""
     tags = _tags(name)
     video = next((track for track in tracks if track.get("@type") == "Video"), None)
-    audio = [track for track in tracks if track.get("@type") == "Audio" and not re.search(r"commentary|compatibility", str(track.get("Title") or ""), re.IGNORECASE)]
+    audio = [track for track in tracks if track.get("@type") == "Audio" and "commentary" not in str(track.get("Title") or "").lower()]
     problems: list[str] = []
 
     if video is not None:
@@ -74,7 +79,8 @@ def name_mismatches(name: str, tracks: Sequence[Mapping[str, Any]]) -> list[str]
         if (claim := _claim(r"HDR(?:10)?(?:\+|P(?:lus)?)?", tags)) and not hdr_format.strip() and not re.search(r"PQ|HLG", transfer):
             problems.append(f"name says {claim}, video is SDR")
 
-    languages = [str(track.get("Language") or "").lower() for track in audio]
+    # A compatibility track repeats a language, but the name may state its codec.
+    languages = [str(track.get("Language") or "").lower() for track in audio if "compatibility" not in str(track.get("Title") or "").lower()]
     if languages and not UNKNOWN_LANGUAGES.intersection(languages):
         distinct = sorted(set(languages))
         for pattern, minimum in ((r"DUAL(?:[ .-]?AUDIO)?", 2), (r"MULTI", 2)):
@@ -82,12 +88,12 @@ def name_mismatches(name: str, tracks: Sequence[Mapping[str, Any]]) -> list[str]
             if claim and len(distinct) < minimum:
                 problems.append(f"name says {claim}, audio is only in: {', '.join(distinct)}")
 
-    match = re.search(r"(?<![A-Z0-9])(DDP|DD\+|DD|E-?AC-?3|AC-?3|AAC|FLAC|OPUS)[ .]?([1257]\.[01])(?!\d)", tags, re.IGNORECASE)
+    match = re.search(r"(?<![A-Z0-9])(DDP|DD\+|DD|E-?AC-?3|AC-?3|AAC|FLAC|OPUS)(?:[ .]?([1257]\.[01]))?(?![A-Z0-9])", tags, re.IGNORECASE)
     if match and audio:
-        wanted = (AUDIO_CODECS[match.group(1).upper().replace("-", "")], CHANNEL_COUNTS.get(match.group(2)))
+        codec, channels = AUDIO_CODECS[match.group(1).upper().replace("-", "")], CHANNEL_COUNTS.get(match.group(2) or "")
         found = [(str(track.get("Format") or ""), _number(track.get("Channels"))) for track in audio]
-        if wanted[1] and wanted not in found:
-            problems.append(f"name says {match.group(0)}, audio is {', '.join(dict.fromkeys(f'{codec} {channels}ch' for codec, channels in found))}")
+        if not any(codec == found_codec and channels in (None, found_channels) for found_codec, found_channels in found):
+            problems.append(f"name says {match.group(0)}, audio is {', '.join(dict.fromkeys(f'{found_codec} {found_channels}ch' for found_codec, found_channels in found))}")
     if (
         _claim("Atmos", tags)
         and audio
