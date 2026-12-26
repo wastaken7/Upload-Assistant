@@ -30,7 +30,9 @@ from src.exportmi import export_info, get_conformance_error, mi_resolution, vali
 from src.get_source import get_source
 from src.imdb import imdb_manager, imdb_match_rejection
 from src.languages import languages_manager
+from src.manual_input import is_interactive
 from src.media_extensions import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+from src.mediainfo_name_check import name_mismatches
 from src.meta import Meta
 from src.region import get_distributor, get_mediainfo_service, get_region, get_service
 from src.sports import detect_sports
@@ -958,7 +960,29 @@ def calculate_source_size(_prep_instance: Any, meta: Meta, videopath: str) -> No
     logger.debug(f"[cyan]Calculated source size: {meta.source_size} bytes")
 
 
-async def validate_media(_prep_instance: Any, meta: Meta) -> None:
+async def confirm_release_name(meta: Meta, tracks: list[dict[str, Any]]) -> None:
+    """Warn about claims in the release name that MediaInfo disproves; an attended user decides whether to go on."""
+    problems = name_mismatches(Path(meta.path).name, tracks)
+    if not problems:
+        return
+    logger.info("[yellow]The release name does not match MediaInfo:[/yellow]")
+    for problem in problems:
+        logger.info(f"[yellow] - {problem}[/yellow]")
+    if not is_interactive(meta):
+        return
+    try:
+        with webui_events.field_prompt("Release name does not match MediaInfo", {"Name": Path(meta.path).name}, hint="; ".join(problems)):
+            proceed = await prompt_in_thread(cli_ui.ask_yes_no, "The release name does not match MediaInfo, proceed to upload anyway?", default=False)
+    except EOFError:
+        logger.info("\n[red]Exiting on user request (Ctrl+C)[/red]")
+        await cleanup_manager.cleanup()
+        cleanup_manager.reset_terminal()
+        sys.exit(1)
+    if not proceed:
+        raise Exception("The release name does not match MediaInfo")
+
+
+async def validate_media(prep_instance: Any, meta: Meta) -> None:
     conform_issues = await get_conformance_error(meta)
     if conform_issues:
         upload = False
@@ -1019,6 +1043,9 @@ async def validate_media(_prep_instance: Any, meta: Meta) -> None:
     tracks_raw = media.get("track") if _is_str_dict(media) else None
     mediainfo_tracks: list[dict[str, Any]] = [t for t in tracks_raw if _is_str_dict(t)] if _is_obj_list(tracks_raw) else []
     meta.has_multiple_default_subtitle_tracks = len([track for track in mediainfo_tracks if track.get("@type") == "Text" and track.get("Default") == "Yes"]) > 1
+
+    if not meta.is_disc and meta.category in ("MOVIE", "TV") and parse_bool(prep_instance.config["DEFAULT"].get("check_name_against_mediainfo", True)):
+        await confirm_release_name(meta, mediainfo_tracks)
 
     # Check if there's a language restriction
     if meta.has_languages:
