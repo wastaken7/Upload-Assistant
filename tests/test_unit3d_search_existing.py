@@ -55,9 +55,11 @@ def test_tmdb_duplicate_search_omits_category_filter(monkeypatch: pytest.MonkeyP
 
     asyncio.run(tracker.search_existing(meta))
 
-    assert len(requests) == 1  # noqa: S101
-    assert ("tmdbId", "123") in requests[0]  # noqa: S101
-    assert not any(key == "categories[]" for key, _value in requests[0])  # noqa: S101
+    # Samaritano also searches its moderation queue.
+    assert len(requests) == (2 if tracker_class is Samaritano else 1)  # noqa: S101
+    for params in requests:
+        assert ("tmdbId", "123") in params  # noqa: S101
+        assert not any(key == "categories[]" for key, _value in params)  # noqa: S101
 
 
 def test_missing_tmdb_keeps_category_filter(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,6 +93,8 @@ class DetailFakeClient:
     async def get(self, url: str, headers: dict[str, str], params: list[tuple[str, Any]] | None = None) -> Any:
         _ = (headers, params)
         self.calls.append(url)
+        if url.endswith("/pending"):
+            return DetailResponse({"data": []})
         if url.endswith("/filter"):
             data = [
                 {"id": "1", "attributes": {"name": "Fictional Film 2021 1080p Blu-ray AVC", "type": "Full Disc", "resolution": "1080p", "size": 1}},
@@ -128,7 +132,7 @@ def test_missing_mediainfo_is_fetched_per_torrent(monkeypatch: pytest.MonkeyPatc
     meta = Meta(category="MOVIE", tmdb=123, resolution="1080p", type="WEBDL")
     dupes = asyncio.run(tracker.search_existing(meta))
 
-    detail_calls = [call for call in calls if not call.endswith("/filter")]
+    detail_calls = [call for call in calls if not call.endswith(("/filter", "/pending"))]
     # The full disc is skipped and the upload's resolution is fetched first.
     assert [call.rsplit("/", 1)[1] for call in detail_calls] == ["3", "2"]  # noqa: S101
     by_id = {dupe["id"]: dupe for dupe in dupes}
@@ -143,7 +147,8 @@ def test_missing_mediainfo_is_not_fetched_without_slot_rules(monkeypatch: pytest
     tracker = Samaritano({"DEFAULT": {"slot_rules": False}, "TRACKERS": {"SAMARITANO": {"api_key": "test-key"}}})
     asyncio.run(tracker.search_existing(Meta(category="MOVIE", tmdb=123, resolution="1080p", type="WEBDL")))
 
-    assert all(call.endswith("/filter") for call in calls)  # noqa: S101
+    assert all(call.endswith(("/filter", "/pending")) for call in calls)  # noqa: S101
+    assert calls.count(f"{Samaritano.base_url}/api/torrents/pending") == 1  # noqa: S101
 
 
 def test_whole_title_search_keeps_basic_results_filtered(monkeypatch: pytest.MonkeyPatch) -> None:
