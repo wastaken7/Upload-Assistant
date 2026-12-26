@@ -23,6 +23,9 @@ config: dict[str, Any] = {
         "webui_debug_tools": False,
         # Set to True to apply argument overrides from data/templates/user-args.json.
         "user_overrides": False,
+        # Compare the release name with MediaInfo and warn about claims the file disproves: resolution,
+        # codecs, HDR/DV, Atmos, and DUAL/MULTi with a single audio language. Attended runs ask before going on.
+        "check_name_against_mediainfo": True,
         # Apply --personalrelease when the detected release group matches any tag (case-insensitive).
         "personal_release_groups": [],
         # Set to True to suppress configuration warnings at startup.
