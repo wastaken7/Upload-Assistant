@@ -449,7 +449,9 @@ def test_get_database_identifier_returns_tmdb_id():
 
 def test_search_existing_queries_only_media_identifiers():
     tracker = object.__new__(BJShare)
-    tracker.session = FakeSession()
+    response = FakeResponse()
+    response.text = '<a href="logout.php?auth=abcdef"></a><div class="main_column"><table><tr id="torrent123"></tr></table></div>'
+    tracker.session = FakeSession(response)
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
@@ -1011,3 +1013,58 @@ def test_get_credits_optional_field_does_not_ask(monkeypatch):
 @pytest.mark.parametrize("anime, genres, expected", [(True, ["Animation", "Hentai"], "1"), (True, ["Animation"], "2"), (False, ["Hentai"], "2")])
 def test_get_adulto_marks_hentai_anime(anime, genres, expected):
     assert bare_tracker().get_adulto(Meta(category="TV", anime=anime, genres=genres)) == expected  # noqa: S101
+
+
+class RoutedSession:
+    """Answers the ID search with an empty group, the title search with a result list and a group page with a release."""
+
+    def __init__(self, search_rows: str) -> None:
+        self.calls: list[dict[str, str]] = []
+        self.cookies = None
+        self.search_rows = search_rows
+
+    async def get(self, _url, *, params, follow_redirects):
+        assert follow_redirects  # noqa: S101
+        self.calls.append(params)
+        response = FakeResponse()
+        if params.get("searchstr") == "Fictional Adventure":
+            response.text = f'<table id="torrent_table">{self.search_rows}</table>'
+        elif params.get("id") == "77":
+            response.text = (
+                '<div class="main_column"><table><tr id="torrent123" data-torrentname="Fictional.Adventure.2026.1080p-Example">'
+                '<td>➟ [MKV / H.264 / WEB-DL / Full HD]</td><td class="number_column nobr">1 GiB</td></tr></table></div>'
+            )
+        return response
+
+
+def bjs_search_row(imdb_tt: str, group: int) -> str:
+    return (
+        f'<tr class="torrent"><td><a href="https://www.imdb.com/title/{imdb_tt}">IMDb</a><a href="torrents.php?id={group}&amp;torrentid=123">Fictional Adventure</a></td></tr>'
+    )
+
+
+@pytest.mark.parametrize("category", ["MOVIE", "TV"])
+def test_search_existing_leaves_an_empty_group_for_the_one_with_releases(category) -> None:
+    tracker, meta = audio_search(category, "Dual Áudio", "")
+    # The first result only shares the start of the ID, so it is another title.
+    tracker.session = RoutedSession(bjs_search_row("tt9999999990", 66) + bjs_search_row("tt999999999", 77))
+
+    dupes = asyncio.run(tracker.search_existing(meta))
+
+    assert [(dupe["id"], dupe["res"], dupe["type"]) for dupe in dupes] == [("123", "1080p", "WEB-DL")]  # noqa: S101
+    assert tracker.session.calls == [{"searchstr": "tt999999999"}, {"searchstr": "Fictional Adventure"}, {"id": "77"}]  # noqa: S101
+
+
+def test_search_existing_ignores_title_results_of_another_imdb_id() -> None:
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    tracker.session = RoutedSession(bjs_search_row("tt111111111", 77))
+
+    assert asyncio.run(tracker.search_existing(meta)) == []  # noqa: S101
+    assert {"id": "77"} not in tracker.session.calls  # noqa: S101
+
+
+def test_search_existing_keeps_a_group_that_has_releases() -> None:
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+
+    assert len(asyncio.run(tracker.search_existing(meta))) == 1  # noqa: S101
+    assert tracker.session.calls == [{"searchstr": "tt999999999"}]  # noqa: S101

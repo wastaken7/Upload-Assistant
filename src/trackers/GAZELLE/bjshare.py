@@ -1361,6 +1361,33 @@ class BJShare:
         logger.info(f"{self.tracker}: Skipping {upload_audio} upload because a {existing} version already exists.")
         return False
 
+    async def _skip_empty_group(self, response: httpx.Response, search_url: str, title: str, imdb_tt: str) -> httpx.Response:
+        """Return the group that holds the releases when the ID search opened one without any.
+
+        The site can have two groups with the same IMDb ID, and the ID search may open the empty one.
+        The title search lists the other one; only results that link to the same IMDb ID are trusted.
+        """
+        details = BeautifulSoup(response.text, "html.parser").find("div", class_="main_column")
+        if not isinstance(details, Tag) or details.find("tr", id=re.compile(r"^torrent\d+$")):
+            return response
+
+        results = await self.session.get(search_url, params={"searchstr": title}, follow_redirects=True)
+        results.raise_for_status()
+        table = BeautifulSoup(results.text, "html.parser").find("table", id="torrent_table")
+        if not isinstance(table, Tag):
+            return response
+
+        for row in table.find_all("tr", class_="torrent"):
+            if not row.find("a", href=re.compile(rf"imdb\.com/title/{re.escape(imdb_tt)}(?!\d)")):
+                continue
+            link = row.find("a", href=re.compile(r"torrentid=\d+"))
+            group = re.search(r"[?&]id=(\d+)", str(link.get("href", ""))) if isinstance(link, Tag) else None
+            if group:
+                other = await self.session.get(search_url, params={"id": group.group(1)}, follow_redirects=True)
+                other.raise_for_status()
+                return other
+        return response
+
     async def search_existing(self, meta: Meta) -> list[dict[str, str | list[str] | bool]]:
         dupes: list[dict[str, str | list[str] | bool]] = []
         category = meta.category
@@ -1447,6 +1474,9 @@ class BJShare:
         response = response or fallback_response
         if response is None:
             return dupes
+
+        if category in ("TV", "MOVIE") and meta.imdb_tt and title:
+            response = await self._skip_empty_group(response, search_url, title, meta.imdb_tt)
 
         soup = BeautifulSoup(response.text, "html.parser")
 
