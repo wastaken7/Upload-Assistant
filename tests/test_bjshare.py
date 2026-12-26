@@ -1018,7 +1018,8 @@ def test_get_adulto_marks_hentai_anime(anime, genres, expected):
 class RoutedSession:
     """Answers the ID search with an empty group, the title search with a result list and a group page with a release."""
 
-    def __init__(self, search_rows: str) -> None:
+    def __init__(self, search_rows: str, expires_at: str = "") -> None:
+        self.expires_at = expires_at
         self.calls: list[dict[str, str]] = []
         self.cookies = None
         self.search_rows = search_rows
@@ -1027,7 +1028,9 @@ class RoutedSession:
         assert follow_redirects  # noqa: S101
         self.calls.append(params)
         response = FakeResponse()
-        if params.get("searchstr") == "Fictional Adventure":
+        if self.expires_at in params.values():
+            response.text = '<form action="login.php"></form>'
+        elif params.get("searchstr") == "Fictional Adventure":
             response.text = f'<table id="torrent_table">{self.search_rows}</table>'
         elif params.get("id") == "77":
             response.text = (
@@ -1061,6 +1064,22 @@ def test_search_existing_ignores_title_results_of_another_imdb_id() -> None:
 
     assert asyncio.run(tracker.search_existing(meta)) == []  # noqa: S101
     assert {"id": "77"} not in tracker.session.calls  # noqa: S101
+
+
+@pytest.mark.parametrize("expires_at", ["Fictional Adventure", "77"])
+def test_search_existing_skips_the_tracker_when_the_session_expires_in_the_title_search(expires_at) -> None:
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    tracker.session = RoutedSession(bjs_search_row("tt999999999", 77), expires_at)
+    failures: list[str] = []
+
+    async def record_failure(_meta, name, _text) -> None:
+        failures.append(name)
+
+    tracker.cookie_validator.handle_validation_failure = record_failure
+
+    assert asyncio.run(tracker.search_existing(meta)) == []  # noqa: S101
+    assert meta.skipping == tracker.tracker  # noqa: S101
+    assert failures == [tracker.tracker]  # noqa: S101
 
 
 def test_search_existing_keeps_a_group_that_has_releases() -> None:
