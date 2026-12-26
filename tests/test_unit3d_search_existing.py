@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 
 from src.meta import Meta
+from src.trackersetup import TrackerSetup
 from src.trackers.UNIT3D.aither import Aither
 from src.trackers.UNIT3D.samaritano import Samaritano
 from src.trackers.UNIT3D.torrentdesi import DesiTorrents
@@ -273,3 +274,27 @@ def test_disc_detected_by_upload_type_id_when_mapping_has_no_disc(monkeypatch: p
     asyncio.run(tracker.search_existing(Meta(category="MOVIE", tmdb=123, resolution="1080p", type="DISC", is_disc="BDMV")))
 
     assert any(call.endswith("/9") for call in calls)  # noqa: S101
+
+
+def test_samaritano_banned_groups_without_api_key_uses_built_in_list(tmp_path: Any) -> None:
+    setup = TrackerSetup({"TRACKERS": {"SAMARITANO": {}}, "DEFAULT": {}})
+    meta = Meta(base_dir=str(tmp_path), tag="-YIFY", unattended=True)
+
+    assert asyncio.run(setup.check_banned_group("SAMARITANO", Samaritano.banned_groups, meta))  # noqa: S101
+
+
+def test_samaritano_pending_release_is_reported_as_dupe(monkeypatch: pytest.MonkeyPatch) -> None:
+    class PendingClient(FakeAsyncClient):
+        async def get(self, *, url: str, headers: dict[str, str], params: list[tuple[str, Any]]) -> Any:
+            _ = (headers, params)
+            if not url.endswith("/pending"):
+                return DetailResponse({"data": []})
+            entry = {"id": 7, "name": "Fictional Film 2021 1080p WEB-DL H.264-NOGRPA", "size": 1, "tmdb_id": 123, "type": "WEB-DL", "resolution": "1080p", "files": []}
+            return DetailResponse({"data": [entry]})
+
+    monkeypatch.setattr("src.trackers.UNIT3D.httpx.AsyncClient", lambda **kwargs: PendingClient([], **kwargs))
+    tracker = Samaritano({"DEFAULT": {}, "TRACKERS": {"SAMARITANO": {"api_key": "test-key"}}})
+
+    dupes = asyncio.run(tracker.search_existing(Meta(category="MOVIE", tmdb=123, resolution="1080p", type="WEBDL")))
+
+    assert [(dupe["id"], dupe["link"]) for dupe in dupes] == [(7, f"{Samaritano.base_url}/torrents/pending")]  # noqa: S101

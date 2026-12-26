@@ -313,7 +313,9 @@ class TrackerSetup:
         if not await self.should_update(file_path):
             return file_path
 
-        api_key = self.config["TRACKERS"][tracker]["api_key"].strip()
+        api_key = str(self.config.get("TRACKERS", {}).get(tracker, {}).get("api_key") or "").strip()
+        if not api_key:
+            return None
         auth_mode = getattr(tracker_instance, "banned_groups_auth_mode", "bearer")
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if auth_mode == "bearer":
