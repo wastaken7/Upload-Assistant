@@ -127,6 +127,7 @@ class ItaTorrents(UNIT3D):
             year = ""
 
         dubs = await self.get_dubs(meta)
+        subs = self.get_subs(meta)
 
         """
         From https://itatorrents.xyz/wikis/20
@@ -139,11 +140,11 @@ class ItaTorrents(UNIT3D):
         """
 
         if type_name == "DISC" or type_name == "REMUX":
-            itt_name = f"{title} {year} {season}{episode} {repack} {resolution} {edition} {region} {three_d} {source} {'REMUX' if type_name == 'REMUX' else ''} {hdr} {video_codec} {dubs} {audio}"
+            itt_name = f"{title} {year} {season}{episode} {repack} {resolution} {edition} {region} {three_d} {source} {'REMUX' if type_name == 'REMUX' else ''} {hdr} {video_codec} {dubs} {audio} {subs}"
 
         else:
             type_name = type_name.replace("WEBDL", "WEB-DL").replace("WEBRIP", "WEBRip").replace("DVDRIP", "DVDRip").replace("ENCODE", "BluRay")
-            itt_name = f"{title} {year} {season}{episode} {repack} {resolution} {edition} {three_d} {type_name} {dubs} {audio} {hdr} {video_codec}"
+            itt_name = f"{title} {year} {season}{episode} {repack} {resolution} {edition} {three_d} {type_name} {dubs} {audio} {subs} {hdr} {video_codec}"
 
         try:
             itt_name = " ".join(itt_name.split())
@@ -160,6 +161,18 @@ class ItaTorrents(UNIT3D):
         itt_name = itt_name.replace("Dubbed", "").replace("Dual-Audio", "")
 
         return {"name": re.sub(r"\s{2,}", " ", itt_name)}
+
+    @staticmethod
+    def get_subs(meta: Meta) -> str:
+        # Title structure (https://itatorrents.xyz/wikis/20): list subtitle languages, or MULTI SUBS when more than 3.
+        value = meta.subtitle_languages
+        langs = [value] if isinstance(value, str) else list(value or [])
+        codes = sorted({str(lang)[:3].upper() for lang in langs if str(lang).strip()})
+        if not codes:
+            return ""
+        if len(codes) > 3:
+            return "MULTI SUBS"
+        return " ".join(codes) + " SUBS"
 
     async def get_dubs(self, meta: Meta) -> str:
         if not meta.language_checked:

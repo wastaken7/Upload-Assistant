@@ -11,11 +11,12 @@ from src.trackers.naming import BLU_EDITION_TERMS, VideoNameRules, add_incomplet
 from src.trackers.UNIT3D import UNIT3D
 
 Config = dict[str, Any]
-# OldToons uses English names only, keeps resolution and codec on DVDs, and spells the dub "Dual Audio".
+# OldToons uses English names only, keeps resolution and codec on DVDs, and labels two audio languages
+# "Dual Audio" and three or more "MULTi".
 OLDTOONS_NAME_RULES = VideoNameRules(
-    english_dub_only=True,
-    keep_multi=True,
+    label_by_language_count=True,
     dual_audio_label="Dual Audio",
+    multi_label="MULTi",
     edition_terms=BLU_EDITION_TERMS,
     dvd_resolution=True,
     dvd_video_codec=True,
@@ -146,6 +147,19 @@ class OldToonsWorld(UNIT3D):
             passed = False
 
         return passed
+
+    async def get_category_id(self, meta: Meta, category: str = "", reverse: bool = False, mapping_only: bool = False) -> dict[str, str]:
+        # OTW files Japanese, Chinese and Korean animation under Anime Movies (7) / Anime TV (8), whatever the dub.
+        category_id = {"MOVIE": "1", "TV": "2"}
+        anime_id = {"MOVIE": "7", "TV": "8"}
+        if mapping_only:
+            return category_id
+        if reverse:
+            return {"1": "MOVIE", "2": "TV", "7": "MOVIE", "8": "TV"}
+        meta_category = category or meta.category
+        if str(meta.original_language or "").lower() in ("ja", "zh", "ko", "cn"):
+            return {"category_id": anime_id.get(meta_category, "0")}
+        return {"category_id": category_id.get(meta_category, "0")}
 
     async def get_type_id(self, meta: Meta, type: str | None = None, reverse: bool = False, mapping_only: bool = False) -> dict[str, str]:
         type_id = {"DISC": "1", "REMUX": "2", "WEBDL": "4", "WEBRIP": "5", "HDTV": "6", "ENCODE": "3", "DVDRIP": "8"}

@@ -463,27 +463,27 @@ async def upload_image_task(args: Sequence[Any]) -> dict[str, Any]:
                 return {"status": "failed", "reason": "Invalid JSON response"}
 
         elif img_host == "onlyimage":
-            url = "https://onlyimage.org/api/1/upload"
+            url = "https://onlyimage.org/api/files"
             try:
                 async with aiofiles.open(image, "rb") as img_file:
-                    encoded_image = base64.b64encode(await img_file.read()).decode("utf8")
+                    files = {"file": (Path(image).name, await img_file.read())}
 
-                data = {"image": encoded_image}
                 headers = {
                     "X-API-Key": config["DEFAULT"]["onlyimage_api"],
                 }
+                data = {"nsfw": "1"} if _meta.adult_media else {}
 
                 async with httpx.AsyncClient() as client:
-                    response = await client.post(url, data=data, headers=headers, timeout=timeout)
+                    response = await client.post(url, files=files, data=data, headers=headers, timeout=timeout)
                     response_data = response.json()
 
-                    if response.status_code != 200 or not response_data.get("success"):
+                    if not response.is_success:
                         logger.info("[yellow]OnlyImage failed, trying next image host")
-                        return {"status": "failed", "reason": "OnlyImage upload failed"}
+                        return {"status": "failed", "reason": response.reason_phrase}
 
-                    img_url = response_data["data"]["medium"]["url"]
-                    raw_url = response_data["data"]["image"]["url"]
-                    web_url = response_data["data"]["url_viewer"]
+                    img_url = response_data.get("display", {}).get("url") or response_data.get("file", {}).get("url")
+                    raw_url = response_data.get("file", {}).get("url") or img_url
+                    web_url = response_data.get("url_viewer", img_url)
 
                     logger.debug(f"[green]Image URLs: img_url={img_url}, raw_url={raw_url}, web_url={web_url}")
 

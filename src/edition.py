@@ -16,6 +16,13 @@ guessit_module: Any = cast(Any, guessit)
 GuessitFn = Callable[[str, dict[str, Any] | None], dict[str, Any]]
 
 RELEASE_TOKEN_RE = re.compile(r"(?<![A-Z0-9])(?:(?:REPACK|PROPER)[2-9]?|RERIP)(?![A-Z0-9])", re.IGNORECASE)
+# IMDb runtime attributes that name a print or a home-video format instead of a cut.
+NON_EDITION_ATTRIBUTE_RE = re.compile(
+    r"\bprints?\b|^(?:blu-?ray|(?:hd[ -]?)?dvd|vhs|laser ?disc|(?:home )?video)(?: (?:version|release|edition))?$",
+    re.IGNORECASE,
+)
+RESTORATION_RE = re.compile(r"\(?\b(?:restored|restoration)\b\)?", re.IGNORECASE)
+CUT_RE = re.compile(r"\b(?:cut|extended|unrated|uncut|uncensored|roadshow)\b", re.IGNORECASE)
 
 
 def _is_obj_list(value: object) -> TypeIs[list[object]]:
@@ -39,6 +46,24 @@ def _has_release_token(value: str, token: str) -> bool:
 def _strip_release_tokens(value: str) -> str:
     """Remove standalone release markers while preserving adjacent text."""
     return RELEASE_TOKEN_RE.sub("", value).strip()
+
+
+def _edition_attributes(edition_info: dict[str, Any]) -> list[str]:
+    """Return the IMDb runtime attributes that describe a cut."""
+    attributes = edition_info.get("attributes")
+    if not _is_obj_list(attributes):
+        return []
+    kept: list[str] = []
+    for attribute in attributes:
+        text = str(attribute).strip()
+        if RESTORATION_RE.search(text):
+            # A restored cut is still that cut; a restoration on its own is not an edition.
+            text = " ".join(RESTORATION_RE.sub(" ", text).split())
+            if not CUT_RE.search(text):
+                continue
+        if text and not NON_EDITION_ATTRIBUTE_RE.search(text):
+            kept.append(text)
+    return kept
 
 
 async def get_edition(video: str, bdinfo: dict[str, Any] | None, filelist: list[str], manual_edition: str | list[str], meta: Meta) -> tuple[str, str, bool]:
@@ -73,21 +98,20 @@ async def get_edition(video: str, bdinfo: dict[str, Any] | None, filelist: list[
                         difference = abs(media_duration_seconds - edition_seconds)
 
                         if difference <= leeway_seconds:
-                            attributes = edition_info.get("attributes")
-                            attributes_list: list[object] = attributes if _is_obj_list(attributes) else []
+                            attributes_list = _edition_attributes(edition_info)
                             has_attributes = bool(attributes_list)
                             logger.debug(
                                 f"[green]Potential match: {edition_info.get('display_name', '')} - duration {edition_formatted}, difference: {format_duration(difference)}[/green]"
                             )
 
                             if has_attributes:
-                                edition_name = " ".join(smart_title(str(attr)) for attr in attributes_list)
+                                edition_name = " ".join(smart_title(attr) for attr in attributes_list)
 
                                 matching_editions.append(
                                     {
                                         "name": edition_name,
                                         "display_name": str(edition_info.get("display_name", "")),
-                                        "has_attributes": bool(edition_info.get("attributes") and len(edition_info["attributes"]) > 0),
+                                        "has_attributes": has_attributes,
                                         "minutes": edition_info.get("minutes"),
                                         "difference": difference,
                                         "formatted_duration": edition_formatted,
@@ -183,10 +207,9 @@ async def get_edition(video: str, bdinfo: dict[str, Any] | None, filelist: list[
 
                         if difference <= leeway_seconds:
                             # Store the complete edition info
-                            attributes = edition_info.get("attributes")
-                            attributes_list: list[object] = attributes if _is_obj_list(attributes) else []
+                            attributes_list = _edition_attributes(edition_info)
                             if attributes_list:
-                                edition_name = " ".join(smart_title(str(attr)) for attr in attributes_list)
+                                edition_name = " ".join(smart_title(attr) for attr in attributes_list)
                             else:
                                 edition_name = f"{edition_info.get('minutes')} Minute Version (Theatrical)"
 
@@ -194,7 +217,7 @@ async def get_edition(video: str, bdinfo: dict[str, Any] | None, filelist: list[
                                 {
                                     "name": edition_name,
                                     "display_name": str(edition_info.get("display_name", "")),
-                                    "has_attributes": bool(edition_info.get("attributes") and len(edition_info["attributes"]) > 0),
+                                    "has_attributes": bool(attributes_list),
                                     "minutes": edition_info.get("minutes"),
                                     "difference": difference,
                                 }

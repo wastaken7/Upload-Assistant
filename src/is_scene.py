@@ -109,44 +109,97 @@ class SceneManager:
         if separator:
             names.extend([f"{prefix}.sample-{group}{sample_ext}", f"{prefix}-sample-{group}{sample_ext}"])
 
-        for name in names:
-            quoted_name = urllib.parse.quote(name, safe="")
-            response = await self._cached_srrdb_request(
-                client,
-                f"https://api.srrdb.com/v1/search/store-real-filename:{quoted_name}",
-                cache_dir / f"{quoted_name}.json",
-            )
+        async def _evaluate_response(response: dict[str, Any] | None) -> tuple[bool, dict[str, Any] | None]:
             if response is None or response.get("warnings"):
-                continue
+                return False, None
             candidates = response.get("results")
             count = response.get("resultsCount")
             if isinstance(count, bool) or not isinstance(count, (int, str)):
-                return None
+                return True, None
             try:
                 count = int(count)
             except ValueError:
-                return None
+                return True, None
             if not _is_obj_list(candidates) or any(
                 not _is_str_dict(candidate) or not isinstance(candidate.get("release"), str) or not candidate["release"].strip() for candidate in candidates
             ):
-                return None
+                return True, None
             # Do not guess from truncated results or fan out over broad searches.
             if count != len(candidates) or len(candidates) > 10:
-                return None
+                return True, None
             if not candidates:
-                continue
+                return False, None
 
             matches: dict[str, dict[str, Any]] = {}
             for candidate in candidates:
                 release = str(candidate["release"])
                 details = await self._release_details(client, release, details_cache_dir)
                 if details is None:
-                    return None
+                    return True, None
                 if any(self._archived_basename(file).casefold() == filename.casefold() for file in self._archived_files(details)):
                     matches[release] = candidate
 
             if matches:
-                return next(iter(matches.values())) if len(matches) == 1 else None
+                return True, next(iter(matches.values())) if len(matches) == 1 else None
+            return False, None
+
+        # Check the exact archived filename first so direct matches avoid sample queries.
+        primary_quoted = urllib.parse.quote(names[0], safe="")
+        primary_response = await self._cached_srrdb_request(
+            client,
+            f"https://api.srrdb.com/v1/search/store-real-filename:{primary_quoted}",
+            cache_dir / f"{primary_quoted}.json",
+        )
+        done, result = await _evaluate_response(primary_response)
+        if done:
+            return result
+
+        sample_names = names[1:]
+        # Evaluate any leading cached variants before launching speculative network lookups.
+        while sample_names:
+            quoted_name = urllib.parse.quote(sample_names[0], safe="")
+            if not (cache_dir / f"{quoted_name}.json").exists():
+                break
+            cached_response = await self._cached_srrdb_request(
+                client,
+                f"https://api.srrdb.com/v1/search/store-real-filename:{quoted_name}",
+                cache_dir / f"{quoted_name}.json",
+            )
+            done, result = await _evaluate_response(cached_response)
+            if done:
+                return result
+            sample_names = sample_names[1:]
+
+        if not sample_names:
+            return None
+
+        semaphore = asyncio.Semaphore(3)
+
+        async def _fetch_variant(name: str) -> dict[str, Any] | None:
+            quoted_name = urllib.parse.quote(name, safe="")
+            async with semaphore:
+                return await self._cached_srrdb_request(
+                    client,
+                    f"https://api.srrdb.com/v1/search/store-real-filename:{quoted_name}",
+                    cache_dir / f"{quoted_name}.json",
+                )
+
+        tasks = [asyncio.create_task(_fetch_variant(name)) for name in sample_names]
+        try:
+            for idx, task in enumerate(tasks):
+                response = await task
+                done, result = await _evaluate_response(response)
+                if done:
+                    for remaining in tasks[idx + 1 :]:
+                        remaining.cancel()
+                    await asyncio.gather(*tasks[idx + 1 :], return_exceptions=True)
+                    return result
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         return None
 
     async def _warn_file_differences(self, video: str, release: str, details: dict[str, Any] | None) -> bool:

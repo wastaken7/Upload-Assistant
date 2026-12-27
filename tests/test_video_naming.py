@@ -212,6 +212,14 @@ def test_ulcx_omits_hybrid_for_webdl_and_aka_for_anime() -> None:
     assert _tracker_name(ULCX, meta) == "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP"
 
 
+@pytest.mark.parametrize("tracker_class", [Blutopia, LST, ULCX])
+@pytest.mark.parametrize("web_type", ["WEBDL", "WEBRIP"])
+def test_shared_names_omit_hardcoded_subtitle_marker(tracker_class: type, web_type: str) -> None:
+    name = _tracker_name(tracker_class, _meta(type=web_type, hardcoded_subs=True))
+
+    assert " HC " not in name
+
+
 def test_ulcx_keeps_hybrid_for_remux() -> None:
     meta = _meta(type="REMUX", source="BluRay", webdv=True, audio="TrueHD 7.1 Atmos")
 
@@ -271,11 +279,103 @@ def test_lst_appends_trump_marker() -> None:
         ),
         (
             _meta(audio="MULTI AAC 2.0", original_language="ja", audio_languages=["Japanese", "English", "French"]),
-            "Synthetic Feature 2024 1080p AMZN WEB-DL MULTI AAC 2.0 H.264-TESTGROUP",
+            "Synthetic Feature 2024 1080p AMZN WEB-DL MULTi AAC 2.0 H.264-TESTGROUP",
         ),
     ],
 )
 def test_oldtoons_follows_its_guide(meta: Meta, expected: str) -> None:
+    assert _tracker_name(OldToonsWorld, meta) == expected
+
+
+def _oldtoons_dvd(**overrides: object) -> Meta:
+    fields: dict[str, object] = {
+        "type": "DISC",
+        "is_disc": "DVD",
+        "year": 1997,
+        "source": "PAL",
+        "dvd_size": "DVD9",
+        "resolution": "576i",
+        "video_codec": "MPEG-2",
+        "audio": "DD 5.1",
+    }
+    fields.update(overrides)
+    return _meta(**fields)
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [
+        (
+            _oldtoons_dvd(original_language="ja", audio_languages=["Italian", "Japanese"]),
+            "Synthetic Feature 1997 576i PAL DVD9 MPEG-2 Dual Audio DD 5.1-TESTGROUP",
+        ),
+        (
+            _oldtoons_dvd(audio_languages=["English", "German", "Spanish"]),
+            "Synthetic Feature 1997 576i PAL DVD9 MPEG-2 MULTi DD 5.1-TESTGROUP",
+        ),
+        (
+            _oldtoons_dvd(audio_languages=["English", "Undetermined"]),
+            "Synthetic Feature 1997 576i PAL DVD9 MPEG-2 DD 5.1-TESTGROUP",
+        ),
+        (
+            _meta(audio_languages=["English", "Spanish"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dual-Audio DD+ 5.1", original_language="ja", audio_languages=["Italian", "Japanese"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="MULTI DD+ 5.1", original_language="ja", audio_languages=["Italian", "Japanese"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dual-Audio DD+ 5.1", audio_languages=[]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="MULTI DD+ 5.1", audio_languages=["Undetermined"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL MULTi DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dual-Audio DD+ 5.1", audio_languages=["English", "Undetermined"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dual-Audio DD+ 5.1", original_language="ja", audio_languages=["English"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio_languages=["English", "No"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _oldtoons_dvd(audio_languages=["No", "English", "German"]),
+            "Synthetic Feature 1997 576i PAL DVD9 MPEG-2 Dual Audio DD 5.1-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja"),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dubbed DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja", audio_languages=["English", "Portuguese"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dual Audio DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja", audio_languages=["English", "Portuguese", "Spanish"]),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL MULTi DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio="Dubbed DD+ 5.1", original_language="ja", no_dual=True),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL Dubbed DD+ 5.1 H.264-TESTGROUP",
+        ),
+        (
+            _meta(audio_languages=["English", "German", "Spanish"], no_dual=True),
+            "Synthetic Feature 2024 1080p AMZN WEB-DL DD+ 5.1 H.264-TESTGROUP",
+        ),
+    ],
+)
+def test_oldtoons_labels_audio_by_language_count(meta: Meta, expected: str) -> None:
     assert _tracker_name(OldToonsWorld, meta) == expected
 
 

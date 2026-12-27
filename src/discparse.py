@@ -630,25 +630,33 @@ class DiscParse:
                     filesdict[trimmed[:2]] = []
                 filesdict[trimmed[:2]].append(trimmed)
             main_set_duration: float = 0.0
+            vob_sets = list(filesdict.values())
+            mi_semaphore = asyncio.Semaphore(4)
 
-            for vob_set in filesdict.values():
-                try:
-                    ifo_file = f"VTS_{vob_set[0][:2]}_0.IFO"
+            async def _probe_vob_set_duration(
+                vob_set: list[str],
+                *,
+                _disc_path: Path = disc_path,
+                _semaphore: asyncio.Semaphore = mi_semaphore,
+            ) -> str:
+                async with _semaphore:
+                    try:
+                        ifo_file = f"VTS_{vob_set[0][:2]}_0.IFO"
+                        vob_set_mi_raw = await asyncio.to_thread(MediaInfo.parse, str(_disc_path / ifo_file), output="JSON")
+                        vob_set_mi = json.loads(str(vob_set_mi_raw))
+                        tracks = vob_set_mi.get("media", {}).get("track", [])
 
-                    vob_set_mi_raw = MediaInfo.parse(str(disc_path / ifo_file), output="JSON")
-                    vob_set_mi = json.loads(str(vob_set_mi_raw))
-                    tracks = vob_set_mi.get("media", {}).get("track", [])
-
-                    if len(tracks) > 1:
-                        vob_set_duration = tracks[1].get("Duration", "Unknown")
-                    else:
+                        if len(tracks) > 1:
+                            return str(tracks[1].get("Duration", "Unknown"))
                         logger.warning("Warning: Expected track[1] is missing.")
-                        vob_set_duration = "Unknown"
+                        return "Unknown"
+                    except Exception as e:
+                        logger.info(f"Error processing VOB set: {e}")
+                        return "Unknown"
 
-                except Exception as e:
-                    logger.info(f"Error processing VOB set: {e}")
-                    vob_set_duration = "Unknown"
+            probed_durations = await asyncio.gather(*(_probe_vob_set_duration(vob_set) for vob_set in vob_sets))
 
+            for vob_set, vob_set_duration in zip(vob_sets, probed_durations, strict=True):
                 if vob_set_duration == "Unknown" or not vob_set_duration.replace(".", "", 1).isdigit():
                     logger.info(f"Skipping VOB set due to invalid duration: {vob_set_duration}")
                     continue
@@ -667,8 +675,12 @@ class DiscParse:
             each["vob"] = vob = str(disc_path / f"VTS_{set}_1.VOB")
             each["ifo"] = ifo = str(disc_path / f"VTS_{set}_0.IFO")
 
-            vob_mi_output = str(MediaInfo.parse(vob, output="STRING", full=False)).replace("\r\n", "\n")
-            ifo_mi_output = str(MediaInfo.parse(ifo, output="STRING", full=False)).replace("\r\n", "\n")
+            vob_mi_raw, ifo_mi_raw = await asyncio.gather(
+                asyncio.to_thread(MediaInfo.parse, vob, output="STRING", full=False),
+                asyncio.to_thread(MediaInfo.parse, ifo, output="STRING", full=False),
+            )
+            vob_mi_output = str(vob_mi_raw).replace("\r\n", "\n")
+            ifo_mi_output = str(ifo_mi_raw).replace("\r\n", "\n")
             each["vob_mi"] = vob_mi_output
             each["ifo_mi"] = ifo_mi_output
             each["vob_mi_full"] = vob_mi_output
@@ -814,7 +826,7 @@ class DiscParse:
                         raise FileNotFoundError(f"Selected .EVO file {selected_evo_path} does not exist.")
 
                     # Parse MediaInfo for the largest .EVO file
-                    original_mediainfo = str(MediaInfo.parse(selected_evo_path, output="STRING", full=False))
+                    original_mediainfo = str(await asyncio.to_thread(MediaInfo.parse, selected_evo_path, output="STRING", full=False))
 
                     modified_mediainfo = re.sub(r"File size\s+:\s+[^\r\n]+", f"File size                                : {total_size / (1024**3):.2f} GiB", original_mediainfo)
                     modified_mediainfo = re.sub(
@@ -953,7 +965,7 @@ class DiscParse:
                         size = file_size
 
                 # Generate MediaInfo for the largest EVO file
-                each["evo_mi"] = MediaInfo.parse(str(disc_path / largest), output="STRING", full=False)
+                each["evo_mi"] = await asyncio.to_thread(MediaInfo.parse, str(disc_path / largest), output="STRING", full=False)
                 each["largest_evo"] = str(disc_path / largest)
 
         return discs

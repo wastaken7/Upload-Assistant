@@ -5,6 +5,7 @@ import ntpath
 import platform
 import re
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -75,13 +76,33 @@ def run_mediainfo(path: str | Path, *, output: str | None = None, full: bool = T
     return result.stdout
 
 
+_SNAKE_CASE_RE = re.compile(r"(?<!^)(?=[A-Z])")
+
+
+@lru_cache(maxsize=512)
 def _snake_case(name: str) -> str:
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).replace("@", "").strip("_").lower()
+    return _SNAKE_CASE_RE.sub("_", name).replace("@", "").strip("_").lower()
 
 
 class MediaInfoTrack:
     def __init__(self, data: dict[str, Any]) -> None:
         self._data = data
+        self._snake_attr_lookup: dict[str, Any] | None = None
+        self._snake_data_cache: dict[str, Any] | None = None
+
+    def _ensure_snake_caches(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        attr_lookup = self._snake_attr_lookup
+        data_cache = self._snake_data_cache
+        if attr_lookup is None or data_cache is None:
+            attr_lookup = {}
+            data_cache = {}
+            for key, value in self._data.items():
+                snake_key = _snake_case(key)
+                attr_lookup.setdefault(snake_key, value)
+                data_cache[snake_key] = value
+            self._snake_attr_lookup = attr_lookup
+            self._snake_data_cache = data_cache
+        return attr_lookup, data_cache
 
     @property
     def track_type(self) -> str | None:
@@ -89,18 +110,20 @@ class MediaInfoTrack:
         return str(value) if value is not None else None
 
     def to_data(self) -> dict[str, Any]:
-        return {_snake_case(key): value for key, value in self._data.items()}
+        _, data_cache = self._ensure_snake_caches()
+        return data_cache.copy()
 
     def __getattr__(self, name: str) -> Any:
-        for key, value in self._data.items():
-            if _snake_case(key) == name:
-                if name == "duration" and value is not None:
-                    try:
-                        return float(value) * 1000
-                    except TypeError, ValueError:
-                        return value
+        attr_lookup, _ = self._ensure_snake_caches()
+        if name not in attr_lookup:
+            return None
+        value = attr_lookup[name]
+        if name == "duration" and value is not None:
+            try:
+                return float(value) * 1000
+            except TypeError, ValueError:
                 return value
-        return None
+        return value
 
 
 class MediaInfoResult:

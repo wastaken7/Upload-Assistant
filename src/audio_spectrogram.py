@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
@@ -158,6 +159,10 @@ def _add_header(image_path: Path, title: str, subtitle: str) -> None:
     canvas.save(image_path)
 
 
+def _spectrogram_concurrency() -> int:
+    return max(1, min(4, os.cpu_count() or 2))
+
+
 def generate_spectrogram(
     stream_index: int,
     stream_label: str,
@@ -187,6 +192,8 @@ def generate_spectrogram(
         "[spectrum]",
         "-frames:v",
         "1",
+        "-compression_level",
+        "0",
         str(output_name),
     ]
     try:
@@ -235,13 +242,15 @@ async def process_audio_spectrograms(meta: Meta, config: dict[str, Any], uploads
         logger.info("[red]Could not find a valid audio or video file to process spectrograms from.[/red]")
         return []
 
-    source_streams: list[tuple[int, Path, list[dict[str, Any]]]] = []
-    for source_position, audio_path in enumerate(audio_sources, start=1):
-        try:
-            streams = await asyncio.to_thread(get_audio_streams, audio_path)
-        except RuntimeError as error:
-            logger.error(f"[red]{error}[/red]")
-            continue
+    semaphore = asyncio.Semaphore(_spectrogram_concurrency())
+
+    async def _probe_source(source_position: int, audio_path: Path) -> tuple[int, Path, list[dict[str, Any]]] | None:
+        async with semaphore:
+            try:
+                streams = await asyncio.to_thread(get_audio_streams, audio_path)
+            except RuntimeError as error:
+                logger.error(f"[red]{error}[/red]")
+                return None
 
         if bdinfo and audio_path == disc_final_path:
             bdinfo_audios = bdinfo.get("audio", [])
@@ -251,8 +260,10 @@ async def process_audio_spectrograms(meta: Meta, config: dict[str, Any], uploads
                     if not tags.get("language") or tags.get("language") == "und":
                         tags["language"] = bdinfo_audios[position].get("language", "und")
                     tags.setdefault("title", bdinfo_audios[position].get("codec", "No Title"))
-        if streams:
-            source_streams.append((source_position, audio_path, streams))
+        return (source_position, audio_path, streams) if streams else None
+
+    probed_sources = await asyncio.gather(*(_probe_source(pos, path) for pos, path in enumerate(audio_sources, start=1)))
+    source_streams: list[tuple[int, Path, list[dict[str, Any]]]] = [item for item in probed_sources if item is not None]
 
     if not source_streams:
         logger.warning("No audio streams found.")
@@ -292,49 +303,57 @@ async def process_audio_spectrograms(meta: Meta, config: dict[str, Any], uploads
         logger.debug(f"[cyan]Loaded {len(cached_images)} matching cached spectrograms.[/cyan]")
         return []
 
-    generated_files: list[str] = []
     progress_id = f"audio-spectrogram-{meta.uuid}"
     publish_progress(progress_id, "Generating audio spectrograms", current=0, total=len(selected_jobs), detail="Preparing audio streams", group="spectrogram", unit="streams")
-    for job_position, (source_position, audio_path, stream) in enumerate(selected_jobs, start=1):
+    completed_jobs = 0
+
+    async def _render_job(source_position: int, audio_path: Path, stream: dict[str, Any]) -> str | None:
+        nonlocal completed_jobs
         tags = stream.get("tags", {})
         label = tags.get("title", f"Stream_{stream['index']}")
         language = tags.get("language", "und")
-        try:
-            file_path = await asyncio.to_thread(
-                generate_spectrogram,
-                int(stream["index"]),
-                label,
-                language,
-                int(stream.get("channels") or 0),
-                audio_path,
-                output_dir,
-                duration,
-                source_position,
-                audio_path.stem,
-            )
-        except RuntimeError as error:
-            logger.error(f"[red]{error}[/red]")
-            publish_progress(
-                progress_id,
-                "Generating audio spectrograms",
-                current=job_position,
-                total=len(selected_jobs),
-                detail=f"{audio_path.name}: stream {stream['index']} failed",
-                status="failed",
-                group="spectrogram",
-                unit="streams",
-            )
-            continue
-        generated_files.append(str(file_path))
+        async with semaphore:
+            try:
+                file_path = await asyncio.to_thread(
+                    generate_spectrogram,
+                    int(stream["index"]),
+                    label,
+                    language,
+                    int(stream.get("channels") or 0),
+                    audio_path,
+                    output_dir,
+                    duration,
+                    source_position,
+                    audio_path.stem,
+                )
+            except RuntimeError as error:
+                logger.error(f"[red]{error}[/red]")
+                completed_jobs += 1
+                publish_progress(
+                    progress_id,
+                    "Generating audio spectrograms",
+                    current=completed_jobs,
+                    total=len(selected_jobs),
+                    detail=f"{audio_path.name}: stream {stream['index']} failed",
+                    status="failed",
+                    group="spectrogram",
+                    unit="streams",
+                )
+                return None
+        completed_jobs += 1
         publish_progress(
             progress_id,
             "Generating audio spectrograms",
-            current=job_position,
+            current=completed_jobs,
             total=len(selected_jobs),
             detail=f"Processed {audio_path.name}: stream {stream['index']}",
             group="spectrogram",
             unit="streams",
         )
+        return str(file_path)
+
+    rendered_files = await asyncio.gather(*(_render_job(source_position, audio_path, stream) for source_position, audio_path, stream in selected_jobs))
+    generated_files: list[str] = [path for path in rendered_files if path is not None]
 
     await record_event_async("artifact", service="screenshot", operation="created", category="spectrogram", count=len(generated_files))
 

@@ -94,6 +94,16 @@ async def get_source(type: str, video: str, path: str, is_disc: str, meta: Meta,
                 except Exception:
                     system = ""
                 if system == "" or system not in ("PAL", "NTSC"):
+                    # Progressive/film-flagged PAL titles may lack "Standard" and report 24 fps,
+                    # so use the frame height (576 = PAL, 480 = NTSC) before falling back to framerate.
+                    tracks = mi.get("media", {}).get("track", []) if isinstance(mi, dict) else []
+                    video = next((t for t in tracks if isinstance(t, dict) and t.get("@type") == "Video"), {})
+                    height = str(video.get("Height", "")).strip()
+                    if height == "576":
+                        system = "PAL"
+                    elif height == "480":
+                        system = "NTSC"
+                if system == "" or system not in ("PAL", "NTSC"):
                     try:
                         framerate = str(mi["media"]["track"][1].get("FrameRate", ""))
                         if "25" in framerate or "50" in framerate:

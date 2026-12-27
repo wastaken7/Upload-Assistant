@@ -151,6 +151,8 @@ class UNIT3D:
         request_params: ParamsList
         request_params = params_list if params_list is not None else list(params_dict.items())
 
+        wants_details = self._wants_torrent_details(meta)
+        missing_key = "bd_info" if meta.is_disc else "media_info"
         urls_to_check = await self.get_search_urls(meta, request_params)
 
         missing_details: list[dict[str, Any]] = []
@@ -165,6 +167,10 @@ class UNIT3D:
                 if response.status_code == 200:
                     data = response.json()
                     self.observe_api_key_expiry(meta, response, data)
+                    # Read the actual query to honor subclass overrides that remove or change filters.
+                    detail_resolutions = {str(value) for key, value in params if key == "resolutions[]"}
+                    detail_types = {str(value) for key, value in params if key == "types[]"}
+                    detail_type = detail_types.pop() if len(detail_types) == 1 else None
                     for each in data.get("data", []):
                         if check_pending:
                             entry_tmdb = str(each.get("tmdb_id") or "")
@@ -211,8 +217,10 @@ class UNIT3D:
                         title_releases.append(result)
                         if self._matches_local_filter(attributes, local_resolution_ids, local_type_id):
                             dupes.append(result)
-                        # Newer UNIT3D versions omit these fields from search results (or send them empty).
-                        missing_key = "bd_info" if meta.is_disc else "media_info"
+                        if not wants_details or check_pending or not torrent_id or attributes.get(missing_key):
+                            continue
+                        if not self._matches_local_filter(attributes, detail_resolutions or None, detail_type):
+                            continue
                         type_label = attributes.get("type")
                         if type_label:
                             entry_is_disc = kind_from_type_label(type_label) == DISC
@@ -221,12 +229,12 @@ class UNIT3D:
                                 disc_type_ids.append(await self._disc_type_ids(meta))
                             entry_type_id = attributes.get("type_id")
                             entry_is_disc = entry_type_id is not None and str(entry_type_id) in disc_type_ids[0]
-                        if not check_pending and torrent_id and not attributes.get(missing_key) and entry_is_disc == bool(meta.is_disc):
+                        if entry_is_disc == bool(meta.is_disc):
                             missing_details.append(result)
                 else:
                     logger.info(f"{self.tracker}: [bold red]Failed to search torrents. HTTP Status: {response.status_code}")
 
-            if missing_details and self._wants_torrent_details(meta):
+            if missing_details:
                 # Some trackers ignore the resolution filter; spend the capped requests on the upload's resolution first.
                 missing_details.sort(key=lambda entry: entry.get("res") != meta.resolution)
                 await self._fill_torrent_details(client, headers, missing_details)
