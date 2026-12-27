@@ -19,6 +19,49 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
     return isinstance(val, list)
 
 
+def parse_tvmaze_id(value: object) -> int | None:
+    """TVmaze returns integers, but manual and saved IDs can be strings."""
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    return value if type(value) is int and value > 0 else None
+
+
+def tvmaze_episode_airdate(meta: Meta) -> str | None:
+    if airdate := meta.manual_date or meta.daily_episode_title or meta.episode_airdate:
+        return str(airdate)
+    if meta.tvdb_episode_id and meta.tvdb_episode_data:
+        tvdb_data = meta.tvdb_episode_data
+        episodes = tvdb_data.get("episodes") if isinstance(tvdb_data, dict) else tvdb_data
+        if _is_obj_list(episodes):
+            for episode in episodes:
+                if _is_obj_dict(episode) and episode.get("id") == meta.tvdb_episode_id:
+                    aired = episode.get("aired")
+                    if isinstance(aired, str) and aired:
+                        return aired
+    tmdb = meta.tmdb_episode_data
+    if tmdb and tmdb.get("season_number", meta.season_int) == meta.season_int and tmdb.get("episode_number", meta.episode_int) == meta.episode_int:
+        aired = tmdb.get("air_date")
+        if isinstance(aired, str) and aired:
+            return aired
+    return None
+
+
+def cached_tvmaze_episode_id(meta: Meta, show_id: int) -> int | None:
+    """Corrections can reuse Meta with a different show, episode or airdate."""
+    data = meta.tvmaze_episode_data or {}
+    episode_id = parse_tvmaze_id(data.get("episode_id"))
+    if episode_id is None or parse_tvmaze_id(data.get("show_id", show_id)) != show_id:
+        return None
+    airdate = data.get("air_date")
+    if meta.manual_date and airdate:
+        return episode_id if airdate == str(meta.manual_date) else None
+    numbers = (data.get("season_number", meta.season_int), data.get("episode_number", meta.episode_int))
+    if meta.episode_int and numbers != (meta.season_int, meta.episode_int):
+        # A date fallback can legitimately have different numbering.
+        return episode_id if airdate and airdate == tvmaze_episode_airdate(meta) else None
+    return episode_id
+
+
 class TvmazeManager:
     async def search_tvmaze(
         self,
@@ -231,6 +274,8 @@ class TvmazeManager:
 
                     # Format the response in a consistent structure
                     return {
+                        "show_id": tvmaze_id,
+                        "episode_id": parse_tvmaze_id(data.get("id")),
                         "episode_name": data.get("name", ""),
                         "overview": summary,
                         "season_number": data.get("season", season),
@@ -238,7 +283,7 @@ class TvmazeManager:
                         "air_date": data.get("airdate", ""),
                         "runtime": data.get("runtime", 0),
                         "series_name": show_data.get("name", data.get("_links", {}).get("show", {}).get("name", "")),
-                        "series_overview": show_data.get("summary", "").replace("<p>", "").replace("</p>", "").strip(),
+                        "series_overview": (show_data.get("summary") or "").replace("<p>", "").replace("</p>", "").strip(),
                         "image": data.get("image", {}).get("original", None) if data.get("image") else None,
                         "image_medium": data.get("image", {}).get("medium", None) if data.get("image") else None,
                         "series_image": show_data.get("image", {}).get("original", None) if show_data.get("image") else None,
@@ -252,43 +297,7 @@ class TvmazeManager:
             if e.response.status_code == 404 and meta is not None:
                 logger.info("[yellow]Episode not found using season/episode, trying date-based lookup...[/yellow]")
 
-                # Try to get airdate from meta data
-                airdate = None
-
-                # First priority: manual_date
-                if meta and meta.manual_date:
-                    manual_date = meta.manual_date
-                    if isinstance(manual_date, str):
-                        airdate = manual_date
-                    logger.debug(f"[cyan]Using manual_date: {airdate}[/cyan]")
-
-                # Second priority: find airdate from tvdb_episode_data using tvdb_episode_id
-                elif meta and meta.tvdb_episode_id and meta.tvdb_episode_data:
-                    tvdb_episode_id = meta.tvdb_episode_id
-                    tvdb_data = meta.tvdb_episode_data
-
-                    episodes: list[dict[str, Any]] = []
-                    if isinstance(tvdb_data, dict):
-                        tvdb_data_dict = tvdb_data
-                        tvdb_episodes_raw = tvdb_data_dict.get("episodes", [])
-                        if isinstance(tvdb_episodes_raw, list):
-                            episodes = list(cast(list[dict[str, Any]], tvdb_episodes_raw))
-                    elif isinstance(tvdb_data, list):
-                        episodes = list(cast(list[dict[str, Any]], tvdb_data))
-
-                    for ep in episodes:
-                        if ep.get("id") == tvdb_episode_id:
-                            ep_airdate = ep.get("aired")
-                            if isinstance(ep_airdate, str):
-                                airdate = ep_airdate
-                                logger.debug(f"[cyan]Found airdate from TVDB episode data: {airdate}[/cyan]")
-                                break
-
-                    if not airdate and meta.debug:
-                        logger.info(f"[yellow]Could not find airdate for TVDB episode ID {tvdb_episode_id}[/yellow]")
-
-                # Try date-based lookup if we have an airdate
-                if isinstance(airdate, str) and airdate:
+                if airdate := tvmaze_episode_airdate(meta):
                     logger.debug(f"[cyan]Attempting TVMaze lookup by date: {airdate}[/cyan]")
                     return await self.get_tvmaze_episode_data_by_date(tvmaze_id, airdate)
                 logger.debug("[yellow]No airdate available for fallback lookup[/yellow]")
@@ -312,7 +321,7 @@ class TvmazeManager:
                 data = response.json()
 
                 if data and len(data) > 0:
-                    # Take the first episode from the date (in case multiple episodes aired on same date)
+                    # Preserve the first episode's descriptive metadata, but a shared airdate cannot identify a single upload.
                     episode_data = data[0]
 
                     # Get show data for additional information
@@ -331,14 +340,16 @@ class TvmazeManager:
 
                     # Format the response in a consistent structure
                     return {
+                        "show_id": tvmaze_id,
+                        "episode_id": parse_tvmaze_id(episode_data.get("id")) if len(data) == 1 else None,
                         "episode_name": episode_data.get("name", ""),
                         "overview": summary,
                         "season_number": episode_data.get("season", 0),
                         "episode_number": episode_data.get("number", 0),
-                        "air_date": episode_data.get("airdate", ""),
+                        "air_date": episode_data.get("airdate") or airdate,
                         "runtime": episode_data.get("runtime", 0),
                         "series_name": show_data.get("name", episode_data.get("_links", {}).get("show", {}).get("name", "")),
-                        "series_overview": show_data.get("summary", "").replace("<p>", "").replace("</p>", "").strip(),
+                        "series_overview": (show_data.get("summary") or "").replace("<p>", "").replace("</p>", "").strip(),
                         "image": episode_data.get("image", {}).get("original", None) if episode_data.get("image") else None,
                         "image_medium": episode_data.get("image", {}).get("medium", None) if episode_data.get("image") else None,
                         "series_image": show_data.get("image", {}).get("original", None) if show_data.get("image") else None,

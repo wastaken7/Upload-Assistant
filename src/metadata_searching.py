@@ -13,7 +13,7 @@ from src.meta import Meta
 from src.metadata_cache import cache_for, is_cache_miss
 from src.tmdb import TmdbManager
 from src.tvdb import TvdbData
-from src.tvmaze import tvmaze_manager
+from src.tvmaze import parse_tvmaze_id, tvmaze_manager
 
 
 def _is_str_dict(val: object) -> TypeIs[dict[str, Any]]:
@@ -142,12 +142,12 @@ async def all_ids(meta: Meta, tvdb_handler: Any, tmdb_manager: TmdbManager) -> M
     tmdb_task_idx: int | None = None
     if meta.category == "TV" and not meta.tv_pack and "season_int" in meta and "episode_int" in meta and meta.episode_int != 0:
         # Add TVMaze episode details task
-        tvmaze_id = _coerce_int(meta.tvmaze_id)
+        tvmaze_id = parse_tvmaze_id(meta.tvmaze_id)
         season_int = _coerce_int(meta.season_int)
         episode_int = _coerce_int(meta.episode_int)
         if tvmaze_id is not None and season_int is not None and episode_int is not None:
             tvmaze_task_idx = len(all_tasks)
-            all_tasks.append(tvmaze_manager.get_tvmaze_episode_data(tvmaze_id, season_int, episode_int))
+            all_tasks.append(tvmaze_manager.get_tvmaze_episode_data(tvmaze_id, season_int, episode_int, meta))
         # TMDb last
         tmdb_id = _coerce_int(meta.tmdb_id)
         season_int = _coerce_int(meta.season_int)
@@ -223,10 +223,10 @@ async def all_ids(meta: Meta, tvdb_handler: Any, tmdb_manager: TmdbManager) -> M
     if meta.category == "TV" and not meta.tv_pack and meta.episode_int != 0:
         # Process TVMaze episode data
         if tvmaze_task_idx is not None:
+            meta.we_asked_tvmaze = True
             tvmaze_episode_data = results[tvmaze_task_idx]
             if not isinstance(tvmaze_episode_data, Exception) and tvmaze_episode_data:
                 meta.tvmaze_episode_data = tvmaze_episode_data
-                meta.we_asked_tvmaze = True
             elif isinstance(tvmaze_episode_data, Exception):
                 logger.info(f"[yellow]TVMaze episode data retrieval failed: {tvmaze_episode_data}")
 
@@ -788,11 +788,12 @@ async def get_tv_data(meta: Meta, tvdb_handler: Any, tmdb_manager: TmdbManager) 
         # fallback to tvmaze data if tvdb data is available
         if "tvmaze_episode_data" not in meta or meta.tvmaze_episode_data is None:
             meta.tvmaze_episode_data = {}
-            tvmaze_id = _coerce_int(meta.tvmaze_id)
+            tvmaze_id = parse_tvmaze_id(meta.tvmaze_id)
             season_int = _coerce_int(meta.season_int)
             episode_int = _coerce_int(meta.episode_int)
-            if tvmaze_id is not None and season_int is not None and episode_int is not None:
+            if not meta.we_asked_tvmaze and tvmaze_id is not None and season_int is not None and episode_int is not None:
                 tvmaze_episode_data = await tvmaze_manager.get_tvmaze_episode_data(tvmaze_id, season_int, episode_int, meta)
+                meta.we_asked_tvmaze = True
                 if tvmaze_episode_data:
                     meta.tvmaze_episode_data = tvmaze_episode_data
         if meta.auto_episode_title is None or meta.overview_meta is None:
@@ -883,11 +884,11 @@ async def get_tvdb_tvmaze_tmdb_episode_data(meta: Meta, tvdb_handler: Any, tmdb_
     # Add TVMaze episode data task
     if meta.tvmaze_id:
         logger.debug("[yellow]Fetching TVMaze episode data...[/yellow]")
-        tvmaze_id = _coerce_int(meta.tvmaze_id)
+        tvmaze_id = parse_tvmaze_id(meta.tvmaze_id)
         season_int = _coerce_int(meta.season_int)
         episode_int = _coerce_int(meta.episode_int)
         if tvmaze_id is not None and season_int is not None and episode_int is not None:
-            tasks.append(tvmaze_manager.get_tvmaze_episode_data(tvmaze_id, season_int, episode_int))
+            tasks.append(tvmaze_manager.get_tvmaze_episode_data(tvmaze_id, season_int, episode_int, meta))
             task_map["tvmaze"] = len(tasks) - 1
 
     # Add TVDb episode data task
@@ -921,10 +922,10 @@ async def get_tvdb_tvmaze_tmdb_episode_data(meta: Meta, tvdb_handler: Any, tmdb_
 
     # Process TVMaze results
     if "tvmaze" in task_map:
+        meta.we_asked_tvmaze = True
         tvmaze_episode_data = results[task_map["tvmaze"]]
         if tvmaze_episode_data and not isinstance(tvmaze_episode_data, Exception):
             meta.tvmaze_episode_data = tvmaze_episode_data
-            meta.we_asked_tvmaze = True
 
             logger.debug("[green]TVMaze episode data retrieved successfully.[/green]")
         elif isinstance(tvmaze_episode_data, Exception):
