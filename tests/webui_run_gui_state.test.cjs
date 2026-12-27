@@ -1226,6 +1226,7 @@ test("preflight failures retain only shared retry clients and never retry accept
       tracker,
       status: "failed",
       retry_clients: clients,
+      retry_automatic: clients ? tracker === "B" : undefined,
     });
   const state = run(
     failed("A", ["qui:7", "qui:8"]),
@@ -1241,6 +1242,8 @@ test("preflight failures retain only shared retry clients and never retry accept
     { type: "exit", code: 0 },
   );
   const view = selectRunGuiView(state);
+  assert.equal(state.trackers["1:A"].retryAutomatic, false);
+  assert.equal(state.trackers["1:B"].retryAutomatic, true);
   const failedNames = getRetryableTrackers(view, 1);
   assert.deepEqual(plain(failedNames), ["A", "B"]);
   assert.deepEqual(plain(retryClientChoices(view.trackers, failedNames)), [

@@ -714,6 +714,7 @@ def tracker_result(
     message: Any = None,
     duration: float | None = None,
     retry_clients: list[str] | None = None,
+    retry_automatic: bool | None = None,
 ) -> None:
     if not _wants_details() or status not in TRACKER_STATUSES:
         return
@@ -725,6 +726,8 @@ def tracker_result(
     if torrent_id not in (None, ""):
         payload["torrent_id"] = plain_text(torrent_id, 64, public_ids=(torrent_id,))
     if retry_clients is not None:
+        if retry_automatic is not None:
+            payload["retry_automatic"] = retry_automatic
         payload["retry_clients"] = [key for key in retry_clients if key == plain_text(key, 80, markup=False)]
     text = plain_text(message, markup=retry_clients is None) if message else ""
     if text:
@@ -805,7 +808,13 @@ def publish_tracker_statuses(tracker_status: Mapping[str, Any], *, final: bool =
         if resolved == "failed":
             # A torrent ID or link means the site accepted the upload before a later step failed.
             tracker_result(
-                str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), message=message, retry_clients=status.get("retry_clients")
+                str(tracker),
+                resolved,
+                link=status.get("torrent_link"),
+                torrent_id=status.get("torrent_id"),
+                message=message,
+                retry_clients=status.get("retry_clients"),
+                retry_automatic=status.get("retry_automatic"),
             )
             continue
         tracker_result(str(tracker), resolved, message=message)

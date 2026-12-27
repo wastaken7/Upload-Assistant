@@ -11343,9 +11343,22 @@ function AudionutsUAGUI() {
     screenshotMode ? "" : getTabRuntime(activeTabId)?.sessionRecord || "";
 
   /** A compact "Retry" button for failed trackers of a finished upload. */
-  const renderRunGuiRetryButton = (item, trackers, label, title, clients) => (
+  const renderRunGuiRetryButton = (
+    item,
+    trackers,
+    label,
+    title,
+    clients,
+    automatic,
+  ) => (
     <form
-      key={JSON.stringify([runGuiRetrySession(), item, trackers, clients])}
+      key={JSON.stringify([
+        runGuiRetrySession(),
+        item,
+        trackers,
+        clients,
+        automatic,
+      ])}
       className="inline-flex items-center gap-1"
       onSubmit={(event) => {
         event.preventDefault();
@@ -11360,7 +11373,7 @@ function AudionutsUAGUI() {
           disabled={isExecuting}
           className="ua-run-gui-choice rounded-md border px-2 py-0.5 text-xs"
         >
-          <option value="">Automatic</option>
+          {automatic && <option value="">Automatic</option>}
           {clients.map((name) => (
             <option key={name} value={name}>
               {name}
@@ -11400,6 +11413,9 @@ function AudionutsUAGUI() {
             "Retry all failed",
             `Upload again to ${failed.join(", ")}, reusing the prepared screenshots and description`,
             RunGui.retryClientChoices(rows, failed),
+            rows
+              .filter((row) => failed.includes(row.tracker))
+              .every((row) => row.retryAutomatic),
           )}
         {error && (
           <span
@@ -11452,6 +11468,7 @@ function AudionutsUAGUI() {
               "Retry",
               `Upload again to ${entry.tracker}, reusing the prepared screenshots and description`,
               entry.retryClients,
+              entry.retryAutomatic,
             )}
         </div>
         {entry.message && (

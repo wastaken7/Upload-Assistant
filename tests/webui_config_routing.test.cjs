@@ -342,6 +342,30 @@ test("saved names survive a pending rename and deletion requires explicit remova
   assert.equal(model().blockedRemoval, "direct");
 });
 
+test("empty category and tags can override defaults or return to inheritance", async () => {
+  const { root, model, calls } = await render({
+    instances: {
+      direct: {
+        defaults: { qbit_cat: "series", qbit_tag: "tv" },
+        types: { TV: {} },
+      },
+    },
+  });
+  const rule = expand(root, "TV shows overrides");
+  for (const label of ["Category", "Tags"]) {
+    change(control(rule, label), "custom");
+    change(control(rule, label), "");
+  }
+  await act(async () => model().save());
+  const values = () => calls.at(-1).instances.direct.types.TV;
+  assert.equal(values().qbit_cat, "");
+  assert.equal(values().qbit_tag, "");
+  await click(control(rule, "Category").parent.parent, "Inherit");
+  await act(async () => model().save());
+  assert.equal(values().qbit_cat, undefined);
+  assert.equal(values().qbit_tag, "");
+});
+
 // Exercise the actual top-bar callbacks independently of unrelated settings.
 const app = fs.readFileSync(path.join(js, "config_app.js"), "utf8");
 const page = babel

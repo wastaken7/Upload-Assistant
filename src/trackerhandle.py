@@ -177,6 +177,7 @@ async def process_trackers(
                 message=status.get("status_message"),
                 duration=duration_value,
                 retry_clients=status.get("retry_clients"),
+                retry_automatic=status.get("retry_automatic"),
             )
             return
         link = status.get("torrent_link")
@@ -493,7 +494,9 @@ async def process_trackers(
             for name, reason in held.items():
                 message = f"Upload held before posting. {reason}"
                 status = meta.tracker_status[name]
-                status.update(upload_success=False, status_message=message, retry_clients=retry_clients(config, name))
+                status.update(
+                    upload_success=False, status_message=message, retry_clients=retry_clients(config, name), retry_automatic=automatic is True and _is_str_dict(routing)
+                )
                 publish_tracker_result(name, None, status, False)
                 logger.info(f"[yellow]{escape(name)}: {escape(message)}[/yellow]", extra={"ua_gui": False})
             upload_trackers = [tracker for tracker in upload_trackers if tracker not in held]

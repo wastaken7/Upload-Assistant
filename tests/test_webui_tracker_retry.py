@@ -538,7 +538,8 @@ def test_retry_automatic_clears_prior_client_only_when_selected(harness, monkeyp
     assert launches[-1][0][3:] == [release, *initial, "--debug", "--trackers", "FAKE", "--trackers-pass", "1"]
 
 
-def test_retry_accepts_example_client_referenced_only_in_routing(harness, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("mode", ["cards", "disabled", "cardless"])
+def test_retry_example_client_eligibility(harness, tmp_path, monkeypatch, mode) -> None:
     example = {
         "DEFAULT": {"default_torrent_client": "none"},
         "TORRENT_CLIENTS": {
@@ -559,6 +560,9 @@ def test_retry_accepts_example_client_referenced_only_in_routing(harness, tmp_pa
             },
         },
     }
+    if mode != "cards":
+        user["TORRENT_ROUTING"] = {"enabled": mode == "cardless", "instances": {}}
+        user["TRACKERS"] = {"FAKE": {"client_to_skip": ["qbittorrent_unused"]}}
     code_dir = tmp_path / "code"
     state_dir = tmp_path / "state"
     (code_dir / "data").mkdir(parents=True)

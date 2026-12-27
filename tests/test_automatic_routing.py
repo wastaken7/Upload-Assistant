@@ -633,6 +633,21 @@ async def test_named_cross_seed_requires_routing_opt_in(job, server, opt_in):
     qbt.torrents_set_super_seeding.assert_not_called()
 
 
+def test_cross_rename_excludes_exact_matches_from_cached_candidates(tmp_path):
+    for name, size in (("a.bin", 10), ("b.bin", 20), ("c.bin", 20)):
+        (tmp_path / name).write_bytes(b"x" * size)
+    torrent = Torrent(path=tmp_path)
+    files = torrent.metainfo["info"]["files"]
+    files[0]["path"] = ["renamed-a.bin"]
+    files[2]["path"] = ["renamed-c.bin"]
+    meta = Meta(path=str(tmp_path))
+    payload = Payload.inspect(meta, torrent, cross=True)
+    assert [local.name for local, _, _ in payload.files] == ["a.bin", "b.bin", "c.bin"]
+    files[1]["path"] = ["renamed-b.bin"]
+    with pytest.raises(RouteHold, match="mismatched"):
+        Payload.inspect(meta, torrent, cross=True)
+
+
 @pytest.mark.parametrize("multi", [True, False])
 def test_renamed_cross_files(job, multi):
     _, meta, torrent = job
@@ -2337,7 +2352,9 @@ async def test_preflight_holds_before_tracker_post_and_allows_explicit_retry(job
         assert status["upload_success"] is False
         assert all(s in status["status_message"] for s in ("qui:7", "qui:8", "ANIME"))
         assert "/films" not in status["status_message"]
-        results.assert_any_call(name, "failed", link=None, torrent_id=None, duration=None, message=status["status_message"], retry_clients=["qui:7", "qui:8"])
+        results.assert_any_call(
+            name, "failed", link=None, torrent_id=None, duration=None, message=status["status_message"], retry_clients=["qui:7", "qui:8"], retry_automatic=True
+        )
     meta.client = "qui:7"
     add.side_effect = Clients.add_to_client.__get__(clients)
     with patch("src.clients.record_event_async", new=AsyncMock()):
@@ -2458,6 +2475,7 @@ async def test_disabled_native_selection_holds_before_post_without_snapshot(job,
         assert status["upload_success"] is False
         assert "disabled" in status["status_message"]
         assert status["retry_clients"] == ["Movies"]
+        assert status["retry_automatic"] is False
 
 
 @pytest.mark.asyncio

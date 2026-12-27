@@ -257,7 +257,13 @@
       const Tag = multiline ? "textarea" : "input";
       const value = values[key] ?? "";
       const priority = key === "priority";
-      return (
+      const allowEmpty = [
+        "qbit_cat",
+        "qbit_tag",
+        "qbit_cross_cat",
+        "qbit_cross_tag",
+      ].includes(key);
+      const field = (
         <label className="text-xs">
           {label}
           <Tag
@@ -270,14 +276,36 @@
                 ? "One per line, in matching order"
                 : priority
                   ? "0 · higher wins"
-                  : "Inherit"
+                  : allowEmpty && values[key] !== undefined
+                    ? "None"
+                    : "Inherit"
             }
             value={
               Array.isArray(value) ? value.join(multiline ? "\n" : ", ") : value
             }
-            onChange={(e) => change(key, e.target.value || undefined)}
+            onChange={(e) =>
+              change(
+                key,
+                allowEmpty ? e.target.value : e.target.value || undefined,
+              )
+            }
           />
         </label>
+      );
+      if (!allowEmpty) return field;
+      return (
+        <div className="text-xs">
+          {field}
+          <button
+            type="button"
+            className="underline"
+            onClick={() =>
+              change(key, values[key] === undefined ? "" : undefined)
+            }
+          >
+            {values[key] === undefined ? "Clear" : "Inherit"}
+          </button>
+        </div>
       );
     }
     function choice(key, label, choices, inherit = true) {

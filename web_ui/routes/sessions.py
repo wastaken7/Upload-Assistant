@@ -17,6 +17,7 @@ from typing import cast
 
 from src.meta import Meta
 from src.torrent_clients.qui import RouteHold, torrent_endpoint
+from src.torrent_clients.routing import retry_clients
 from src.webui_events import GUI_ITEM_POSITION_ENV, GUI_RETRY_TRACKERS_ENV
 from src.webui_paths import MAX_UPLOAD_PATHS, QUEUE_ENV, QUEUE_HASH_ENV, ROOTS_ENV, InspectedDirectories
 from web_ui import config_store
@@ -733,6 +734,14 @@ def retry_session_trackers():
     data = _request_json_dict()
     session_id = str(data.get("session_id", "")).strip()
     item = data.get("item", 1)
+    raw_trackers = data.get("trackers")
+    if not session_id:
+        return jsonify({"error": "Missing session_id", "success": False}), 400
+    if not isinstance(item, int) or isinstance(item, bool):
+        return jsonify({"error": "Invalid item", "success": False}), 400
+    if not _is_obj_list(raw_trackers) or not raw_trackers or not all(isinstance(name, str) and name.strip() for name in raw_trackers):
+        return jsonify({"error": "Select at least one tracker to retry", "success": False}), 400
+    trackers = list(dict.fromkeys(cast(str, name).strip().upper() for name in raw_trackers))
     client = data.get("client")
     # An explicit Automatic selection drops the old --client. A retry without
     # a routing selector keeps its original client arguments.
@@ -742,10 +751,12 @@ def retry_session_trackers():
             if (not names and client != "") or any(n.startswith("-") or not n.isprintable() for n in names):
                 raise ValueError
             named = {n for n in names if not n.startswith("qui:")}
-            if named and not named.issubset(config_store.configured_client_names()):
+            config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+            # Fallback choices may include unchanged example clients omitted from the general picker.
+            fallback = named.difference(config_store.configured_client_names()) if named else named
+            if fallback and not all(fallback.issubset(retry_clients(config, tracker)) for tracker in trackers):
                 raise ValueError
             if client == "" or len(named) != len(names):
-                config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
                 routing = config.get("TORRENT_ROUTING")
                 if not _is_str_dict(routing) or routing.get("enabled") is not True:
                     return jsonify({"error": "Automatic routing is disabled. Select a named client.", "success": False}), 400
@@ -755,14 +766,6 @@ def retry_session_trackers():
             client = ",".join(names)
         except ValueError, RouteHold:
             return jsonify({"error": "Invalid retry client", "success": False}), 400
-    raw_trackers = data.get("trackers")
-    if not session_id:
-        return jsonify({"error": "Missing session_id", "success": False}), 400
-    if not isinstance(item, int) or isinstance(item, bool):
-        return jsonify({"error": "Invalid item", "success": False}), 400
-    if not _is_obj_list(raw_trackers) or not raw_trackers or not all(isinstance(name, str) and name.strip() for name in raw_trackers):
-        return jsonify({"error": "Select at least one tracker to retry", "success": False}), 400
-    trackers = list(dict.fromkeys(cast(str, name).strip().upper() for name in raw_trackers))
 
     with active_processes_lock:
         process_state = session_state_mod.active_processes.get(session_id)

@@ -355,6 +355,10 @@
               status,
               link: text(data.link) || previous.link || "",
               torrentId: text(data.torrent_id) || previous.torrentId || "",
+              retryAutomatic:
+                status === "failed"
+                  ? (data.retry_automatic ?? previous.retryAutomatic)
+                  : undefined,
               retryClients:
                 status === "failed"
                   ? (data.retry_clients ?? previous.retryClients)
@@ -439,6 +443,7 @@
             torrentId: "",
             message: "Retrying",
             retryClients: undefined,
+            retryAutomatic: undefined,
             duration: null,
           };
         }

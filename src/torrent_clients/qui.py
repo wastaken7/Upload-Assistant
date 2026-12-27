@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import re
 import ssl
@@ -47,6 +48,13 @@ def native_url(url: str) -> str:
             and not re.search(r"[\\?#\s]", address)
             and not re.search(r"[\\\x00-\x1f\x7f]|%[a-fA-F0-9]{2}", path)
         ):
+            if parsed.scheme == "http" and parsed.hostname != "localhost":
+                try:
+                    loopback = ipaddress.ip_address(parsed.hostname).is_loopback
+                except ValueError:
+                    loopback = False
+                if not loopback:
+                    raise RouteHold("Use HTTPS for non-loopback Qui servers.")
             return address.rstrip("/")
     except AttributeError, TypeError, ValueError:
         pass

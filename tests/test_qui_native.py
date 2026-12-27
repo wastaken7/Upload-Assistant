@@ -49,6 +49,18 @@ def test_reject_malformed_native_urls(bad):
         native_url(bad)
 
 
+@pytest.mark.parametrize("host", ["qui.lan", "192.168.1.2", "[fd00::1]", "localhost.example"])
+def test_native_remote_requires_https(host):
+    with pytest.raises(RouteHold, match="HTTPS"):
+        native_url(f"http://{host}:7476")
+    assert native_url(f"https://{host}:7476/") == f"https://{host}:7476"
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_native_loopback_allows_http(host):
+    assert native_url(f"http://{host}:7476/") == f"http://{host}:7476"
+
+
 def test_private_ca_and_no_insecure_fallback(tmp_path):
     with patch.object(httpx, "AsyncClient") as ctor:
         Qui({**SETTINGS, "ca_file": certifi.where()})

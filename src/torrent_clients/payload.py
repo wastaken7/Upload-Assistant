@@ -70,7 +70,8 @@ class Payload:
             if cross and directory and (not local.is_file() or local.stat().st_size != size):
                 if candidates is None:
                     candidates = [{"name": p.name.lower(), "path": str(p), "used": False, "size": p.stat().st_size} for p in root.rglob("*") if p.is_file() and p not in used]
-                match, _ = pick_candidate(candidates, local.name, size, strict=True)
+                available = [entry for entry in candidates if Path(entry["path"]) not in used]
+                match, _ = pick_candidate(available, local.name, size, strict=True)
                 if match:
                     local = Path(match)
             if local in used or not local.is_file() or local.stat().st_size != size:
