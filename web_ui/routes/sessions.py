@@ -110,6 +110,20 @@ def argument_presets():
         return jsonify({"success": True, "presets": next_presets})
 
 
+def _is_recovery(args: list[str]) -> bool:
+    return any(arg.partition("=")[0] == "--retry-injection" for arg in args)
+
+
+def _raw_recovery_args(raw: str) -> bool:
+    # Argparse accepts prefixes down to --ret. Never partially extract such
+    # a command, but leave option-like text in paths and labels alone.
+    fields = re.split(r"""(?:^|[,\s{])["']?(args|path|session_id|label|schedule)["']?\s*[:=]""", raw)
+    for key, value in zip(fields[1::2], fields[2::2], strict=True):
+        if key == "args" and any("--retry-injection".startswith(flag) for flag in re.findall(r"--ret[\w-]*", value)):
+            return True
+    return False
+
+
 def _save_queue_created_file(response: _ResponseLike) -> bool:
     """Only issued queue files count against the quota, not path validation."""
     data = response.get_json(silent=True)
@@ -152,6 +166,8 @@ def save_queue():
         file_path = tmp_dir / filename
 
         validated_items: list[tuple[str, list[str]]] = []
+        # Single-item requests get their global arguments only at /api/execute.
+        return_single_path = len(items) == 1 and data.get("return_single_path") is True
         inspected_directories: InspectedDirectories = set()
         # Item number by normalized content path, and by each of its parent folders.
         claimed_paths: dict[str, int] = {}
@@ -165,13 +181,15 @@ def save_queue():
             try:
                 if not isinstance(path, str) or not path.strip() or not isinstance(args, str):
                     raise ValueError("Path and arguments must be strings; path cannot be empty")
-                validated_path = paths_mod._validate_execution_path(path.strip(), inspected_directories=inspected_directories)
+                validated_args = paths_mod._validate_upload_assistant_args(shlex.split(args) if args else [], inspected_directories=inspected_directories)
+                validated_path = paths_mod._validate_execution_path(
+                    path.strip(), inspected_directories=inspected_directories, preserve_alias=return_single_path or _is_recovery(validated_args)
+                )
                 if paths_mod._is_generated_queue(validated_path):
                     raise ValueError("Nested queues are not allowed")
-                validated_args = paths_mod._validate_upload_assistant_args(shlex.split(args) if args else [], inspected_directories=inspected_directories)
             except (ValueError, TypeError) as err:
                 return jsonify({"error": f"Invalid queue item {number}: {err}", "success": False, "item": number}), 400
-            content_key = os.path.normcase(validated_path)
+            content_key = os.path.normcase(os.path.realpath(validated_path))
             parent_keys = [str(parent) for parent in Path(content_key).parents]
             # The same content twice, or a folder plus something inside it, would upload twice.
             overlapping = next((claimed_paths[key] for key in (content_key, *parent_keys) if key in claimed_paths), claimed_parents.get(content_key))
@@ -185,7 +203,7 @@ def save_queue():
         if not validated_items:
             return jsonify({"error": "No valid items provided", "success": False}), 400
 
-        if len(validated_items) == 1 and data.get("return_single_path") is True:
+        if return_single_path:
             return jsonify({"success": True, "path": validated_items[0][0], "queued": False})
 
         content = "".join(shlex.join([path, *args]) + "\n" for path, args in validated_items)
@@ -288,7 +306,7 @@ def execute_command():
             # `session_id` values.
             try:
                 raw = (request.get_data(as_text=True) or "").strip()
-                if "--retry-injection" in raw:
+                if _raw_recovery_args(raw):
                     # A partial parse could lose the recovery flag and launch a normal upload.
                     try:
                         data = _json_load_dict(raw)
@@ -348,7 +366,8 @@ def execute_command():
             process_state: dict[str, object] | None = None
             try:
                 # Build command to run upload.py directly
-                validated_path = paths_mod._validate_execution_path(path)
+                parsed_args = shlex.split(args) if args else []
+                validated_path = paths_mod._validate_execution_path(path, preserve_alias=_is_recovery(parsed_args))
 
                 # Additional explicit assertion for static analysis: ensure the
                 # resolved path is within allowed browse roots and contains no
@@ -366,7 +385,6 @@ def execute_command():
 
                 # Add arguments if provided
                 if args:
-                    parsed_args = shlex.split(args)
                     try:
                         validated_args = paths_mod._validate_upload_assistant_args(parsed_args)
                     except ValueError as err:

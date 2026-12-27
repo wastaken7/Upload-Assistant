@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,9 @@ from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold
 from src.torrent_clients.routed_qbit import Target
 from src.torrent_clients.routing import OPTIONS, OutsideMapping, Source, check_destination, mapped, media_type, named_qbit, options, route, validate_settings
 from src.torrent_manifest import TorrentManifest
+from src.webui_paths import subprocess_roots
+
+type ReleaseHook = Callable[[Meta], Awaitable[bool | None]]
 
 
 def endpoint_id(config: dict[str, Any], name: str) -> str:
@@ -139,6 +142,11 @@ def prepare_routing(config: dict[str, Any], meta: Meta) -> None:
 
 
 def check_policy(config: dict[str, Any], meta: Meta, tracker: str, requested: str | None = None) -> None:
+    # A WebUI execution token must not confer access to every instance on the
+    # saved Qui key. Check before discovery and again if the settings changed.
+    web_instance = requested if requested and requested.startswith("qui:") and subprocess_roots() is not None else None
+    if web_instance and web_instance not in config["TORRENT_ROUTING"]["instances"]:
+        raise RouteHold("Choose a Qui instance with a saved routing card for WebUI uploads.")
     path = Path(meta.base_dir) / "data" / "config.py"
     if path not in _loaded:
         remember_config(path)
@@ -146,6 +154,8 @@ def check_policy(config: dict[str, Any], meta: Meta, tracker: str, requested: st
         return
     try:
         current = _parse_config(path.read_text(encoding="utf-8"), str(path)).value
+        if web_instance and web_instance not in current["TORRENT_ROUTING"]["instances"]:
+            raise RouteHold("The selected Qui routing card was removed.")
 
         def exclusions(cfg: dict[str, Any]) -> Any:
             return cfg.get("TRACKERS", {}).get(tracker, {}).get("client_to_skip")
@@ -482,6 +492,7 @@ async def inject(
     *,
     resolved: Callable[[str], None] | None = None,
     pending_only: bool = False,
+    after_client_add: ReleaseHook | None = None,
 ) -> bool:
     config = clients.config
     settings = config["TORRENT_ROUTING"]
@@ -526,6 +537,14 @@ async def inject(
         pending = state.get("intents", {}).get(key)
         if pending_only and not pending:
             raise RouteHold("The selected client does not match the pending submission.")
+        # Once the client has started, an interrupted release hook may be retried
+        # against that seed, but must never re-add or restart a stopped torrent.
+        awaiting_release = bool(pending and pending.get("awaiting_release"))
+        torrent_id = str(meta.tracker_status.get(tracker, {}).get("torrent_id") or "")
+        if pending and pending.get("tracker_id", torrent_id) != torrent_id:
+            raise RouteHold("The saved tracker ID does not match this submission.")
+        if awaiting_release and not existing:
+            raise RouteHold("Cannot match the pending tracker release to the original seed.")
         start = not cross or client.get("start_cross_seeds", False)
         marker = pending.get("marker") if pending else None
 
@@ -535,6 +554,7 @@ async def inject(
                 data["routes"].pop(key)
 
         proof = None
+        gate = None
         verified = False
         if existing is None:
             if pending:
@@ -585,6 +605,8 @@ async def inject(
                 if submission_key(data, base, decision, requested) != key or data["routes"].setdefault(key, decision) != decision:
                     raise RouteHold("Saved destination changed during this job.")
                 data.setdefault("intents", {})[key] = {"at": int(time.time()), "marker": marker}
+                if not cross and torrent_id:
+                    data["intents"][key]["tracker_id"] = torrent_id
 
             state = await asyncio.to_thread(update_snapshot, meta, policy, begin)
             label, tags = qbit_labels(client, meta, tracker, cross, routed=True)
@@ -639,11 +661,31 @@ async def inject(
             save,
             layout,
             cross,
-            existing=not ours,
+            existing=not ours or awaiting_release,
             verified=verified,
             start_cross_seeds=client.get("start_cross_seeds", False),
             check_add=check_add if ours else None,
         )
+        if not seeding and (pending_only or after_client_add):
+            raise RouteHold("The seed is not running. Check the client and retry when it is seeding.")
+        if proof and not verified and proof[1] == await asyncio.to_thread(file_fingerprint, payload):
+            remember_proof(proof, hashes.id)
+        if gate:
+            # Other trackers can use the verified payload while this site polls for the seed.
+            await gate.aclose()
+        if ours and seeding and not cross and not awaiting_release and tracker in (client.get("super_seed_trackers") or []):
+            # Optional mode changes must not suppress a successful seed's release hook.
+            try:
+                await target.action(hashes.id, "setSuperSeeding")
+            except RouteHold:
+                logger.warning(f"[yellow]{tracker}: torrent started, but super-seeding could not be enabled.")
+        if after_client_add:
+            if ours and not awaiting_release:
+                if not torrent_id:
+                    raise RouteHold("Cannot verify the tracker ID for the pending release.")
+                await asyncio.to_thread(update_snapshot, meta, policy, lambda data: data["intents"][key].update(awaiting_release=True, tracker_id=torrent_id))
+            if await after_client_add(meta) is False:
+                raise RouteHold("The tracker has not confirmed release. Check the tracker before retrying.")
         if ours:
             await asyncio.to_thread(update_snapshot, meta, policy, finish)
             if marker:
@@ -651,14 +693,6 @@ async def inject(
                     await target.clear_submission_tag(marker)
                 except Exception:
                     logger.warning(f"[yellow]{tracker}: could not remove the temporary UA tag. Check the client.")
-            if seeding and not cross and tracker in (client.get("super_seed_trackers") or []):
-                # Optional mode changes must not suppress a successful seed's release hook.
-                try:
-                    await target.action(hashes.id, super_seed=True)
-                except RouteHold:
-                    logger.warning(f"[yellow]{tracker}: torrent started, but super-seeding could not be enabled.")
-        if proof and not verified and proof[1] == await asyncio.to_thread(file_fingerprint, payload):
-            remember_proof(proof, hashes.id)
         logger.info(f"[green]{tracker}: {media} payload verified on {name}.")
         # A tracker hook can use an existing running seed. Cross-seed stats
         # count only submissions we made or recovered from the journal.

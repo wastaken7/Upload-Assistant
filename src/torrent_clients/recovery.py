@@ -15,9 +15,11 @@ from src.torrent_clients.qbittorrent import QbittorrentClientMixin
 from src.torrent_clients.qui import RouteHold
 
 
-def _load_release(base_dir: str, path: Path, tracker: str) -> tuple[Meta, Torrent]:
+def _load_release(base_dir: str, path: Path, tracker: str, validated_target: Path | None = None) -> tuple[Meta, Torrent]:
     try:
         target = path.resolve(strict=True)
+        if validated_target is not None and target != validated_target:
+            raise RouteHold("The selected release path changed after validation.")
         if not target.name:
             raise RouteHold("Select the original release path.")
         # Text queues use the supplied basename. Standalone uploads resolve
@@ -55,7 +57,7 @@ def _load_release(base_dir: str, path: Path, tracker: str) -> tuple[Meta, Torren
         raise RouteHold("Cannot load the saved release metadata and tracker torrent. Check the original tmp directory.") from None
 
 
-async def retry_injection(args: Meta, clients: QbittorrentClientMixin, trackers: Mapping[str, Any]) -> None:
+async def retry_injection(args: Meta, clients: QbittorrentClientMixin, trackers: Mapping[str, Any], *, validated_target: Path | None = None) -> None:
     tracker = Meta.canonical_tracker_name((args.retry_injection or "").strip())
     tracker_class = trackers.get(tracker)
     if not tracker_class or getattr(tracker_class, "is_usenet", False):
@@ -65,7 +67,21 @@ async def retry_injection(args: Meta, clients: QbittorrentClientMixin, trackers:
     requested = args.requested_clients() or []
     if not args.path or args.debug or args.no_seed or args.client_disabled() or len(requested) > 1:
         raise RouteHold("Recovery requires one release and at most one enabled client, without debug or --no-seed.")
-    meta, torrent = await asyncio.to_thread(_load_release, args.base_dir, Path(args.path), tracker)
-    seeding = await inject(clients, meta, tracker, False, torrent, requested[0] if requested else None, pending_only=True)
-    if seeding and hasattr(tracker_class, "after_client_add"):
-        await tracker_class(config=clients.config).after_client_add(meta)
+    meta, torrent = await asyncio.to_thread(_load_release, args.base_dir, Path(args.path), tracker, validated_target)
+
+    async def release(verified: Meta) -> bool | None:
+        return await tracker_class(config=clients.config).after_client_add(verified)
+
+    pending_release = meta.tracker_status[tracker].get("release_pending")
+    if pending_release and not hasattr(tracker_class, "after_client_add"):
+        raise RouteHold("The tracker cannot confirm the pending release. Check it manually.")
+    await inject(
+        clients,
+        meta,
+        tracker,
+        False,
+        torrent,
+        requested[0] if requested else None,
+        pending_only=True,
+        after_client_add=release if pending_release else None,
+    )

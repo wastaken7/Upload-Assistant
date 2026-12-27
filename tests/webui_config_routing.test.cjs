@@ -10,7 +10,7 @@ const fromUI = require("node:module").createRequire(
 const React = fromUI("react");
 const { act, create } = fromUI("react-test-renderer");
 const babel = fromUI("@babel/core");
-const ui = { window: {}, React };
+const ui = { window: { crypto: require("node:crypto").webcrypto }, React };
 for (const file of ["config_save.js", "config_routing.js"]) {
   vm.runInNewContext(
     babel.transformFileSync(path.join(js, file), {
@@ -240,7 +240,9 @@ test("verified cross-seeds default to stopped and support inherited and explicit
   assert.equal(control(defaults, label).props.value, "false");
   assert.equal(control(movies, label).props.value, "");
   change(control(defaults, label), "true");
+  assert.match(text(defaults), /exclusive control/);
   change(control(movies, label), "false");
+  assert.doesNotMatch(text(movies), /exclusive control/);
   await act(async () => model().save());
   const saved = calls.at(-1).instances;
   assert.equal(saved["qui:1"].defaults.start_cross_seeds, true);
@@ -393,6 +395,13 @@ function callbacks(routing, overrides = {}) {
     pendingRemovedTrackers: new Set(),
     pendingArrInstanceIds: new Set(),
     pendingFieldChangeCount: 0,
+    overrideDrafts: { current: new Map() },
+    setPendingChanges() {},
+    setPendingRenamedTorrentClients() {},
+    setPendingTorrentClients() {},
+    setPendingRemovedTorrentClients() {},
+    setPendingRemovedTrackers() {},
+    torrentClientReferences: () => [],
     setIsSaving() {},
     setStatusWithClear() {},
     ...overrides,
@@ -554,6 +563,91 @@ test("Save Config removes an orphan card before reusing its name in the same sav
   assert.deepEqual(calls[1].additions, [{ name: "direct", template: "qbit" }]);
 });
 
+test("routing retries send the same operation ID after a lost response", async () => {
+  const replies = { save: new Response("gateway", { status: 502 }) };
+  const { model, root, calls } = await render({}, replies);
+  change(control(root, "Enable routing"), false);
+  const pending = {
+    pendingRenamedTorrentClients: new Map([["direct", "films"]]),
+    pendingTorrentClients: new Map([["direct", "qbittorrent"]]),
+    loadConfigOptions: async () => {},
+  };
+  await act(async () => callbacks(model(), pending).save());
+  assert.equal(model().dirty, true);
+  delete replies.save;
+  await act(async () => callbacks(model(), pending).save());
+  const saves = calls.filter((entry) => entry.action === "save");
+  assert.equal(saves.length, 2);
+  assert.match(saves[0].operation_id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(saves[0], saves[1]);
+  assert.equal(model().dirty, false);
+});
+
+test("a failed removal keeps only outstanding operations after a committed routing save", async () => {
+  const replies = {};
+  const { model, root, calls } = await render({}, replies);
+  change(control(root, "Enable routing"), false);
+  const field = ["TORRENT_CLIENTS", "films", "qbit_url"];
+  const pending = {
+    pendingChanges: new Map([
+      [field.join("/"), { path: field, value: "https://new.invalid" }],
+    ]),
+    pendingRenamedTorrentClients: new Map([["direct", "films"]]),
+    pendingTorrentClients: new Map([["direct", "qbittorrent"]]),
+    pendingRemovedTorrentClients: new Set(["first", "second"]),
+    pendingRemovedTrackers: new Set(["FICT"]),
+    sections: [],
+    API_BASE: "/api",
+    setPendingChanges: (v) => (pending.pendingChanges = v),
+    setPendingRenamedTorrentClients: (v) =>
+      (pending.pendingRenamedTorrentClients = v),
+    setPendingTorrentClients: (v) => (pending.pendingTorrentClients = v),
+    setPendingRemovedTorrentClients: (v) =>
+      (pending.pendingRemovedTorrentClients = v),
+    setPendingRemovedTrackers: (v) => (pending.pendingRemovedTrackers = v),
+    setStatusWithClear: (message) => messages.push(message),
+    loadConfigOptions: async (_, remaining) => reloads.push(remaining),
+    apiFetch: async (url, { body }) => {
+      assert.equal(url, "/api/config_remove_subsection");
+      assert.equal(pending.pendingChanges.size, 0);
+      assert.equal(pending.pendingRenamedTorrentClients.size, 0);
+      assert.equal(pending.pendingTorrentClients.size, 0);
+      removed.push(JSON.parse(body).path.at(-1));
+      return Response.json({
+        success: removed.length !== 2,
+        error: "removal failed",
+      });
+    },
+  };
+  const messages = [],
+    removed = [],
+    reloads = [];
+  replies.load = Response.json({
+    ...settings,
+    enabled: false,
+    named: ["films", "direct"],
+    instances: { films: settings.instances.direct },
+  });
+  await act(async () => callbacks(model(), pending).save());
+  assert.equal(messages.at(-1), "removal failed");
+  assert.deepEqual(removed, ["first", "second"]);
+  assert.deepEqual([...pending.pendingRemovedTorrentClients], ["second"]);
+  assert.deepEqual([...reloads[0].TORRENT_CLIENTS], ["second"]);
+  assert.deepEqual([...reloads[0].TRACKERS], ["FICT"]);
+  assert.equal(model().dirty, false);
+  assert.deepEqual(model().instances.films, settings.instances.direct);
+  delete replies.load;
+  change(control(root, "Enable routing"), true);
+  await act(async () => callbacks(model(), pending).save());
+  const saves = calls.filter((entry) => entry.action === "save");
+  assert.equal(saves.length, 2);
+  assert.equal(saves[1].renames, undefined);
+  assert.equal(saves[1].additions, undefined);
+  assert.equal(saves[1].updates, undefined);
+  assert.deepEqual(removed, ["first", "second", "second", "FICT"]);
+  assert.equal(messages.at(-1), "Saved");
+});
+
 test("saving a new client reloads only local settings without discovery", async () => {
   const replies = {};
   const { root, model, calls } = await render({}, replies);
@@ -569,7 +663,7 @@ test("saving a new client reloads only local settings without discovery", async 
     },
   });
   await act(async () => page.save());
-  assert.deepEqual(updates, ["/api/config_add_torrent_client"]);
+  assert.deepEqual(updates, ["/api/config_update"]);
   assert.deepEqual(
     calls.map((c) => c.action),
     ["load", "load"],
@@ -600,7 +694,7 @@ test("discovery keeps IDs through a rename and explicitly retires missing Qui ca
   await act(async () => model().save());
   assert.deepEqual(calls.at(-1).instances, settings.instances);
 });
-test("a committed rename refreshes the cards even when a later update fails", async () => {
+test("rename and fields share one operation ID across retries without routing edits", async () => {
   const replies = {};
   const { root, model, calls } = await render({}, replies);
   replies.load = Response.json({
@@ -610,7 +704,7 @@ test("a committed rename refreshes the cards even when a later update fails", as
   });
   const updates = [];
   const messages = [];
-  const page = callbacks(model(), {
+  const pending = {
     pendingRenamedTorrentClients: new Map([["direct", "renamed"]]),
     pendingChanges: new Map([
       ["DEFAULT/screens", { path: ["DEFAULT", "screens"], value: 1 }],
@@ -618,24 +712,34 @@ test("a committed rename refreshes the cards even when a later update fails", as
     sections: [],
     API_BASE: "/api",
     setStatusWithClear: (m) => messages.push(m),
-    apiFetch: async (url) => {
-      updates.push(url);
-      return Response.json({
-        success: updates.length === 1,
-        error: "mock write failed",
-      });
+    loadConfigOptions: async () => {},
+    apiFetch: async (url, { body }) => {
+      updates.push({ url, ...JSON.parse(body) });
+      if (updates.length === 1) throw new Error("mock response lost");
+      return Response.json({ success: true });
     },
-  });
-  await act(async () => page.save());
-  assert.deepEqual(updates, [
-    "/api/config_rename_torrent_client",
-    "/api/config_update",
+  };
+  await act(async () => callbacks(model(), pending).save());
+  assert.equal(messages.at(-1), "mock response lost");
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].url, "/api/config_update");
+  assert.match(updates[0].operation_id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(updates[0].renames, [
+    { old_name: "direct", new_name: "renamed" },
   ]);
+  assert.equal(updates[0].updates[0].value, 1);
+  replies.load = Response.json({
+    ...settings,
+    instances: { renamed: settings.instances.direct },
+    named: ["renamed"],
+  });
+  await act(async () => callbacks(model(), pending).save());
+  assert.deepEqual(updates[0], updates[1]);
   assert.deepEqual(
     calls.map((c) => c.action),
-    ["load", "load"],
+    ["load", "load", "load"],
   );
-  assert.equal(messages.at(-1), "mock write failed");
+  assert.equal(messages.at(-1), "Saved");
   assert.match(text(root), /renamed/);
   assert.doesNotMatch(text(root), /direct Named client/);
 });

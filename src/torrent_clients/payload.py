@@ -292,7 +292,9 @@ async def verify_add(
                     await bounded(check_add(latest[0]))
                 stopped = {"stoppedUP", "pausedUP"}
                 if (not cross or start_cross_seeds) and not existing and state in stopped and latest[0]["state"] in stopped:
-                    await bounded(target.action(hashes.id, recheck=False))
+                    # The observed state tells us the API generation. Don't
+                    # probe start and then replay by hash through resume.
+                    await bounded(target.action(hashes.id, "resume" if latest[0]["state"] == "pausedUP" else "start"))
                     return True
                 return latest[0]["state"] in {"uploading", "stalledUP", "forcedUP"}
             elif existing:
@@ -302,7 +304,7 @@ async def verify_add(
                     raise RouteHold("Client verification failed. Check the stopped torrent and payload.")
                 if next_probe is None:
                     if not verified and not saw_checking:
-                        await bounded(target.action(hashes.id, recheck=True))
+                        await bounded(target.action(hashes.id, "recheck"))
                         deadline = now + 15 * 60
                     # Allow Qui to catch up. A skipped check has no queue to wait for.
                     next_probe = now + 45

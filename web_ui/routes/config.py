@@ -1,12 +1,14 @@
 """Config editor routes."""
 
 import asyncio
+import hashlib
+import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from functools import wraps
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from src.args import tracker_cli_aliases
 from src.config_sync import ConfigSyncError, ConfigWriteConflictError, config_write_lock, replace_config_source
@@ -382,55 +384,98 @@ def _stage_field_updates(source: str, updates: object) -> tuple[str, list[dict[s
     return source, records
 
 
-@bp.route("/api/config_routing_save", methods=["POST"])
-@_config_write_route
-def config_routing_save():
-    path = context_mod.STATE_DIR / "data" / "config.py"
-    try:
-        original = path.read_bytes()
-        source = original.decode("utf-8")
-        config = _parse_config_source(source)
+def _stage_client_batch(source: str, data: dict[str, Any], records: list[dict[str, Any]], *, routing: bool) -> tuple[str, dict[str, Any]]:
+    config = _parse_config_source(source)
+    updated = source
+    result: dict[str, Any] = {}
+    if routing:
         saved = _as_dict(config.get("TORRENT_ROUTING")) or {}
-        data = _request_json_dict()
         if "enabled" not in data or "instances" not in data:
             raise RouteHold("Provide routing status and instance assignments.")
         draft = _routing_draft(data, saved)
         validate_settings(draft)
-    except RouteHold as error:
-        return jsonify({"success": False, "error": str(error)}), 400
-    except OSError, SyntaxError, ValueError, TypeError, AttributeError:
-        return jsonify({"success": False, "error": "Invalid configuration or missing data/config.py."}), 400
-    records: list[dict[str, Any]] = []
-    try:
         # Cards use saved names. Stage their explicit removals first, then
         # migrate remaining references before applying edits under new names.
         updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
-        for key, stage in (("renames", _stage_client_rename), ("additions", _stage_client_add)):
-            edits = data.get(key, [])
-            if not _is_obj_list(edits) or len(edits) > 1000 or not all(_is_str_dict(item) for item in edits):
-                raise ValueError(f"Invalid torrent client {key}")
-            for edit in cast(list[dict[str, Any]], edits):
-                updated, _ = stage(updated, edit, records)
-        before_fields = _parse_config_source(updated) if records and "updates" in data else None
-        if "updates" in data:
-            updated, changes = _stage_field_updates(updated, data["updates"])
-            records.extend(changes)
-        final = _parse_config_source(updated)
-        _check_routing_clients(config, final)
-        if before_fields is not None:
-            # A renamed card can have the same contents as an earlier orphan.
-            # Check client type changes against the new names as well.
-            _check_routing_clients(before_fields, final)
+        result["has_key"] = bool(draft["api_key"])
+        records.extend(
+            {"action": "update", "path": ["TORRENT_ROUTING", key], "prior_value": "<redacted>" if saved.get(key) else None, "value": "<redacted>" if value else None}
+            for key, value in draft.items()
+            if value != saved.get(key)
+        )
+    elif not (data.get("renames") or data.get("additions")):
+        raise ValueError("Provide at least one client operation.")
+
+    for key, stage in (("renames", _stage_client_rename), ("additions", _stage_client_add)):
+        edits = data.get(key, [])
+        if not _is_obj_list(edits) or len(edits) > 1000 or not all(_is_str_dict(item) for item in edits):
+            raise ValueError(f"Invalid torrent client {key}")
+        for edit in cast(list[dict[str, Any]], edits):
+            updated, _ = stage(updated, edit, records)
+    before_fields = _parse_config_source(updated) if "updates" in data else None
+    if "updates" in data:
+        updated, changes = _stage_field_updates(updated, data["updates"])
+        records.extend(changes)
+    final = _parse_config_source(updated)
+    _check_routing_clients(config, final)
+    if before_fields is not None:
+        # A renamed card can have the same contents as an earlier orphan.
+        # Check client type changes against the new names as well.
+        _check_routing_clients(before_fields, final)
+    return updated, result
+
+
+# Keep only fingerprints and non-secret response metadata. A lost or expired
+# receipt never authorizes adopting an existing client by destination name.
+_client_receipts: dict[tuple[Path, str], tuple[bytes, bytes, dict[str, Any]]] = {}
+
+
+def _save_client_changes(kind: Literal["add", "rename", "routing", "clients"], data: dict[str, Any]) -> Any:
+    """Check, publish and acknowledge one client operation under the config write lock."""
+    path = context_mod.STATE_DIR / "data" / "config.py"
+    try:
+        original = path.read_bytes()
+        source = original.decode("utf-8")
+    except OSError, UnicodeError:
+        return jsonify({"success": False, "error": "Invalid configuration or missing data/config.py."}), 400
+    operation = data.get("operation_id")
+    fingerprint = None
+    if operation is not None:
+        if not isinstance(operation, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,64}", operation):
+            raise _ClientEditError("Invalid client save identifier.")
+        fingerprint = hashlib.sha256(json.dumps([kind, data], sort_keys=True).encode()).digest()
+        previous = _client_receipts.get((path, operation))
+        if previous:
+            request_hash, revision, result = previous
+            if request_hash != fingerprint or revision != hashlib.sha256(original).digest():
+                raise _ClientEditError("This save already completed, but the request or configuration changed. Reload before editing clients.", 409)
+            return jsonify({"success": True, **result})
+
+    records: list[dict[str, Any]] = []
+    try:
+        if kind == "rename":
+            updated, result = _stage_client_rename(source, data, records)
+        elif kind == "add":
+            updated, result = _stage_client_add(source, data, records)
+        else:
+            updated, result = _stage_client_batch(source, data, records, routing=kind == "routing")
+    except SyntaxError, AttributeError:
+        return jsonify({"success": False, "error": "Invalid configuration or missing data/config.py."}), 400
     except (ValueError, TypeError, RouteHold) as error:
         return jsonify({"success": False, "error": str(error)}), 400
-    records.extend(
-        {"action": "update", "path": ["TORRENT_ROUTING", key], "prior_value": "<redacted>" if saved.get(key) else None, "value": "<redacted>" if value else None}
-        for key, value in draft.items()
-        if value != saved.get(key)
-    )
     replace_config_source(path, updated, original)
+    if fingerprint is not None and operation is not None:
+        if len(_client_receipts) >= 64:
+            del _client_receipts[next(iter(_client_receipts))]
+        _client_receipts[path, operation] = (fingerprint, hashlib.sha256(updated.encode()).digest(), result)
     _audit_config_updates(records, True)
-    return jsonify({"success": True, "has_key": bool(draft["api_key"])})
+    return jsonify({"success": True, **result})
+
+
+@bp.route("/api/config_routing_save", methods=["POST"])
+@_config_write_route
+def config_routing_save():
+    return _save_client_changes("routing", _request_json_dict())
 
 
 @bp.route("/api/config_set_tracker_overrides", methods=["POST"])
@@ -511,6 +556,8 @@ def config_set_tracker_overrides():
 def config_update():
     """Save one field or a batch of field edits after staging every change."""
     data = _request_json_dict()
+    if "renames" in data or "additions" in data:
+        return _save_client_changes("clients", data)
     is_batch = "updates" in data
     updates = data.get("updates") if is_batch else [data]
 
@@ -609,16 +656,10 @@ def _stage_client_add(source: str, data: dict[str, Any], records: list[dict[str,
 @_config_write_route
 def config_add_torrent_client():
     """Create a custom-named torrent client from an example template."""
-    config_path = context_mod.STATE_DIR / "data" / "config.py"
-    original_bytes = config_path.read_bytes()
-    records: list[dict[str, Any]] = []
-    updated, result = _stage_client_add(original_bytes.decode("utf-8"), _request_json_dict(), records)
-    replace_config_source(config_path, updated, original_bytes)
-    _audit_config_updates(records, True)
-    return jsonify({"success": True, **result})
+    return _save_client_changes("add", _request_json_dict())
 
 
-def _stage_client_rename(source: str, data: dict[str, Any], records: list[dict[str, Any]], *, allow_retry: bool = False) -> tuple[str, dict[str, Any]]:
+def _stage_client_rename(source: str, data: dict[str, Any], records: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     """Move one client and its references in memory, without publishing a partial save."""
     old_name = data.get("old_name")
     new_name = data.get("new_name")
@@ -639,10 +680,6 @@ def _stage_client_rename(source: str, data: dict[str, Any], records: list[dict[s
         None,
     )
 
-    # A standalone rename may have committed before a later field request failed.
-    # A combined save must never apply field edits to an unrelated existing client.
-    if allow_retry and actual_old_name is None and existing_new_name is not None:
-        return source, {"old_name": old_name, "new_name": existing_new_name}
     if actual_old_name is None:
         raise _ClientEditError("Torrent client not found", 404)
     if existing_new_name is not None:
@@ -716,15 +753,7 @@ def _stage_client_rename(source: str, data: dict[str, Any], records: list[dict[s
 @_config_write_route
 def config_rename_torrent_client():
     """Rename a client, its routing card, defaults and tracker exclusions together."""
-    config_path = context_mod.STATE_DIR / "data" / "config.py"
-    original_bytes = config_path.read_bytes()
-    source = original_bytes.decode("utf-8")
-    records: list[dict[str, Any]] = []
-    updated, result = _stage_client_rename(source, _request_json_dict(), records, allow_retry=True)
-    if updated != source:
-        replace_config_source(config_path, updated, original_bytes)
-        _audit_config_updates(records, True)
-    return jsonify({"success": True, **result})
+    return _save_client_changes("rename", _request_json_dict())
 
 
 @bp.route("/api/config_test_torrent_client", methods=["POST"])

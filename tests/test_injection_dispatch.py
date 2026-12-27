@@ -104,6 +104,36 @@ async def test_queue_recovery_retains_debug_and_continues_after_a_hold(cli, tmp_
 
 
 @pytest.mark.asyncio
+async def test_invalid_recovery_line_leaves_only_that_line_pending(cli, tmp_path, monkeypatch):
+    valid = '"./Film.mkv" --retry-injection TEST'
+    (tmp_path / "jobs.txt").write_text(f'"./Film.mkv" --retry-injection\n{valid}\n', encoding="utf-8")
+    retry = AsyncMock()
+    monkeypatch.setattr(recovery, "retry_injection", retry)
+    with pytest.raises(SystemExit) as error:
+        await cli("jobs.txt")
+    assert error.value.code == 1
+    retry.assert_awaited_once()
+    assert json.loads((tmp_path / "tmp" / "jobs_processed_files.log").read_text(encoding="utf-8")) == [valid]
+
+
+@pytest.mark.asyncio
+async def test_confirmation_preserves_metadata_cache_bypass(monkeypatch):
+    meta = Meta(item_args=["Film.mkv"], path="Film.mkv")
+    monkeypatch.setattr(upload, "CLI_UI", SimpleNamespace(ask_string=Mock(return_value="--no-metadata-cache")))
+
+    class ReachedPrepError(Exception):
+        pass
+
+    async def gather_prep(*, meta, mode):
+        assert mode == "cli"
+        assert meta.no_metadata_cache is True
+        raise ReachedPrepError
+
+    with pytest.raises(ReachedPrepError):
+        await upload._handle_edit_confirmation_loop(meta, False, (), ["TEST"], Mock(), Args({"DEFAULT": {"screens": 1}}), SimpleNamespace(gather_prep=gather_prep))
+
+
+@pytest.mark.asyncio
 async def test_confirmation_cannot_switch_to_recovery_or_leak_other_edits(monkeypatch):
     meta = Meta(item_args=["Film.mkv"], path="Film.mkv", screens=3)
     prompt = Mock(side_effect=["--retry-injection=TEST --screens 8", "skip"])

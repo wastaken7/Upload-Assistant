@@ -146,11 +146,7 @@
         ca_file: url ? ca_file : "",
       };
     }
-    async function save(
-      updates = [],
-      pendingRenames = new Map(),
-      pendingAdditions = new Map(),
-    ) {
+    async function save(updates = [], clients = {}) {
       if (!edits) return;
       if (url && newServer)
         throw new Error("Refresh instances before saving a new Qui server.");
@@ -160,19 +156,10 @@
       };
       // Send the draft under the saved names. The server handles card removal,
       // rename conflicts and field updates in the same transaction.
-      const renames = Array.from(pendingRenames, ([old_name, new_name]) => ({
-        old_name,
-        new_name,
-      }));
-      const additions = Array.from(pendingAdditions, ([name, template]) => ({
-        name,
-        template,
-      }));
       const data = await request("save", {
         ...connection(),
         ...values,
-        ...(renames.length && { renames }),
-        ...(additions.length && { additions }),
+        ...clients,
         ...(updates.length && { updates }),
       });
       setSaved({
@@ -401,6 +388,13 @@
                   Boolean(type),
                 )}
             </div>
+            {values.cross_seed !== false && values.start_cross_seeds && (
+              <p className={description}>
+                Enable automatic starts only when UA has exclusive control of
+                these torrents. A user or automation replacing a torrent after
+                verification could cause the replacement to start.
+              </p>
+            )}
             {values.cross_seed !== false && (
               <div className={grid}>
                 {textField("qbit_cross_tag", "Cross-seed tags")}

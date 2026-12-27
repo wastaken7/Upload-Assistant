@@ -3189,8 +3189,10 @@ async def _run_client_recovery(meta: Meta) -> bool:
 
     try:
         _ensure_globals("client", "tracker_class_map")
-        meta.path = validate_subprocess_path(meta.path or "")
-        await retry_injection(meta, client, tracker_class_map)
+        # The queue's lexical basename locates the saved record. Keep the
+        # authorized target separate so the loader can check both identities.
+        validated_target = Path(validate_subprocess_path(meta.path or "")) if subprocess_roots() is not None else None
+        await retry_injection(meta, client, tracker_class_map, validated_target=validated_target)
     except RouteHold as error:
         logger.error(f"[yellow]Client recovery held: {escape(str(error))}")
     except Exception as error:
@@ -3561,7 +3563,16 @@ async def do_the_thing(base_dir: str) -> None:
                     queue_item_mapping = cast(Mapping[str, Any], queue_item)
                     args_list = cast(list[str], queue_item_mapping["args"])
                     # We parse the arguments for this specific item using the parser, updating the cloned meta dict.
-                    meta, parser_obj, _before_args = cast(tuple[Meta, Any, Any], parser.parse(args_list, meta))
+                    try:
+                        meta, parser_obj, _before_args = cast(tuple[Meta, Any, Any], parser.parse(args_list, meta))
+                    except SystemExit as error:
+                        # argparse exits on a missing or invalid value. Leave that line pending.
+                        if error.code:
+                            logger.error(f"[red]Invalid arguments for queue item {item_number}. Skipping this item.")
+                            queue_failed = True
+                        processed_files_count += 1
+                        skipped_files_count += 1
+                        continue
 
                     # Preserve global defaults from base_meta if they were not explicitly overridden in args_list
                     dest_to_options: dict[str, list[str]] = {}

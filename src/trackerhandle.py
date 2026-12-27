@@ -19,6 +19,7 @@ from src.dupe_checking import DupeChecker
 from src.get_desc import DescriptionBuilder
 from src.manualpackage import ManualPackageManager
 from src.meta import Meta
+from src.meta_file import write_meta_file
 from src.qbitwait import Wait
 from src.rehostimages import ImageHostPolicy, check_tracker_image_hosts, has_restricted_image_hosts, select_common_image_host
 from src.slot_rules.models import Verdict
@@ -249,8 +250,25 @@ async def process_trackers(
     async def inject_and_notify(tracker_class: Any, status: Mapping[str, Any]) -> None:
         if getattr(tracker_class, "is_usenet", False) or status.get("skip_client_injection"):
             return
-        if await client.add_to_client(meta, tracker_class.tracker) and (after_client_add := getattr(tracker_class, "after_client_add", None)):
-            await after_client_add(meta)
+        name = tracker_class.tracker
+        hook = getattr(tracker_class, "after_client_add", None)
+        if routed:
+            # Recovery must be possible even if verification never returns.
+            try:
+                await write_meta_file(meta)
+            except OSError, ValueError, TypeError:
+                message = "Tracker accepted the upload, but saving its acknowledgment failed. Check the temporary directory before seeding manually."
+                logger.error(f"[red]{name}: {message}")
+                webui_events.routing_hold(name, "automatic", message)
+                return
+            if hook and status.get("release_pending"):
+                # Complete the tracker handoff while the verified add is still journaled.
+                await client.add_to_client(meta, name, after_client_add=hook)
+                return
+        added = await client.add_to_client(meta, name)
+        # On the legacy path the site can see a seed even if our local client is unavailable.
+        if hook and not meta.debug and (added or (not automatic and status.get("release_pending"))):
+            await hook(meta)
 
     async def process_single_tracker(tracker: str) -> None:
         """
@@ -452,7 +470,7 @@ async def process_trackers(
                     status = meta.tracker_status.setdefault(ptp.tracker, {})
                     if is_uploaded and "data error" not in str(status.get("status_message", "")):
                         status["upload_success"] = True
-                        await client.add_to_client(meta, "PASSTHEPOPCORN")
+                        await inject_and_notify(ptp, status)
                         print_tracker_result(tracker, ptp, status, True)
                     else:
                         status["upload_success"] = False
@@ -472,6 +490,9 @@ async def process_trackers(
     requested = meta.requested_clients() or []
     # Explicit native IDs have no legacy destination, even on a first run without a saved route.
     native_requested = any(name.startswith("qui:") for name in requested)
+    routed = (
+        automatic and not (meta.debug or meta.no_seed or meta.client_disabled()) and (not requested or native_requested or any(named_qbit(config, name) for name in requested))
+    )
     if not (meta.debug or meta.no_seed or meta.client_disabled()) and (automatic or native_requested or snapshot(meta).is_file()):
         pending = [name for name in torrent_targets if meta.tracker_status.get(name, {}).get("upload") and not getattr(tracker_class_map.get(name), "is_usenet", False)]
         if pending:

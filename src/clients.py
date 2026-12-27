@@ -19,7 +19,7 @@ from src.console import logger
 from src.meta import Meta
 from src.stats import record_event_async
 from src.torrent_clients import DelugeClientMixin, QbittorrentClientMixin, RtorrentClientMixin, TransmissionClientMixin
-from src.torrent_clients.injection import inject, snapshot
+from src.torrent_clients.injection import ReleaseHook, inject, snapshot
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, single_file_content_path
 from src.torrent_clients.qbittorrent import QbitAccess, qui_request
 from src.torrent_clients.qui import RouteHold
@@ -136,7 +136,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
         return tracker_ids
 
-    async def add_to_client(self, meta: Meta, tracker: str, cross: bool = False) -> bool:
+    async def add_to_client(self, meta: Meta, tracker: str, cross: bool = False, *, after_client_add: ReleaseHook | None = None) -> bool:
         """Report a successful client add or an existing verified seed ready for the tracker hook."""
         if meta.path is None:
             logger.info("[bold red]meta.path is None, cannot add to client")
@@ -224,7 +224,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     service = name
 
                 try:
-                    added = await inject(self, meta, tracker, cross, torrent, client_name if requested_clients else None, resolved=resolved)
+                    added = await inject(self, meta, tracker, cross, torrent, client_name if requested_clients else None, resolved=resolved, after_client_add=after_client_add)
                     added_to_a_client |= added
                     outcome = "success"
                 except RouteHold as error:

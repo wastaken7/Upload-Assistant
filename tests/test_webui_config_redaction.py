@@ -644,6 +644,64 @@ def test_removing_orphan_card_cannot_overwrite_an_existing_named_client(redactio
     assert redaction_config.read_bytes() == before
 
 
+def test_missing_rename_source_never_authorizes_an_unrelated_destination(redaction_config):
+    before = redaction_config.read_bytes()
+    for identity in ({}, {"operation_id": "a" * 32}):
+        request = {"old_name": "deleted", "new_name": "qbittorrent", **identity}
+        assert _call("/api/config_rename_torrent_client", config_routes.config_rename_torrent_client, request)[1] == 404
+    assert redaction_config.read_bytes() == before
+
+
+@pytest.mark.parametrize("endpoint", ["config_rename_torrent_client", "config_add_torrent_client", "config_routing_save", "config_update"])
+def test_client_save_replay_requires_exact_operation_and_committed_revision(redaction_config, monkeypatch, endpoint):
+    rename = {"old_name": "qbittorrent", "new_name": "films"}
+    add = {"name": "new", "template": "qbittorrent"}
+    request = {"operation_id": "abc123" * 6}
+    if endpoint == "config_rename_torrent_client":
+        request.update(rename)
+    elif endpoint == "config_add_torrent_client":
+        request.update(add)
+    else:
+        request.update(renames=[rename], additions=[add], updates=[{"path": ["TORRENT_CLIENTS", "films", "qbit_url"], "value": "https://new.invalid"}])
+        if endpoint == "config_routing_save":
+            request.update(enabled=True, instances={"qbittorrent": {"types": {"TV": {}}}})
+
+    def save(**changes):
+        return _call(f"/api/{endpoint}", getattr(config_routes, endpoint), {**request, **changes})
+
+    audit = MagicMock()
+    replace = MagicMock(wraps=config_routes.replace_config_source)
+    monkeypatch.setattr(config_routes, "replace_config_source", replace)
+    monkeypatch.setattr(webui_security, "_write_audit_log", audit)
+    response = save()
+    assert response[1] == 200 and response[0]["success"]
+    committed = redaction_config.read_bytes()
+    if endpoint in ("config_update", "config_routing_save"):
+        assert b"https://new.invalid" in committed and b"films" in committed
+    if endpoint == "config_update":
+        assert b"TORRENT_ROUTING" not in committed
+    events = audit.call_count
+    assert events and save() == response
+    assert save(new_name="other")[1] == 409
+    assert save(operation_id="d" * 32)[1] in (404, 409)
+    assert redaction_config.read_bytes() == committed
+    redaction_config.write_bytes(committed.replace(SECRETS["qbit_user"].encode(), b"someone-else"))
+    assert save()[1] == 409
+    replace.assert_called_once()
+    assert audit.call_count == events
+    assert b"someone-else" in redaction_config.read_bytes()
+
+
+def test_client_only_batch_rejects_conflict_before_applying_fields(redaction_config):
+    before = redaction_config.read_bytes()
+    request = {
+        "renames": [{"old_name": "deleted", "new_name": "qbittorrent"}],
+        "updates": [{"path": ["TORRENT_CLIENTS", "qbittorrent", "qbit_url"], "value": "https://unrelated.invalid"}],
+    }
+    assert _call("/api/config_update", config_routes.config_update, request)[1] == 404
+    assert redaction_config.read_bytes() == before
+
+
 def test_routing_named_rename_and_delete(redaction_config):
     card = {"types": {"MOVIE": {}}}
     draft = {"enabled": True, "instances": {"qbittorrent": card}}

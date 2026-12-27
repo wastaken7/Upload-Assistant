@@ -18,6 +18,7 @@ To use a direct qBittorrent connection or a legacy Qui proxy, configure it as a 
 ## How a route is chosen
 
 - `--no-seed` and `--client none` skip injection. An explicit client or comma-separated list takes precedence, for example `--client qui:7` or `--client movies,archive`. Manual qBittorrent selections still require a safe payload and respect tracker exclusions.
+- WebUI uploads and client recovery can select a native Qui instance only if it has a saved routing card. Discovery alone does not grant access. An operator running the CLI directly can still select an accessible native ID without a card.
 - Movies, TV, sports, fan restorations, books and audiobooks, games, music and adult video use UA's categories and sports detection. When the anime flag is set, Anime overrides **both Movies and TV** when its filters match. For Radarr handling all movies and Sonarr handling all series, leave Anime unchecked on every card. Anime movies then follow Movies, and anime series follow TV. To handle anime series separately, restrict the Anime rule to their series folder. Preview a movie and a TV episode with Anime checked to confirm both routes.
 - Optional filters match a tracker, local path prefix, or a verified source torrent's tag and category. The highest matching integer priority wins. The default is zero. Ties, missing matches, unavailable configured clients, conflicting owners and tracker `client_to_skip` exclusions hold injection. Use stable names such as `qui:7` for exclusions.
 - Before posting, automatic routing checks the prepared torrent, ownership and placement. A conflict reports the existing owner, selected client and media type. Affected trackers are marked failed **before posting**. Other eligible trackers can continue. If the same release would be split across clients, UA holds the conflicting uploads.
@@ -31,7 +32,9 @@ To use a direct qBittorrent connection or a legacy Qui proxy, configure it as a 
 
 If a tracker accepted a normal upload and the client add is still pending, run `ua "/media/Film.mkv" --retry-injection TRACKER` with the original release path and the tracker short name. If you selected a client explicitly, add `--client NAME` for that same destination. Run once per pending client. This command skips upload preparation and tracker submission. A tracker with a post-add release hook can still check that the seed is running.
 
-You can also put `"/media/Film.mkv" --retry-injection TRACKER` on its own line in a text queue. Use the original path and run from the same directory if the path was relative. A failed recovery leaves the line pending, continues the queue and exits with a nonzero status. Both `--debug` and `DEFAULT.debug` block recovery. Confirmation edits and `user-args.json` overrides cannot switch an upload into recovery.
+You can also put `"/media/Film.mkv" --retry-injection TRACKER` on its own line in a text queue. Use the original path and run from the same directory if the path was relative. If recovery fails or the tracker argument is missing, UA leaves that line pending, continues the queue and exits with a nonzero status. Both `--debug` and `DEFAULT.debug` block recovery. Confirmation edits and `user-args.json` overrides cannot switch an upload into recovery.
+
+UA saves tracker acceptance before handing a routed upload to the client. If a torrent is queued, wait for it to start seeding before retrying. For a pending AmigosShare release, UA keeps the recovery record until the site confirms publication. If the release check was interrupted, recovery checks the original seed again without re-adding or restarting it. If the site requires moderation, follow the instructions on the tracker.
 
 Keep the release's `meta.json`, tracker torrent and routing journal together in the original temporary directory. Recovery requires the saved successful upload and a pending add with the same endpoint, hash and placement. For a deliberately removed add, wait at least two minutes and supply the original client explicitly. If the client response was lost and the torrent appeared, verify it manually.
 
@@ -59,7 +62,9 @@ Disable cross-seeding by instance or media type if desired. Renamed cross-seeds 
 
 Cross-seeds stay stopped by default. To start them automatically, open **Instance defaults**, set **Start verified cross-seeds** to **Yes** and save the configuration. Each media type can **Inherit** that setting or override it with **Yes** or **No**. Preview a cross-seed to see which setting applies. Disabling cross-seeding still blocks the add.
 
-UA always adds the torrent stopped. It starts only its own verified additions after checking completion, manual management, the exact save path, and the file layout and sizes. A failed start keeps the pending entry so a retry can verify and resume the same torrent without adding it again. Existing torrents without a matching pending entry are left alone. This setting does not change normal uploads or clients used with routing disabled.
+UA always adds the torrent stopped. It checks the submission tag, addition time, completion, manual management, exact save path, file layout and sizes before sending a start request. A failed start keeps the pending entry so a retry can verify and resume the same torrent without adding it again. Existing torrents without a matching pending entry are left alone. This setting does not change normal uploads or clients used with routing disabled.
+
+Enable automatic starts only when UA has exclusive control of the affected torrents. qBittorrent and Qui identify the torrent by hash in the start request. If another user or automation replaces the torrent between the final check and the start, the replacement could start. UA sends the request once and requires fresh verification before a retry. Leave this option off on shared clients where replacements can happen.
 
 ## Configuration example
 

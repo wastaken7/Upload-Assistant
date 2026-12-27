@@ -42,6 +42,35 @@ def test_processed_meta_replaces_existing_file(tmp_path):
     assert list(meta_file.parent.glob(".meta-*.json")) == []
 
 
+@pytest.mark.asyncio
+async def test_concurrent_save_cannot_overwrite_tracker_acceptance(tmp_path, monkeypatch):
+    from src import meta_file
+
+    meta, path = _meta(tmp_path)
+    first_write = asyncio.Event()
+    resume = asyncio.Event()
+    replace = meta_file._replace_with_retry
+    serialize = Mock(wraps=meta.to_dict)
+    monkeypatch.setattr(meta, "to_dict", serialize)
+
+    async def delay_first(source, destination):
+        if not first_write.is_set():
+            first_write.set()
+            await resume.wait()
+        await replace(source, destination)
+
+    monkeypatch.setattr(meta_file, "_replace_with_retry", delay_first)
+    older = asyncio.create_task(write_meta_file(meta))
+    await first_write.wait()
+    meta.tracker_status["TEST"] = {"upload_success": True}
+    newer = asyncio.create_task(write_meta_file(meta))
+    await asyncio.sleep(0)
+    serialize.assert_called_once()
+    resume.set()
+    await asyncio.gather(older, newer)
+    assert json.loads(path.read_bytes())["tracker_status"]["TEST"]["upload_success"]
+
+
 def test_failed_replace_preserves_existing_meta(tmp_path, monkeypatch):
     meta, meta_file = _meta(tmp_path)
     previous = '{"title": "Previous fictional release"}'

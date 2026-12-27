@@ -14,7 +14,7 @@ from src.torrent_clients.routed_qbit import Target
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("action", "version"), [("resume", "2.10.0"), ("start", "2.11.0"), ("recheck", "2.11.0"), ("setSuperSeeding", "2.11.0")])
+@pytest.mark.parametrize("action", ["resume", "start", "recheck", "setSuperSeeding"])
 @pytest.mark.parametrize(
     ("status", "body", "accepted"),
     [
@@ -30,18 +30,17 @@ from src.torrent_clients.routed_qbit import Target
         (403, b"", False),
     ],
 )
-async def test_direct_actions_check_http_response(action, version, status, body, accepted):
+async def test_direct_actions_check_http_response(action, status, body, accepted):
     direct = qbittorrentapi.Client(host="https://direct.invalid/base", api_key="fictional", FORCE_SCHEME_FROM_HOST=True)
     target = Target("named", QbittorrentClientMixin(), access=QbitAccess({}, qbt_client=direct))
     response = requests.Response()
     response.status_code = status
     response._content = body
     with (
-        patch.object(direct, "app_web_api_version", return_value=version),
         patch.object(requests.adapters.HTTPAdapter, "send", return_value=response) as send,
         patch("asyncio.sleep"),
     ):
-        attempt = target.action("a" * 40, recheck=action == "recheck", super_seed=action == "setSuperSeeding")
+        attempt = target.action("a" * 40, action)
         if accepted:
             await attempt
         else:
@@ -50,6 +49,32 @@ async def test_direct_actions_check_http_response(action, version, status, body,
     request = send.call_args.args[0]
     assert request.url == f"https://direct.invalid/base/api/v2/torrents/{action}"  # noqa: S101
     assert "hashes=" + "a" * 40 in request.body  # noqa: S101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [False, True])
+@pytest.mark.parametrize("failure", [404, 503, "timeout"])
+async def test_routed_start_is_never_replayed_by_hash(proxy, failure):
+    direct = qbittorrentapi.Client(host="https://direct.invalid/base", api_key="fictional", FORCE_SCHEME_FROM_HOST=True)
+    session = AsyncMock()
+    access = QbitAccess({}, "https://proxy.invalid", session) if proxy else QbitAccess({}, qbt_client=direct)
+    target = Target("named", QbittorrentClientMixin(), access=access)
+    with patch.object(direct, "app_web_api_version", return_value="2.11.0"), patch.object(requests.adapters.HTTPAdapter, "send") as send, patch("asyncio.sleep"):
+        if failure == "timeout":
+            session.post.side_effect = httpx.ReadTimeout("lost")
+            send.side_effect = requests.ReadTimeout("lost")
+        else:
+            session.post.return_value = httpx.Response(failure)
+            send.return_value = requests.Response()
+            send.return_value.status_code = failure
+            send.return_value._content = b"error"
+        with pytest.raises(RouteHold, match="action failed"):
+            await target.action("a" * 40)
+    if proxy:
+        session.post.assert_awaited_once()
+        assert session.post.await_args.kwargs["follow_redirects"] is False  # noqa: S101
+    else:
+        send.assert_called_once()
 
 
 @pytest.mark.asyncio

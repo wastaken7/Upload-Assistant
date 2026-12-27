@@ -8,6 +8,7 @@ from pathlib import Path
 
 from src.cogs.redaction import PathAwareEncoder
 from src.meta import Meta
+from src.release_locks import release_metadata_lock
 
 # Windows refuses to replace a file while another process (e.g. the Web UI
 # preview poller) has it open for reading. Those reads are brief, so retry.
@@ -39,10 +40,11 @@ def _write_temp_snapshot(content: str, directory: Path) -> Path:
 
 
 async def write_meta_file(meta: Meta) -> None:
-    meta_file = Path(meta.base_dir) / "tmp" / meta.uuid / "meta.json"
-    content = json.dumps(meta.to_dict(), indent=4, cls=PathAwareEncoder)
-    temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent)
-    try:
-        await _replace_with_retry(temp_file, meta_file)
-    finally:
-        temp_file.unlink(missing_ok=True)
+    async with release_metadata_lock(meta):
+        meta_file = Path(meta.base_dir) / "tmp" / meta.uuid / "meta.json"
+        content = json.dumps(meta.to_dict(), indent=4, cls=PathAwareEncoder)
+        temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent)
+        try:
+            await _replace_with_retry(temp_file, meta_file)
+        finally:
+            temp_file.unlink(missing_ok=True)

@@ -3,7 +3,7 @@
 import asyncio
 import re
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import httpx
 import requests
@@ -175,15 +175,28 @@ class Target:
         else:
             raise RouteHold("Destination unavailable.")
 
-    async def action(self, infohash: str, *, recheck: bool = False, super_seed: bool = False) -> None:
+    async def action(self, infohash: str, action: Literal["start", "resume", "recheck", "setSuperSeeding"] = "start") -> None:
+        # The mutation only takes a hash. A timeout or lost response must
+        # return to journal reconciliation, never retry against a replacement.
         if self.native:
-            if super_seed:
+            if action == "setSuperSeeding":
                 raise RouteHold("Native Qui does not support super-seeding.")
-            await self.native.action(self.root, infohash, "recheck" if recheck else "resume")
-        elif self.access:
-            try:
-                await self.clients._qbit_action(self.access, infohash, "setSuperSeeding" if super_seed else "recheck" if recheck else "start")
-            except Exception:
-                raise RouteHold("qBittorrent action failed. Check the client and retry.") from None
-        else:
-            raise RouteHold("Destination unavailable.")
+            await self.native.action(self.root, infohash, "resume" if action == "start" else action)
+            return
+        data = {"hashes": infohash}
+        if action == "setSuperSeeding":
+            data["value"] = "true"
+        try:
+            if self.access and self.access.session and self.access.proxy_url:
+                result = await self.access.session.post(self.access.proxy_url + "/api/v2/torrents/" + action, data=data, follow_redirects=False)
+            elif self.access and self.access.qbt_client:
+                # As for add(), bypass qbittorrentapi's internal request replay.
+                qbt = self.access.qbt_client
+                url = qbt._url.build("torrents", action)
+                result = await asyncio.to_thread(qbt._session.post, url, data=data, timeout=(10, 10), allow_redirects=False, verify=qbt._VERIFY_WEBUI_CERTIFICATE)
+            else:
+                raise RouteHold("Destination unavailable.")
+        except Exception:
+            raise RouteHold("qBittorrent action failed. Check the client and retry.") from None
+        if result.status_code not in (200, 204) or add_failed(result.text):
+            raise RouteHold("qBittorrent action failed. Check the client and retry.")

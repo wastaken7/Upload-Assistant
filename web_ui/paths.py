@@ -115,7 +115,7 @@ def _is_generated_queue(path: str) -> bool:
         return False
 
 
-def _validate_execution_path(path: str, *, inspected_directories: InspectedDirectories | None = None) -> str:
+def _validate_execution_path(path: str, *, inspected_directories: InspectedDirectories | None = None, preserve_alias: bool = False) -> str:
     if inspected_directories is None:
         inspected_directories = set()
     resolved = os.path.realpath(path)
@@ -130,8 +130,9 @@ def _validate_execution_path(path: str, *, inspected_directories: InspectedDirec
             except ValueError as error:
                 raise ValueError(f"Invalid queue line {number}: {error}") from error
         return resolved
-    resolved = _resolve_user_path(path, require_exists=True, require_dir=False)
-    return validate_content_path(resolved, _get_browse_roots(), inspected_directories=inspected_directories)
+    selected = _resolve_user_path(path, require_exists=True, require_dir=False, preserve_alias=preserve_alias)
+    resolved = validate_content_path(selected, _get_browse_roots(), inspected_directories=inspected_directories)
+    return selected if preserve_alias else resolved
 
 
 def _remove_generated_queue_file(key: str) -> None:
@@ -241,6 +242,7 @@ def _resolve_user_path(
     *,
     require_exists: bool = True,
     require_dir: bool = False,
+    preserve_alias: bool = False,
 ) -> str:
     roots = _get_browse_roots()
     if not roots:
@@ -395,7 +397,9 @@ def _resolve_user_path(
     if require_dir and not Path(safe_candidate).is_dir():
         raise ValueError("Not a directory")
 
-    return safe_candidate
+    # Client recovery needs the name used by the original text queue. The
+    # worker resolves and checks this path again before reading any record.
+    return candidate_norm if preserve_alias else safe_candidate
 
 
 def _is_hidden_browse_entry(path: Path | os.DirEntry[str]) -> bool:
