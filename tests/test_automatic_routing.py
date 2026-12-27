@@ -1828,9 +1828,21 @@ async def test_accepted_timeout_recovery(job, server, cross, start):
     async def queued(*_args):
         server.rows[7].append({**server.row(), "hash": "a" * 40, "state": "checkingDL", "progress": 0.1})
 
-    with patch.object(Qui, "action", side_effect=queued) as action, patch("asyncio.sleep", new=AsyncMock()) as sleep, pytest.raises(RouteHold, match="pending"):
+    # Start on a whole second so the final poll lands exactly on the deadline.
+    loop = asyncio.get_running_loop()
+    started = int(loop.time())
+
+    async def advance(delay):
+        clock.return_value += delay
+
+    with (
+        patch.object(loop, "time", return_value=started) as clock,
+        patch("asyncio.sleep", side_effect=advance),
+        patch.object(Qui, "action", side_effect=queued) as action,
+        pytest.raises(RouteHold, match="pending"),
+    ):
         await inject(clients, meta, "TEST", cross, torrent, None)
-    assert 900 <= sum(call.args[0] for call in sleep.await_args_list) <= 910
+    assert clock.return_value - started == 15 * 60
     action.assert_awaited_once()
     assert json.loads(snapshot(meta).read_text())["intents"][key]["accepted"] is True
     server.rows[7] = [server.row()]
