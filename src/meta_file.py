@@ -39,10 +39,22 @@ def _write_temp_snapshot(content: str, directory: Path) -> Path:
     return temp_file
 
 
-async def write_meta_file(meta: Meta) -> None:
+async def write_meta_file(meta: Meta, *, recovered_tracker: str | None = None) -> None:
     async with release_metadata_lock(meta):
         meta_file = Path(meta.base_dir) / "tmp" / meta.uuid / "meta.json"
-        content = json.dumps(meta.to_dict(), indent=4, cls=PathAwareEncoder)
+        if recovered_tracker is None:
+            saved = meta.to_dict()
+        else:
+            # Recovery loads only routing inputs. Merge into the latest full snapshot.
+            saved = json.loads(await asyncio.to_thread(meta_file.read_bytes))
+            current = saved["tracker_status"][recovered_tracker]
+            updated = meta.tracker_status[recovered_tracker]
+            if saved["path"] != meta.path or saved["uuid"] != meta.uuid or current.get("torrent_id") != updated.get("torrent_id"):
+                raise ValueError("Saved release changed during recovery.")
+            for field in ("release_pending", "status_message"):
+                if field in updated:
+                    current[field] = updated[field]
+        content = json.dumps(saved, indent=4, cls=PathAwareEncoder)
         temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent)
         try:
             await _replace_with_retry(temp_file, meta_file)

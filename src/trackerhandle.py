@@ -267,7 +267,7 @@ async def process_trackers(
                 return
         added = await client.add_to_client(meta, name)
         # On the legacy path the site can see a seed even if our local client is unavailable.
-        if hook and not meta.debug and (added or (not automatic and status.get("release_pending"))):
+        if hook and not meta.debug and (added or (not routed and status.get("release_pending"))):
             await hook(meta)
 
     async def process_single_tracker(tracker: str) -> None:

@@ -9,6 +9,7 @@ from typing import Any
 from torf import TorfError, Torrent
 
 from src.meta import Meta
+from src.meta_file import write_meta_file
 from src.temp_paths import release_temp_dir
 from src.torrent_clients.injection import inject
 from src.torrent_clients.qbittorrent import QbittorrentClientMixin
@@ -70,7 +71,10 @@ async def retry_injection(args: Meta, clients: QbittorrentClientMixin, trackers:
     meta, torrent = await asyncio.to_thread(_load_release, args.base_dir, Path(args.path), tracker, validated_target)
 
     async def release(verified: Meta) -> bool | None:
-        return await tracker_class(config=clients.config).after_client_add(verified)
+        result = await tracker_class(config=clients.config).after_client_add(verified)
+        if result is not False:
+            await write_meta_file(verified, recovered_tracker=tracker)
+        return result
 
     pending_release = meta.tracker_status[tracker].get("release_pending")
     if pending_release and not hasattr(tracker_class, "after_client_add"):

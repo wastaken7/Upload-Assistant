@@ -543,6 +543,8 @@ async def inject(
         torrent_id = str(meta.tracker_status.get(tracker, {}).get("torrent_id") or "")
         if pending and pending.get("tracker_id", torrent_id) != torrent_id:
             raise RouteHold("The saved tracker ID does not match this submission.")
+        if pending and pending.get("release_only") and not awaiting_release:
+            raise RouteHold("Invalid release-only record. Check the original seed.")
         if awaiting_release and not existing:
             raise RouteHold("Cannot match the pending tracker release to the original seed.")
         start = not cross or client.get("start_cross_seeds", False)
@@ -552,6 +554,17 @@ async def inject(
             data["intents"].pop(key, None)
             if rejected and previous is None:
                 data["routes"].pop(key)
+
+        def begin(data: dict[str, Any]) -> None:
+            # One journal per release. Reserve its automatic destination in
+            # the same transaction as the intent, even across tracker hashes.
+            if not requested:
+                check_reservation(data, name)
+            if submission_key(data, base, decision, requested) != key or data["routes"].setdefault(key, decision) != decision:
+                raise RouteHold("Saved destination changed during this job.")
+            data.setdefault("intents", {})[key] = {"at": int(time.time()), "marker": marker}
+            if not cross and torrent_id:
+                data["intents"][key]["tracker_id"] = torrent_id
 
         proof = None
         gate = None
@@ -597,17 +610,6 @@ async def inject(
             await asyncio.to_thread(check_policy, config, meta, tracker, requested)
             marker = submission_tag() if start else None
 
-            def begin(data: dict[str, Any]) -> None:
-                # One journal per release. Reserve its automatic destination in
-                # the same transaction as the intent, even across tracker hashes.
-                if not requested:
-                    check_reservation(data, name)
-                if submission_key(data, base, decision, requested) != key or data["routes"].setdefault(key, decision) != decision:
-                    raise RouteHold("Saved destination changed during this job.")
-                data.setdefault("intents", {})[key] = {"at": int(time.time()), "marker": marker}
-                if not cross and torrent_id:
-                    data["intents"][key]["tracker_id"] = torrent_id
-
             state = await asyncio.to_thread(update_snapshot, meta, policy, begin)
             label, tags = qbit_labels(client, meta, tracker, cross, routed=True)
             if marker:
@@ -629,16 +631,20 @@ async def inject(
             else:
                 await asyncio.to_thread(update_snapshot, meta, policy, lambda data: data["intents"][key].update(accepted=True))
         # Neither an exact hash nor a recent added_on proves who submitted it.
-        if existing is not None and pending is not None and pending.get("accepted") is not True:
+        release_only = bool(pending and pending.get("release_only"))
+        if existing is not None and pending is not None and not release_only and pending.get("accepted") is not True:
             raise RouteHold("Cannot attribute the unconfirmed add to UA. Verify and start it manually if appropriate.")
         ours = existing is None or (pending is not None and pending.get("accepted") is True)
         # Bind the acknowledgement to the first client observation. Never use
         # UA's clock or adopt an unobserved torrent on a later attempt.
+        bind_seed = not ours and bool(after_client_add or release_only)
         added_on = pending.get("added_on") if existing is not None and pending else None
+        if bind_seed and existing and not pending:
+            added_on = existing.get("added_on")
 
         async def check_add(row: dict[str, Any]) -> None:
             nonlocal added_on
-            if start or marker:
+            if ours and (start or marker):
                 labels: str | list[str] = row.get("tags") or []
                 if isinstance(labels, str):
                     labels = labels.split(",")
@@ -653,7 +659,7 @@ async def inject(
             elif type(added_on) is not int or added_on != observed:
                 raise RouteHold("Cannot confirm the original addition. Check the torrent in the client.")
 
-        if ours and existing is not None:
+        if (ours or bind_seed) and existing is not None:
             await check_add(existing)
         seeding = await verify_add(
             target,
@@ -664,7 +670,7 @@ async def inject(
             existing=not ours or awaiting_release,
             verified=verified,
             start_cross_seeds=client.get("start_cross_seeds", False),
-            check_add=check_add if ours else None,
+            check_add=check_add if ours or bind_seed else None,
         )
         if not seeding and (pending_only or after_client_add):
             raise RouteHold("The seed is not running. Check the client and retry when it is seeding.")
@@ -680,15 +686,23 @@ async def inject(
             except RouteHold:
                 logger.warning(f"[yellow]{tracker}: torrent started, but super-seeding could not be enabled.")
         if after_client_add:
-            if ours and not awaiting_release:
+            if not awaiting_release:
                 if not torrent_id:
                     raise RouteHold("Cannot verify the tracker ID for the pending release.")
-                await asyncio.to_thread(update_snapshot, meta, policy, lambda data: data["intents"][key].update(awaiting_release=True, tracker_id=torrent_id))
+
+                def record_release(data: dict[str, Any]) -> None:
+                    if not ours:
+                        # Bind the verified seed without claiming an accepted UA add.
+                        begin(data)
+                        data["intents"][key].update(release_only=True, added_on=added_on)
+                    data["intents"][key].update(awaiting_release=True, tracker_id=torrent_id)
+
+                await asyncio.to_thread(update_snapshot, meta, policy, record_release)
             if await after_client_add(meta) is False:
                 raise RouteHold("The tracker has not confirmed release. Check the tracker before retrying.")
-        if ours:
+        if ours or bind_seed:
             await asyncio.to_thread(update_snapshot, meta, policy, finish)
-            if marker:
+            if ours and marker:
                 try:
                     await target.clear_submission_tag(marker)
                 except Exception:

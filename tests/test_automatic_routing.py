@@ -2736,6 +2736,49 @@ async def test_recovery_retains_outstanding_tracker_release(job, server, held_up
 
 
 @pytest.mark.asyncio
+async def test_existing_seed_release_only_recovery(job, server):
+    from src.meta_file import write_meta_file
+    from src.torrent_clients.recovery import retry_injection
+
+    clients, meta, torrent = job
+    folder = snapshot(meta).parent
+    meta.uuid = Path(meta.path).name
+    folder.rename(snapshot(meta).parent)
+    meta.tracker_status = {"TEST": {"upload_success": True, "release_pending": True, "torrent_id": "42"}, "OTHER": {"upload_success": True}}
+    await write_meta_file(meta)
+    path = snapshot(meta).parent / "meta.json"
+    saved = json.loads(path.read_bytes())
+    saved["extra"] = "keep"
+    path.write_text(json.dumps(saved))
+    row = {**server.row(), "state": "uploading"}
+    server.rows[7] = [row]
+    with pytest.raises(RouteHold, match="not confirmed"):
+        await inject(clients, meta, "TEST", False, torrent, None, after_client_add=AsyncMock(return_value=False))
+    intent = json.loads(snapshot(meta).read_bytes())["intents"]["TEST/normal"]
+    assert intent["release_only"] and not intent.get("accepted") and intent["tracker_id"] == "42"
+
+    async def publish(verified):
+        verified.tracker_status["TEST"].update(release_pending=False, status_message="Published")
+        return True
+
+    args = Meta(base_dir=meta.base_dir, path=meta.path, retry_injection="TEST")
+    tracker = MagicMock(is_usenet=False)
+    hook = tracker.return_value.after_client_add = AsyncMock(side_effect=publish)
+    for rows in ([], [{**row, "added_on": row["added_on"] + 1}], [{**row, "state": "stoppedUP"}]):
+        server.rows[7] = rows
+        with pytest.raises(RouteHold):
+            await retry_injection(args, clients, {"TEST": tracker})
+    hook.assert_not_awaited()
+    server.rows[7] = [row]
+    await retry_injection(args, clients, {"TEST": tracker})
+    hook.assert_awaited_once()
+    saved["tracker_status"]["TEST"].update(release_pending=False, status_message="Published")
+    assert json.loads(path.read_bytes()) == saved
+    assert not json.loads(snapshot(meta).read_bytes())["intents"]
+    assert not server.posts and not server.deleted_tags
+
+
+@pytest.mark.asyncio
 async def test_failed_acknowledgment_write_holds_client_work_after_upload(job, server, routing_upload):
     _, meta, _ = job
     server.rows.clear()
@@ -2749,10 +2792,14 @@ async def test_failed_acknowledgment_write_holds_client_work_after_upload(job, s
 
 
 @pytest.mark.asyncio
-async def test_legacy_pending_release_still_checks_tracker_after_client_failure(job, routing_upload):
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_legacy_pending_release_still_checks_tracker_after_client_failure(job, routing_upload, automatic):
     clients, meta, _ = job
     run, upload, add, _ = routing_upload
-    clients.config["TORRENT_ROUTING"]["enabled"] = False
+    clients.config["TORRENT_ROUTING"]["enabled"] = automatic
+    if automatic:
+        meta.client = "Transmission"
+        clients.config["TORRENT_CLIENTS"] = {meta.client: {"torrent_client": "transmission"}}
     hook = AsyncMock()
 
     def accept(_meta):
