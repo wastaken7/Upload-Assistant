@@ -416,6 +416,7 @@ Each tracker identifier (e.g. `"AITHER"`, `"BLUTOPIA"`) contains a dict of setti
 
 Common keys you will see:
 
+- `qbit_tag` (str) sets the tag for this tracker on qBittorrent clients with `use_tracker_as_tag` enabled. For example, set `"qbit_tag": "PTP"` in the `PASSTHEPOPCORN` block to match an existing tag. Leave it blank to use `PASSTHEPOPCORN`. The CLI alias is independent.
 - `link_dir_name` (str): Custom folder name used when linking content (instead of the tracker identifier).
 - `use_for_search` (bool): Enable tracker API usage for automatic ID searching/description parsing (some trackers only). (Legacy name: `useAPI`)
 - `api_key` (str): Tracker API key (UNIT3D-style trackers commonly use this).
@@ -481,7 +482,7 @@ Typical keys:
 - `qbit_user` / `qbit_pass` (str): Credentials.
 - `qbit_api_key` (str): Optional. API Key to authenticate using stateless API Key authentication (qBittorrent v5.2.0+). When set, `qbit_user` and `qbit_pass` are ignored.
 - `super_seed_trackers` (list[str]): Trackers to enable super-seeding on.
-- `use_tracker_as_tag` (bool): Tag torrents with the tracker identifier.
+- `use_tracker_as_tag` (bool) uses the tracker's `qbit_tag` or, if blank, the full tracker name in place of the client's default tag. In the WebUI, enable **Use Tracker as Tag** under **Tags & Categories**, then set **qBittorrent Tag** in the tracker's **Advanced** settings. A cross-seed tag takes priority for cross-seeds, followed by `--qbit-tag`, then the tracker tag.
 - `qbit_tag` / `qbit_cat` (str): Tag/category for uploaded torrents.
 - `qbit_cross_tag` / `qbit_cross_cat` (str): Tag/category applied when UA adds a cross-seed torrent. When empty, the normal qBittorrent tag/category rules apply.
 - `content_layout` (str): qBittorrent content layout for every torrent added through this client. Use `"Original"`, `"Subfolder"`, or `"NoSubfolder"` (default `"Original"`).

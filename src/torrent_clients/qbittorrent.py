@@ -1086,9 +1086,9 @@ class QbittorrentClientMixin:
             logger.info(f"[yellow]{label}: {error_msg}; using original path without linking: {src}")
             use_symlink = use_hardlink = False
 
+        tracker_cfg = self.config.get("TRACKERS", {}).get(tracker.upper(), {})
         tracker_dir = None
         if use_symlink or use_hardlink:
-            tracker_cfg = self.config["TRACKERS"].get(tracker.upper(), {})
             link_dir_name = str(tracker_cfg.get("link_dir_name", "")).strip()
             if link_target is None:
                 raise RuntimeError("link_target cannot be None")
@@ -1178,13 +1178,13 @@ class QbittorrentClientMixin:
         tag: str | None = None
         if cross and client.get("qbit_cross_tag"):
             tag = str(client["qbit_cross_tag"])
-        else:
-            if meta.qbit_tag:
-                tag = str(meta.qbit_tag)
-            elif client.get("use_tracker_as_tag", False) and tracker:
-                tag = str(tracker)
-            elif client.get("qbit_tag"):
-                tag = str(client["qbit_tag"])
+        elif meta.qbit_tag:
+            tag = str(meta.qbit_tag)
+        elif client.get("use_tracker_as_tag") and tracker:
+            tracker_tag = tracker_cfg.get("qbit_tag")
+            tag = (tracker_tag.strip() if isinstance(tracker_tag, str) else "") or tracker
+        elif client.get("qbit_tag"):
+            tag = str(client["qbit_tag"])
 
         try:
             if access.proxy_url:

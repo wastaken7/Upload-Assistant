@@ -129,6 +129,9 @@ const getConfigHelpText = (item, pathParts) => {
   if (pathParts[0] === "TRACKERS" && item.key === "cli_alias") {
     return "Optional, case-insensitive shorthand for -tk or --trackers. The full tracker code still works. Use a unique alias without spaces or commas.";
   }
+  if (pathParts[0] === "TRACKERS" && item.key === "qbit_tag") {
+    return "Clients with Use Tracker as Tag enabled use this tag for new torrents. Leave blank to use the full tracker name.";
+  }
   if (
     ["DEFAULT", "TRACKERS"].includes(pathParts[0]) &&
     Object.hasOwn(DESCRIPTION_HELP_OVERRIDES, item.key)
@@ -151,6 +154,7 @@ const getConfigHelpText = (item, pathParts) => {
 const TRACKER_HELP_NOTE_KEYS = new Set([
   "announce_url",
   "cli_alias",
+  "qbit_tag",
   "link_dir_name",
 ]);
 
@@ -1149,6 +1153,7 @@ const formatConfigFieldLabel = (key, pathParts = []) => {
   if (pathParts.includes("TRACKERS")) {
     const trackerFieldLabels = {
       cli_alias: "CLI Alias",
+      qbit_tag: "qBittorrent Tag",
       ApiUser: "API User",
       api_key: "API Key",
       api_url: "API URL",
@@ -5516,10 +5521,10 @@ function TorrentClientSettings({
             {group.id === "organization" &&
               itemByKey.has("use_tracker_as_tag") && (
                 <p className="ua-config-service-description mt-3 text-xs leading-relaxed">
-                  <span className="font-semibold">Use Tracker as Tag:</span>{" "}
-                  When enabled, UA uses the tracker acronym as the qBittorrent
-                  tag unless an explicit upload tag or cross-seed tag takes
-                  precedence.
+                  <span className="font-semibold">Use Tracker as Tag:</span> Use
+                  the tracker name or set a custom qBittorrent Tag under each
+                  tracker&apos;s Advanced settings. An explicit upload tag or
+                  cross-seed tag takes precedence.
                 </p>
               )}
             {group.id === "cross-seed" && (
@@ -6073,7 +6078,7 @@ function TrackerSettings({
     {
       id: "advanced",
       title: "Advanced",
-      keys: ["cli_alias", "link_dir_name", "channel", "trackers"],
+      keys: ["cli_alias", "qbit_tag", "link_dir_name", "channel", "trackers"],
     },
   ];
   const groupedKeys = new Set(groupDefinitions.flatMap((group) => group.keys));
