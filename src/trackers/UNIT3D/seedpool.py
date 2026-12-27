@@ -197,7 +197,7 @@ class Seedpool(UNIT3D):
 
         if meta.scene:
             name = meta.scene_name or source_name
-        elif meta.is_disc or meta.mal_id:
+        elif meta.is_disc:
             name = meta.name.replace(" ", ".")
         else:
             # Filename-derived titles retain their original spacing and punctuation.

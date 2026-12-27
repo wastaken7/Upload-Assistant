@@ -7,7 +7,7 @@ from src.get_name import build_name_components
 from src.languages import languages_manager
 from src.meta import Meta
 from src.trackers.common import Common
-from src.trackers.naming import TmdbTvNaming, VideoNameRules, build_video_name
+from src.trackers.naming import NO_LANGUAGE, TmdbTvNaming, VideoNameRules, build_video_name
 from src.trackers.UNIT3D import UNIT3D
 
 # The fields of the site's upload form.
@@ -39,9 +39,6 @@ _UPLOAD_FIELDS = frozenset(
 # DVD sources keep their resolution and codec.
 NAME_RULES = VideoNameRules(language_slot="before_resolution", disc_language=True, dvd_resolution=True, dvd_video_codec=True)
 ANIME_NAME_RULES = replace(NAME_RULES, language_slot="")
-
-# Audio tracks that name no language.
-_NO_LANGUAGE = frozenset({"und", "undetermined", "zxx", "no linguistic content"})
 
 
 class Nightbloom(TmdbTvNaming, UNIT3D):
@@ -312,7 +309,7 @@ class Nightbloom(TmdbTvNaming, UNIT3D):
                 return codec
         elif meta.is_disc and not meta.no_dual:
             # Full-disc audio comes without a label.
-            languages = list({language.strip().casefold() for language in await self._audio_languages(meta)} - _NO_LANGUAGE)
+            languages = list({language.strip().casefold() for language in await self._audio_languages(meta)} - NO_LANGUAGE)
             if len(languages) >= 3:
                 return f"MULTi {audio}"
             if len(languages) == 2 and await languages_manager.has_english_language(languages):

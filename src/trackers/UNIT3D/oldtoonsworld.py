@@ -11,11 +11,12 @@ from src.trackers.naming import BLU_EDITION_TERMS, VideoNameRules, add_incomplet
 from src.trackers.UNIT3D import UNIT3D
 
 Config = dict[str, Any]
-# OldToons uses English names only, keeps resolution and codec on DVDs, and spells the dub "Dual Audio".
+# OldToons uses English names only, keeps resolution and codec on DVDs, and labels two audio languages
+# "Dual Audio" and three or more "MULTi".
 OLDTOONS_NAME_RULES = VideoNameRules(
-    english_dub_only=True,
-    keep_multi=True,
+    label_by_language_count=True,
     dual_audio_label="Dual Audio",
+    multi_label="MULTi",
     edition_terms=BLU_EDITION_TERMS,
     dvd_resolution=True,
     dvd_video_codec=True,
