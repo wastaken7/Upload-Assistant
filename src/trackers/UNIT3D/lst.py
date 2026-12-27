@@ -32,6 +32,7 @@ VIDEO_FIELDS = {
     "type_id",
     "resolution_id",
     "tmdb",
+    "imdb",
     "season_number",
     "episode_number",
     "internal",

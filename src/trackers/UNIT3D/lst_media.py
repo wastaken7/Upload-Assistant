@@ -279,17 +279,15 @@ def _check_languages(meta: Meta, audio: list[Track], subtitles: list[Track], res
 
     need_english = original != "en" and "en" not in spoken
     regular = [t for t in subtitles if not _flag(t, "Forced") and not _commentary_or_score(t)]
-    # Summary languages can include a separate subtitle file. They may clarify a
-    # track missing its tag, but must not invent an embedded track.
-    available = _language_set(regular, meta.subtitle_languages if len(regular) == len(subtitles) and (regular or not meta.mediainfo) else None)
-    if need_english and "en" not in available:
+    # The language summary can describe hardsubs or a separate subtitle file.
+    english = [track for track in regular if _language(track) == "en"]
+    if need_english and not english:
         if meta.hardcoded_subs and language_code(meta.hardcoded_subs_language) == "en":
             result.reviews.append("Confirm the English hardsubs cover the full dialogue and meet the subtitle exception.")
         elif original or spoken:
             result.errors.append("A non-English title without an English dub requires English subtitles.")
         else:
             result.reviews.append("Verify the original language and the presence of English audio or subtitles.")
-    english = [track for track in regular if _language(track) == "en"]
     if need_english and english and all(_flag(track, "Default") is False for track in english):
         result.should(meta, "Make an English subtitle track the default when there is no English dub.")
     if meta.has_multiple_default_subtitle_tracks or sum(_flag(t, "Default") is True for t in subtitles) > 1:

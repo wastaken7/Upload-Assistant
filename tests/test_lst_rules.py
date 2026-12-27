@@ -357,6 +357,16 @@ async def test_missing_or_truncated_results_are_not_an_empty_slot(monkeypatch, b
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after", "proceed"), [(0, "1", False), ("0", None, False), (0, "0", True), (1, 3, True)])
+async def test_wait_rechecks_lost_dead_torrent_exception_but_ignores_live_count_changes(before, after, proceed):
+    old = {"name": "Example 2022 1080p AMZN WEB-DL H.264-Other", "id": 42, "size": 9000, "seeders": before}
+    meta = movie(type="WEBDL", source="WEB", service="AMZN", video_encode="H.264", initial_dupes={"LST": [old]}, unattended=True)
+    tracker = AsyncMock()
+    tracker.search_existing.return_value = [old | {"seeders": after}]
+    assert await recheck_dupes_after_wait(meta, CONFIG, "LST", tracker, "test") is proceed
+
+
+@pytest.mark.asyncio
 async def test_wait_rechecks_internal_flag_even_when_title_and_size_match():
     old = {"name": "Example 2022 1080p BluRay x264-Other", "size": 9000, "id": 42, "internal": False}
     meta = movie(initial_dupes={"LST": [old]}, unattended=True)
@@ -377,6 +387,21 @@ def test_personal_remux_requires_nonempty_source_and_eac3to_spoiler(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_verified_imdb_id_cannot_be_removed_by_a_saved_edit(tmp_path):
+    tracker = LST(CONFIG)
+    meta = movie(adult_media=True, imdb_id="1234567")
+    helper = AsyncMock()
+    helper.prompt_yes_no.return_value = True
+    assert await TrackerStatusManager(CONFIG)._run_additional_checks("LST", tracker, meta, helper)
+    fields = await tracker.get_imdb(meta) | {"mediainfo": INFO}
+    torrent = torrent_bytes(tmp_path, *meta.filelist)
+    assert tracker.validate_upload_payload(meta, fields, torrent) is None
+    meta.payload_edits = {"LST": {"imdb": "0"}}
+    assert tracker.validate_upload_payload(meta, fields | {"imdb": "0"}, torrent)
+    assert not (await tracker.get_payload_preview(meta)).find("imdb").editable
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("edits", [{"type_id": "4"}, {"mediainfo": "edited"}, {"description": ""}])
 async def test_saved_edits_checked_before_post(tmp_path, monkeypatch, edits):
     tracker = LST(CONFIG)
@@ -391,3 +416,37 @@ async def test_saved_edits_checked_before_post(tmp_path, monkeypatch, edits):
     assert not await tracker.upload(meta)
     assert meta.tracker_status["LST"]["status_message"]
     post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("main_images", [False, True])
+async def test_dvd_set_keeps_each_vob_report_without_extra_screens(tmp_path, main_images):
+    tracker = LST({"DEFAULT": {}, "TRACKERS": {"LST": {"multiScreens": 0}}})
+    discs = [
+        {
+            "type": "DVD",
+            "name": f"Disc {index}",
+            "vob": f"Disc {index}/VIDEO_TS/VTS_01_1.VOB",
+            "ifo": f"Disc {index}/VIDEO_TS/VTS_01_0.IFO",
+            "vob_mi": f"General\nFormat : MPEG-PS\nDisc {index} VOB",
+            "ifo_mi": f"Complete name : Disc {index}/VIDEO_TS/VTS_01_0.IFO",
+        }
+        for index in (1, 2)
+    ]
+    images = [{"web_url": "https://example.invalid/main", "raw_url": "https://example.invalid/main.png"}]
+    meta = movie(base_dir=str(tmp_path), type="DISC", is_disc="DVD", filelist=[], discs=discs, screens=1, image_list=images if main_images else [])
+    meta["new_images_disc_1"] = [{"web_url": "https://example.invalid/extra", "raw_url": "https://example.invalid/extra.png"}]
+    job = tmp_path / "tmp" / meta.uuid
+    job.mkdir(parents=True)
+    (job / "MEDIAINFO_CLEANPATH.txt").write_text(discs[0]["ifo_mi"])
+    helper = AsyncMock()
+    helper.prompt_yes_no.return_value = True
+    assert await TrackerStatusManager(CONFIG)._run_additional_checks("LST", tracker, meta, helper)
+    data = await tracker.get_data(meta)
+    for disc in discs:
+        assert data["description"].count(disc["vob_mi"]) == 1
+    assert "example.invalid/extra" not in data["description"]
+    assert ("example.invalid/main" in data["description"]) == main_images
+    torrent = torrent_bytes(tmp_path, *(disc[key] for disc in discs for key in ("ifo", "vob")))
+    assert tracker.validate_upload_payload(meta, data, torrent) is None
+    assert tracker.validate_upload_payload(meta, data | {"description": data["description"].replace(discs[1]["vob_mi"], "")}, torrent)

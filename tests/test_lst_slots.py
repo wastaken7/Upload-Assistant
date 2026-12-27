@@ -1,6 +1,7 @@
 # ruff: noqa: S101
 """LST movie and TV eligibility, slot competition and replacement protections."""
 
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -9,6 +10,7 @@ import pytest
 from src.meta import Meta
 from src.slot_rules.models import SlotDecision, Verdict
 from src.slot_rules.registry import evaluate_slots
+from src.uphelper import UploadHelper
 
 pytestmark = pytest.mark.asyncio
 
@@ -186,3 +188,24 @@ async def test_contingent_replacements_and_exact_protection() -> None:
     assert (await check(movie(), exact)).verdict is Verdict.BLOCK
     assert (await check(movie(), dict(exact, trumpable=True))).verdict is Verdict.REVIEW
     assert (await check(movie(), dict(exact, internal=True, trumpable=True))).verdict is Verdict.BLOCK
+
+
+@pytest.mark.parametrize("slot_rules", [True, False])
+async def test_season_pack_cannot_downgrade_mandatory_episode_review(slot_rules: bool) -> None:
+    config = {"DEFAULT": {"slot_rules": slot_rules}, "TRACKERS": {"LST": {}}}
+    name = "Fictional Show S01E02 1080p AMZN WEB-DL H.264-NEW"
+    meta = movie(category="TV", name=name, season="S01", episode="E02", dupe=True, unattended=True)
+    episode = {"name": name, "id": 1, "trumpable": True}
+    pack = {"name": name.replace("S01E02", "S01"), "id": 2}
+    expected = await evaluate_slots([episode], meta, "LST", config)
+    assert expected is not None and expected.verdict is Verdict.REVIEW and not expected.advisory_only
+    decision = await evaluate_slots([episode, pack], meta, "LST", config)
+    assert decision == replace(expected, conflicts=[episode, pack])
+    blocked, _ = await UploadHelper(config).dupe_check([], meta, "LST", decision)
+    assert blocked
+
+    pack_only = await evaluate_slots([pack], meta, "LST", config)
+    if slot_rules:
+        assert pack_only is not None and pack_only.advisory_only
+    else:
+        assert pack_only is None

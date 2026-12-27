@@ -3,6 +3,7 @@
 
 import pytest
 
+from src.languages import LanguagesManager
 from src.meta import Meta
 from src.trackers.UNIT3D.lst_media import is_legacy_video, media_findings, submitted_video_errors
 
@@ -199,6 +200,25 @@ def test_no_english_commentary_or_forced_only_subtitle_as_a_dub():
         assert "English subtitles" in result.errors[0]
     assert not media_findings(release(french, sub("en-GB", Default="Yes"), original_language="fr")).errors
     assert not media_findings(release(french, audio(Language="eng"), original_language="fr")).errors
+
+
+@pytest.mark.asyncio
+async def test_untagged_subtitles_cannot_turn_hardsubs_into_embedded_english():
+    meta = release(audio(Language="fr"), sub({}), original_language="fr", hardcoded_subs=True, hardcoded_subs_language="English", language_checked=True)
+    await LanguagesManager().process_desc_language(meta, "LST")
+    assert meta.subtitle_languages == ["English"]
+    result = media_findings(meta)
+    assert not result.errors
+    assert any("hardsubs" in review for review in result.reviews)
+    assert "subtitles" in result.required_notes
+
+    meta.mediainfo["media"]["track"].append(sub("en-GB"))
+    assert not media_findings(meta).reviews
+
+
+def test_summary_language_alone_cannot_identify_an_untagged_subtitle():
+    meta = release(audio(Language="fr"), sub({}), original_language="fr", subtitle_languages=["English"])
+    assert any("English subtitles" in reason for reason in media_findings(meta).errors)
 
 
 def test_audio_and_subtitle_tags_and_description_notes():

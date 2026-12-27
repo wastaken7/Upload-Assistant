@@ -225,7 +225,7 @@ def find_candidates(meta: Meta, tracker: str, dupes: Sequence[Any], slot_decisio
     found: list[TrumpCandidate] = []
     seen: set[str] = set()
     lst = _lst_video(meta, tracker)
-    if lst and slot_decision and slot_decision.verdict is Verdict.BLOCK:
+    if lst and slot_decision and slot_decision.verdict is Verdict.BLOCK and not slot_decision.advisory_only:
         return []
 
     def add(entry: Mapping[str, Any], reason: str, *, detail: str = "", rules_url: str = "") -> None:

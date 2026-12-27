@@ -239,6 +239,23 @@ def lst_movie(**fields: Any) -> Meta:
     )
 
 
+def test_lst_advisory_block_preserves_eligible_exact_match_only() -> None:
+    from src.slot_rules.registry import evaluate_slots
+
+    name = "Fictional Feature 2020 1080p AMZN WEBRip x264-OLDGRP"
+    files = [f"{name}.mkv"]
+    old = {**OLD, "name": name, "files": files, "trumpable": True}
+    internal = {**old, "id": 12, "link": "https://example.invalid/torrents/12", "internal": True}
+    meta = lst_movie(type="WEBRIP", name=name, source_size=100, filelist=files, file_count_match=1)
+    decision = asyncio.run(evaluate_slots([internal, old], meta, "LST", CONFIG))
+    assert decision is not None and decision.verdict is Verdict.BLOCK and decision.advisory_only
+    meta.filename_match = f"{name} = {old['link']}"
+    (found,) = trump_reports.find_candidates(meta, "LST", [internal, old], decision)
+    assert (found.torrent_id, found.reason) == ("11", trump_reports.EXACT_MATCH)
+    meta.filename_match = f"{name} = {internal['link']}"
+    assert not trump_reports.find_candidates(meta, "LST", [internal, old], decision)
+
+
 def test_lst_internal_trumpable_cannot_be_targeted_via_filename_tag_or_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     meta = exact_meta(category="MOVIE", name="Fictional Feature 2020 1080p WEB-DL H.264-NEWGRP", tag="-NEWGRP", resolution="1080p", type="WEBDL")
     old = {**OLD, "internal": True, "trumpable": True, "res": "1080p"}
