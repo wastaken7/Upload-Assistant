@@ -30,6 +30,7 @@ class RetroFlix:
     RTF Private Torrent Tracker
     """
 
+    AGE_SKIP_REASON = "Release is less than 10 years old"
     base_url = "https://retroflix.club"
 
     auth_type = "other_api"
@@ -247,7 +248,7 @@ class RetroFlix:
                     return int(year) > cutoff.year
             return False
 
-        reason = "Release is less than 10 years old"
+        reason = RetroFlix.AGE_SKIP_REASON
         category = (meta.category or "").upper()
         if category == "MOVIE":
             return reason if too_recent(meta.release_date, fallback_year=meta.year) else None

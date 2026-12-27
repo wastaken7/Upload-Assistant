@@ -212,6 +212,14 @@ class TrackerSetup:
         if not category:
             return
 
+        # A correction can invalidate the age skip even if the edit also deselects RETROFLIX.
+        status = meta.tracker_status.get("RETROFLIX")
+        if status and status.get("skipped") is True and status.get("upload") is False:
+            retroflix = tracker_class_map["RETROFLIX"]
+            if status.get("status_message") == retroflix.AGE_SKIP_REASON and not retroflix.age_skip_reason(meta):
+                for key in ("skipped", "upload", "status_message"):
+                    status.pop(key)
+
         trackers = meta.trackers
         if not trackers:
             return

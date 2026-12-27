@@ -37,6 +37,40 @@ def _meta(tmp_path: Path, **values: Any) -> Meta:
     return Meta(**defaults)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["", " --trackers MANUAL", " --trackers-remove RETROFLIX"])
+async def test_correcting_recent_release_rechecks_requested_trackers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_today: None, selection: str) -> None:
+    import upload
+
+    config = _config(api_key="tok")
+    meta = _meta(tmp_path, trackers=["RETROFLIX", "MANUAL"], year=2025, imghost="ptscreens", item_args=[str(tmp_path)], path=str(tmp_path))
+    meta.tracker_status["RETROFLIX"] = {"note": "keep"}
+    config["DEFAULT"]["screens"] = 1
+    previews: list[list[str]] = []
+
+    async def gather(**_kwargs: Any) -> Meta:
+        if meta.edit:
+            meta.year = 1985
+        return meta
+
+    async def decline(current: Meta) -> bool:
+        previews.append(list(current.trackers))
+        return False
+
+    monkeypatch.setattr(upload, "config", config)
+    monkeypatch.setattr(upload, "Prep", lambda **_kwargs: SimpleNamespace(gather_prep=gather))
+    monkeypatch.setattr(upload, "name_manager", SimpleNamespace(get_name=AsyncMock(return_value=("Example", "Example", "Example", []))), raising=False)
+    monkeypatch.setattr(upload, "gen_desc", AsyncMock(return_value=meta))
+    monkeypatch.setattr(upload, "write_meta_file", AsyncMock())
+    monkeypatch.setattr(upload, "_publish_webui_preview_target", Mock())
+    monkeypatch.setattr(upload.UploadHelper, "get_confirmation", AsyncMock(side_effect=decline))
+    monkeypatch.setattr(upload, "CLI_UI", SimpleNamespace(ask_string=Mock(side_effect=[f"--year 1985{selection}", "skip"])))
+
+    assert not await upload.process_meta(meta, str(tmp_path))
+    assert previews == [["MANUAL"], ["MANUAL"] if selection else ["RETROFLIX", "MANUAL"]]
+    assert meta.tracker_status["RETROFLIX"] == {"note": "keep"}
+
+
 def _mock_http(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
     requests: list[httpx.Request] = []
     real_client = httpx.AsyncClient
