@@ -11,6 +11,7 @@ from src import payload_preview
 from src.bbcode import BBCODE
 from src.cogs.redaction import Redaction
 from src.console import logger
+from src.exceptions import TrackerRuleError
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers.common import Common
@@ -225,88 +226,47 @@ class RetroFlix:
             await common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
             return True  # Debug mode - simulated success
 
-    async def get_additional_checks(self, meta: Meta) -> bool:
-        common = Common(config=self.config)
-        if not await common.check_adult_media_allowed(meta, self.tracker):
+    @staticmethod
+    def age_skip_reason(meta: Meta) -> str | None:
+        """A known release or latest air date under ten years old rules out RETROFLIX."""
+        today = datetime.datetime.now(datetime.UTC).date()
+        try:
+            cutoff = today.replace(year=today.year - 10)
+        except ValueError:  # February 29, ten years after a non-leap year
+            cutoff = today.replace(year=today.year - 10, day=28)
+
+        def too_recent(value: object, *, fallback_year: int | None = None) -> bool:
+            raw = str(value or "").strip()
+            if "-" in raw:
+                try:
+                    return datetime.date.fromisoformat(raw) > cutoff
+                except ValueError:
+                    raw = raw.partition("-")[0]
+            for year in (raw, str(fallback_year or "").strip()):
+                if len(year) == 4 and year.isdecimal():
+                    return int(year) > cutoff.year
             return False
 
-        year_value = meta.year
-        year = (year_value) if (isinstance(year_value, int) or (isinstance(year_value, str) and year_value.isdigit())) else None
-        # Collect all possible years from different sources
-        years: list[int] = []
+        reason = "Release is less than 10 years old"
+        category = (meta.category or "").upper()
+        if category == "MOVIE":
+            return reason if too_recent(meta.release_date, fallback_year=meta.year) else None
 
-        # IMDB end year
-        imdb_end_year = meta.imdb_info.get("end_year")
-        if imdb_end_year and str(imdb_end_year).isdigit():
-            years.append(int(imdb_end_year))
+        if category == "TV":
+            if any(too_recent(value) for value in (meta.year, meta.last_air_date, meta.tvdb_episode_year, (meta.imdb_info or {}).get("end_year"))):
+                return reason
+            episodes = (meta.tvdb_episode_data or {}).get("episodes")
+            if isinstance(episodes, list):
+                for episode in cast(list[dict[str, Any]], episodes):
+                    if isinstance(episode, dict) and too_recent(episode.get("aired")):
+                        return reason
+        return None
 
-        # TVDB episode year
-        tvdb_episode_year = meta.tvdb_episode_year
-        if tvdb_episode_year and tvdb_episode_year.isdigit():
-            years.append(int(tvdb_episode_year))
-
-        # Get most recent aired date from all TVDB episodes
-        most_recent_aired_date = None
-        tvdb_episodes_value = meta.tvdb_episode_data.get("episodes", [])
-        tvdb_episodes = cast(list[dict[str, Any]], tvdb_episodes_value) if isinstance(tvdb_episodes_value, list) else []
-        if tvdb_episodes:
-            for episode in tvdb_episodes:
-                aired_date = str(episode.get("aired", ""))
-                if aired_date and "-" in aired_date:
-                    try:
-                        episode_date = datetime.datetime.strptime(aired_date, "%Y-%m-%d").replace(tzinfo=datetime.UTC).date()
-                        if most_recent_aired_date is None or episode_date > most_recent_aired_date:
-                            most_recent_aired_date = episode_date
-                    except ValueError, AttributeError:
-                        try:
-                            episode_year_value = aired_date.split("-")[0]
-                            if episode_year_value.isdigit():
-                                years.append(int(episode_year_value))
-                        except ValueError, AttributeError:
-                            continue
-
-        # Add the year from most recent aired date if found
-        if most_recent_aired_date:
-            years.append(most_recent_aired_date.year)
-
-        # Use the most recent year found, fallback to meta year
-        most_recent_year = max(years) if years else year
-
-        # Update year with the most recent year for TV shows
-        if meta.category == "TV":
-            year = most_recent_year
-
-        # Check if content is at least 10 years old using actual date comparison
-        if meta.category == "MOVIE" and meta.release_date:
-            try:
-                release_date = datetime.datetime.strptime(meta.release_date, "%Y-%m-%d").replace(tzinfo=datetime.UTC).date()
-                year = release_date.year
-                # Calculate date exactly 10 years ago from today
-                ten_years_ago = datetime.datetime.now(datetime.UTC).date() - datetime.timedelta(days=365 * 10 + 3)  # add leeway
-                if release_date > ten_years_ago:
-                    logger.info(f"{self.tracker}: [red]Content must be older than 10 Years to upload at RETROFLIX")
-                    return False
-            except ValueError, AttributeError:
-                # If date parsing fails, fall back to year comparison
-                release_year = meta.release_date.split("-")[0]
-                if release_year.isdigit():
-                    year = int(release_year)
-                    if datetime.datetime.now(datetime.UTC).date().year - year <= 9:
-                        logger.info(f"{self.tracker}: [red]Content must be older than 10 Years to upload at RETROFLIX")
-                        return False
-
-        elif meta.category == "TV" and most_recent_aired_date:
-            # For TV shows, use the most recent aired date for comparison if available
-            ten_years_ago = datetime.datetime.now(datetime.UTC).date() - datetime.timedelta(days=365 * 10 + 3)  # add leeway
-            if most_recent_aired_date > ten_years_ago:
-                logger.info(f"{self.tracker}: [red]Content must be older than 10 Years to upload at RETROFLIX")
-                return False
-
-        else:
-            if year is not None and datetime.datetime.now(datetime.UTC).date().year - year <= 9:
-                logger.info(f"{self.tracker}: [red]Content must be older than 10 Years to upload at RETROFLIX")
-                return False
-        return True
+    async def get_additional_checks(self, meta: Meta) -> bool:
+        # Standalone checks (including cross-seed searches) can bypass tracker setup.
+        if reason := self.age_skip_reason(meta):
+            raise TrackerRuleError(reason)
+        return await Common(config=self.config).check_adult_media_allowed(meta, self.tracker)
 
     async def search_existing(self, meta: Meta) -> list[dict[str, Any]]:
         """Search for existing torrents on RETROFLIX tracker.

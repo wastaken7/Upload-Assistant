@@ -3899,6 +3899,9 @@ async def process_cross_seeds(meta: Meta) -> None:
             logger.debug(f"[yellow]Tracker {tracker} has placeholder announce_url, skipping[/yellow]")
             continue
 
+        # The all-trackers search builds a fresh list, independent of the upload filters.
+        if tracker == "RETROFLIX" and tracker_class_map[tracker].age_skip_reason(meta):
+            continue
         valid_unchecked_trackers.append(tracker)
 
     # Search for cross-seeds on unchecked trackers

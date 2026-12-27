@@ -1,6 +1,9 @@
 import asyncio
+import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -9,6 +12,9 @@ from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers import retroflix as rtf_module
 from src.trackers.retroflix import RetroFlix, bearer_authorization
+from src.trackersetup import TrackerSetup
+from src.trackerstatus import TrackerStatusManager, run_tracker_checks
+from src.uphelper import UploadHelper
 
 
 def _config(**values: Any) -> dict[str, Any]:
@@ -44,6 +50,117 @@ def _mock_http(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Requ
 
     monkeypatch.setattr(rtf_module.httpx, "AsyncClient", client)
     return requests
+
+
+@pytest.fixture
+def fixed_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz: datetime.tzinfo | None = None) -> Clock:
+            return cls(2026, 6, 15, tzinfo=tz)
+
+    monkeypatch.setattr(rtf_module, "datetime", SimpleNamespace(datetime=Clock, date=datetime.date, UTC=datetime.UTC))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"release_date": "2016-06-16"},
+        {"year": "2025"},
+        {"year": 2025, "release_date": "unknown"},
+        {"category": "TV", "tvdb_episode_data": {"episodes": [{"aired": "2025-02-01"}, {"aired": "1985-01-01"}]}},
+        {"category": "TV", "last_air_date": "2024-02-01"},
+        {"category": "TV", "imdb_info": {"end_year": "2024"}},
+        {"category": "TV", "tvdb_episode_year": "2025"},
+    ],
+)
+def test_recent_release_is_filtered_before_tracker_work(tmp_path: Path, fixed_today: None, fields: dict[str, Any]) -> None:
+    config = _config(api_key="tok")
+    config["TRACKERS"]["AITHER"] = {"api_key": "tok", "announce_url": "https://tracker.example/announce"}
+    meta = _meta(tmp_path, trackers=["RETROFLIX", "AITHER"], **fields)
+
+    TrackerSetup(config).filter_unsupported_trackers(meta)
+
+    assert meta.trackers == ["AITHER"]
+    status = meta.tracker_status["RETROFLIX"]
+    assert status["skipped"] is True
+    assert status["upload"] is False
+    assert "10 years" in status["status_message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unattended,confirm", [(False, False), (True, False), (True, True)])
+async def test_recent_release_is_never_offered_an_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_today: None, unattended: bool, confirm: bool) -> None:
+    config = _config(api_key="tok")
+    meta = _meta(tmp_path, year=2025, release_date="2025-01-01", unattended=unattended, unattended_confirm=confirm)
+    helper = SimpleNamespace(prompt_yes_no=AsyncMock(return_value=True))
+    monkeypatch.setattr("src.trackerstatus.sys.stdin", SimpleNamespace(closed=False))
+    tracker = RetroFlix(config)
+
+    assert not await TrackerStatusManager(config)._run_additional_checks("RETROFLIX", tracker, meta, helper)
+    helper.prompt_yes_no.assert_not_awaited()
+    assert not await run_tracker_checks(tracker, meta)
+    assert "10 years" in meta.tracker_status["RETROFLIX"]["status_message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"release_date": "2016-06-15"},
+        {"title": "2025", "year": 2025, "release_date": "2009-04-15"},
+        {"year": 2016},
+        {"category": "TV", "tvdb_episode_data": {"episodes": [{"aired": "2016-06-15"}]}},
+        {"year": None},
+    ],
+)
+async def test_eligible_or_undated_releases_keep_retroflix(tmp_path: Path, fixed_today: None, fields: dict[str, Any]) -> None:
+    config = _config(api_key="tok")
+    meta = _meta(tmp_path, trackers=["RETROFLIX"], **fields)
+
+    TrackerSetup(config).filter_unsupported_trackers(meta)
+
+    assert meta.trackers == ["RETROFLIX"]
+    assert await run_tracker_checks(RetroFlix(config), meta)
+
+
+@pytest.mark.asyncio
+async def test_recent_release_skips_retroflix_but_processes_other_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_today: None) -> None:
+    config = _config(api_key="tok")
+    meta = _meta(tmp_path, trackers=["RETROFLIX", "MANUAL"], year=2025)
+    search = AsyncMock(return_value=[])
+    prompt = AsyncMock(return_value=True)
+    monkeypatch.setattr(RetroFlix, "search_existing", search)
+    monkeypatch.setattr(UploadHelper, "prompt_yes_no", prompt)
+
+    info = Mock()
+    monkeypatch.setattr(rtf_module.logger, "info", info)
+    assert await TrackerStatusManager(config).process_all_trackers(meta) == 1
+    assert not any("RETROFLIX" in str(call) for call in info.call_args_list)
+    assert meta.tracker_status["RETROFLIX"]["skipped"] is True
+    assert meta.tracker_status["MANUAL"]["upload"] is True
+    search.assert_not_awaited()
+    prompt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("year,expected_searches", [(2025, 0), (1985, 1)])
+async def test_cross_seed_check_respects_release_age(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_today: None, year: int, expected_searches: int) -> None:
+    import upload
+
+    config = _config(api_key="tok")
+    config["DEFAULT"]["cross_seed_check_everything"] = True
+    monkeypatch.setattr(upload, "config", config)
+    monkeypatch.setattr(upload, "client", SimpleNamespace(), raising=False)
+    validate = AsyncMock()
+    monkeypatch.setattr(upload, "validate_tracker_logins", validate)
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(RetroFlix, "search_existing", search)
+
+    await upload.process_cross_seeds(_meta(tmp_path, year=year))
+
+    assert validate.await_count == expected_searches
+    assert search.await_count == expected_searches
 
 
 @pytest.mark.parametrize(

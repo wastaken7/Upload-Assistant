@@ -224,6 +224,11 @@ class TrackerSetup:
                 supported_trackers.append(tracker_name)
                 continue
 
+            # Leave recent releases out of the preview and login checks, but keep the reason in results.
+            if tracker_name == "RETROFLIX" and (reason := tracker_class.age_skip_reason(meta)):
+                meta.tracker_status.setdefault(tracker_name, {}).update(upload=False, skipped=True, status_message=reason)
+                continue
+
             tracker_config: dict[str, Any] = self.config["TRACKERS"].get(tracker_name, {})
             if tracker_name == "BROADCASTHENET" and not tracker_config:
                 tracker_config = self.config["TRACKERS"].get("BTN", {})
