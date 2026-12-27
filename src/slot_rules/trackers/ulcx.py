@@ -73,8 +73,8 @@ class UlcxSlotRules(SlotRules):
                 old
                 for old in existing
                 if old.kind in {ENCODE, WEBRIP}
-                and old.resolution == "720p"
-                and old.codec == upload.codec
+                and old.resolution in {None, "720p"}
+                and (old.codec is None or upload.codec is None or old.codec == upload.codec)
                 and old.edition == upload.edition
                 and (not upload.internal or old.internal)
                 and (old.hdr is None or upload.hdr is None or self.colour(old) == self.colour(upload))
@@ -105,6 +105,8 @@ class UlcxSlotRules(SlotRules):
                 and old.audio_languages < new.audio_languages
             ):
                 if original and new.audio_languages == {"en", original}:
+                    if new.kind == WEBDL and (new.codec is None or old.codec is None):
+                        return Verdict.REVIEW, "Confirm both WEB-DL codecs before a dual-audio replacement."
                     return Verdict.ALLOW, "Original-language and English dual audio replaces the single-audio release in this slot."
                 if not original:
                     return Verdict.REVIEW, "Original language is unknown; confirm this dual-audio release pairs the original language with English."

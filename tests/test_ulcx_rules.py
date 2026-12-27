@@ -891,10 +891,18 @@ def test_ulcx_detects_underscore_delimited_multi_season_pack(tmp_path: Path):
     assert tracker.validate_torrent(meta_single, torrent_single, screenshots()) is None
 
 
+@pytest.mark.parametrize("kind", ["audio", "subtitle"])
+def test_ulcx_personal_payload_rechecks_default_tracks(kind: str):
+    meta = make_ulcx_meta(personalrelease=False, **{f"has_multiple_default_{kind}_tracks": True})
+    tracker = make_ulcx()
+    description = f"Sources: NF\n{screenshots()}"
+    assert tracker.validate_description(meta, {"personal_release": "0"}, description) is None
+    assert tracker.validate_description(meta, {"personal_release": "1"}, description) == f"Multiple default {kind} tracks detected."
+
+
 @pytest.mark.asyncio
-async def test_ulcx_validate_description_rechecks_required_staff_approvals():
-    from src.slot_rules.models import Verdict
-    from src.slot_rules.registry import evaluate_slots
+async def test_ulcx_validate_description_rechecks_required_staff_approvals(monkeypatch: pytest.MonkeyPatch):
+    from src import trackerstatus
 
     tracker = make_ulcx()
     base = screenshots()
@@ -928,11 +936,23 @@ async def test_ulcx_validate_description_rechecks_required_staff_approvals():
         name="Test.Show.S01E02.1080p.NF.WEB-DL.H.264-GRP",
         description_inline="ULCX staff approval (4.5.4): Ticket 12",
     )
-    meta_pack_exc["ULCX_title_releases"] = [{"id": "1", "name": "Test Show S01 2160p NF WEB-DL H.265-GRP", "type": "WEB-DL", "res": "2160p"}]
-    decision = await evaluate_slots([], meta_pack_exc, "ULCX", {"DEFAULT": {"slot_rules": False}, "TRACKERS": {"ULCX": {}}})
-    assert decision is not None and decision.verdict is Verdict.ALLOW
-    assert "4.5.4" in tracker.validate_description(meta_pack_exc, {}, base)
-    assert tracker.validate_description(meta_pack_exc, {}, f"{base}\nULCX staff approval (4.5.4): Ticket 12") is None
+
+    async def search_existing(_tracker: ULCX, local_meta: Meta) -> list[dict[str, str]]:
+        assert local_meta is not meta_pack_exc
+        local_meta["ULCX_title_releases"] = [{"id": "1", "name": "Test Show S01 2160p NF WEB-DL H.265-GRP", "type": "WEB-DL", "res": "2160p"}]
+        return []
+
+    meta_pack_exc.trackers = ["ULCX"]
+    meta_pack_exc.tmdb_season_data = {"season_number": 1, "episodes": []}
+    monkeypatch.setattr(trackerstatus.TrackerSetup, "check_banned_group", AsyncMock(return_value=False))
+    monkeypatch.setattr(trackerstatus.TrackerSetup, "get_torrent_claims", AsyncMock(return_value=False))
+    monkeypatch.setattr(ULCX, "get_additional_checks", AsyncMock(return_value=True))
+    monkeypatch.setattr(ULCX, "search_existing", search_existing)
+    config = {"DEFAULT": {"slot_rules": False}, "TRACKERS": {"ULCX": {"api_key": "fake_key"}}}
+    assert await trackerstatus.process_all_trackers(meta_pack_exc, config) == 1
+    upload_meta = meta_pack_exc.copy()
+    assert "4.5.4" in (tracker.validate_description(upload_meta, {}, base) or "")
+    assert tracker.validate_description(upload_meta, {}, f"{base}\nULCX staff approval (4.5.4): Ticket 12") is None
 
     # 6.9 (anime multi-channel FLAC): inline approval passes preflight, but submitted description must retain it.
     meta_flac = make_ulcx_meta(

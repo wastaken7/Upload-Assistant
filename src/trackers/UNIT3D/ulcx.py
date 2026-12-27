@@ -647,6 +647,10 @@ class ULCX(UNIT3D):
                 return "Single-episode exception uploads require ULCX staff approval in the description (4.5.4)."
 
         personal = meta.personalrelease or str(data.get("personal_release")) == "1"
+        if personal and meta.has_multiple_default_audio_tracks:
+            return "Multiple default audio tracks detected."
+        if personal and meta.has_multiple_default_subtitle_tracks:
+            return "Multiple default subtitle tracks detected."
         source = _description_note(description, "sources?")
         if personal and not source:
             return "List all sources used in the personal release description (7.3)."

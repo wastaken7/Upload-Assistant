@@ -357,6 +357,8 @@ class TrackerStatusManager:
                         async with meta_lock:
                             if cross_seed_key in local_meta and cross_seed_value:
                                 meta[cross_seed_key] = cross_seed_value
+                            if tracker_name == "ULCX":
+                                meta.ULCX_season_pack_exception = local_meta.ULCX_season_pack_exception
                             if trump_plan and not is_dupe:
                                 meta.trump_plans[tracker_name] = trump_plan
 

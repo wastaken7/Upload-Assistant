@@ -626,6 +626,7 @@ class Meta:
     ua_name: str = ""
     ua_signature: str = ""
     uhd: str | bool = False
+    ULCX_season_pack_exception: bool = False
     unattended_audio_skip: bool = False
     unattended_confirm: bool = False
     unattended_subtitle_skip: bool = False
