@@ -216,7 +216,21 @@ class LstSlotRules(SlotRules):
                     same_webdl,
                     why="A WEBRip only gets a slot beside the WEB-DL when comparisons show a clear visual improvement.",
                 )
-            return self.by_slot(upload, [old for old in existing if old.kind == WEBRIP], _webrip_key, slot_label(web_key), trump=self._trump)
+            # by_slot normally keeps only blockers. For advisory WEBRip slots,
+            # retain reportable competitors without widening the slot match.
+            targets: list[ReleaseProfile] = []
+
+            def web_trump(new: ReleaseProfile, old: ReleaseProfile) -> tuple[Verdict, str]:
+                verdict, reason = self._trump(new, old)
+                if verdict is Verdict.REVIEW and not old.internal and _replaceable(old):
+                    targets.append(old)
+                return verdict, reason
+
+            rips = [old for old in existing if old.kind == WEBRIP]
+            decision = self.by_slot(upload, rips, _webrip_key, slot_label(web_key), trump=web_trump)
+            if decision.verdict is Verdict.BLOCK and targets:
+                return replace(decision, conflicts=[*decision.conflicts, *(dict(target.entry) for target in targets)])
+            return decision
         if upload.kind == WEBDL:
             listed = res == SD or (res == "720p" and codec == H264) or (res in {"1080p", "1440p", "2160p"} and codec in {H264, H265, AV1} and (upload.is_sdr or codec == H265))
         elif upload.kind in {ENCODE, DVDRIP}:

@@ -239,6 +239,25 @@ def lst_movie(**fields: Any) -> Meta:
     )
 
 
+@pytest.mark.parametrize("reason", [trump_reports.TRUMPABLE, trump_reports.DEAD])
+def test_lst_advisory_block_preserves_same_slot_webrip_target(reason: str) -> None:
+    from src.slot_rules.registry import evaluate_slots
+
+    name = "Fictional Feature 2020 1080p AMZN WEBRip x264"
+    meta = lst_movie(type="WEBRIP", name=f"{name}-NEWGRP")
+    live = {"id": 11, "name": f"{name}-LIVE", "res": "1080p", "seeders": 3}
+    target = {**live, "id": 12, "name": f"{name}-OLDGRP", "seeders": 0 if reason == trump_reports.DEAD else 2}
+    if reason == trump_reports.TRUMPABLE:
+        target.update(trumpable=True, trump_target=True)
+    other = {**target, "id": 13, "name": f"{name.replace('AMZN', 'NF')}-OTHER"}
+    entries = [live, target, other]
+    decision = asyncio.run(evaluate_slots(entries, meta, "LST", CONFIG))
+    assert decision is not None and decision.verdict is Verdict.BLOCK and decision.advisory_only
+    assert {entry["id"] for entry in decision.conflicts} == {11, 12}
+    (found,) = trump_reports.find_candidates(meta, "LST", entries, decision)
+    assert (found.torrent_id, found.reason) == ("12", reason)
+
+
 def test_lst_advisory_block_preserves_eligible_exact_match_only() -> None:
     from src.slot_rules.registry import evaluate_slots
 
