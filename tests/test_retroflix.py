@@ -10,6 +10,7 @@ import pytest
 
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
+from src.prep_helpers import process_trackers_and_torrent
 from src.trackers import retroflix as rtf_module
 from src.trackers.retroflix import RetroFlix, bearer_authorization
 from src.trackersetup import TrackerSetup
@@ -38,17 +39,32 @@ def _meta(tmp_path: Path, **values: Any) -> Meta:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("selection", ["", " --trackers MANUAL", " --trackers-remove RETROFLIX"])
-async def test_correcting_recent_release_rechecks_requested_trackers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_today: None, selection: str) -> None:
+@pytest.mark.parametrize(
+    "initial,selection,expected",
+    [
+        ([], "", ["RETROFLIX", "AITHER"]),
+        ([], " --trackers MANUAL", ["MANUAL"]),
+        ([], " --trackers-remove RETROFLIX", ["AITHER"]),
+        (["MANUAL"], " --trackers-remove MANUAL", []),
+    ],
+)
+async def test_correcting_recent_release_rechecks_requested_trackers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_today: None, initial: list[str], selection: str, expected: list[str]
+) -> None:
     import upload
 
     config = _config(api_key="tok")
-    meta = _meta(tmp_path, trackers=["RETROFLIX", "MANUAL"], year=2025, imghost="ptscreens", item_args=[str(tmp_path)], path=str(tmp_path))
+    config["TRACKERS"]["default_trackers"] = "RETROFLIX,AITHER"
+    config["TRACKERS"]["AITHER"] = config["TRACKERS"]["RETROFLIX"].copy()
+    meta = _meta(tmp_path, trackers=initial, year=2025, imghost="ptscreens", item_args=[str(tmp_path)], path=str(tmp_path))
     meta.tracker_status["RETROFLIX"] = {"note": "keep"}
     config["DEFAULT"]["screens"] = 1
     previews: list[list[str]] = []
 
     async def gather(**_kwargs: Any) -> Meta:
+        client = AsyncMock()
+        client.find_existing_torrent.return_value = None
+        await process_trackers_and_torrent(SimpleNamespace(config=config), meta, client, [], [], "", "")
         if meta.edit:
             meta.year = 1985
         return meta
@@ -67,7 +83,8 @@ async def test_correcting_recent_release_rechecks_requested_trackers(tmp_path: P
     monkeypatch.setattr(upload, "CLI_UI", SimpleNamespace(ask_string=Mock(side_effect=[f"--year 1985{selection}", "skip"])))
 
     assert not await upload.process_meta(meta, str(tmp_path))
-    assert previews == [["MANUAL"], ["MANUAL"] if selection else ["RETROFLIX", "MANUAL"]]
+    assert previews == [initial or ["AITHER"], expected]
+    assert meta.requested_trackers == expected
     assert meta.tracker_status["RETROFLIX"] == {"note": "keep"}
 
 

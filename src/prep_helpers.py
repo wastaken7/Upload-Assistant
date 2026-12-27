@@ -1045,7 +1045,8 @@ async def process_trackers_and_torrent(
 
     meta.skip_trackers = False
 
-    if meta.trackers:
+    # The confirmation loop already resolved the selection, including removal of the last target.
+    if meta.trackers or (meta.edit and meta.trackers == []):
         trackers = meta.trackers
     else:
         default_trackers = prep_instance.config["TRACKERS"].get("default_trackers", "")

@@ -1584,6 +1584,7 @@ async def _handle_edit_confirmation_loop(
         if isinstance(meta.trackers_remove, str) and meta.trackers_remove:
             removed = {t.strip().upper() for t in meta.trackers_remove.split(",")}
             meta.trackers = [t for t in meta.trackers if t not in removed]
+        previous_trackers = list(meta.trackers)
         logger.debug(f"Trackers list during edit process: {meta.trackers}")
         meta.edit = True
         try:
