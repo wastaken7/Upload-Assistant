@@ -16,10 +16,22 @@ from src.torrent_clients.qui import RouteHold
 
 
 def _load_release(base_dir: str, path: Path, tracker: str) -> tuple[Meta, Torrent]:
-    folder = release_temp_dir(base_dir, path.name)
     try:
+        target = path.resolve(strict=True)
+        if not target.name:
+            raise RouteHold("Select the original release path.")
+        # Text queues use the supplied basename. Standalone uploads resolve
+        # links first. Never bypass a mismatched or unreadable queue record.
+        name = path.name if path.name not in ("", "..") else target.name
+        folder = release_temp_dir(base_dir, name)
+        if name != target.name:
+            try:
+                (folder / "meta.json").lstat()
+            except FileNotFoundError:
+                folder = release_temp_dir(base_dir, target.name)
         saved: dict[str, Any] = json.loads((folder / "meta.json").read_bytes())
-        if saved.get("uuid") != path.name or Path(saved["path"]) != path:
+        original = Path(saved["path"])
+        if saved.get("uuid") != original.name or Path(original.name) != Path(folder.name) or original.resolve(strict=True) != target:
             raise RouteHold("The saved release does not match the selected path.")
         status = saved.get("tracker_status", {}).get(tracker, {})
         if saved.get("debug") or status.get("upload_success") is not True or status.get("skip_client_injection"):
@@ -27,8 +39,9 @@ def _load_release(base_dir: str, path: Path, tracker: str) -> tuple[Meta, Torren
         # Restore only the original routing inputs, never queue or upload options.
         meta = Meta(
             base_dir=base_dir,
-            path=str(path),
-            uuid=path.name,
+            # Routing fingerprints include the exact saved path, even a leading "./".
+            path=saved["path"],
+            uuid=original.name,
             category=saved["category"],
             anime=saved.get("anime", False),
             is_sports=saved.get("is_sports", False),
@@ -52,7 +65,7 @@ async def retry_injection(args: Meta, clients: QbittorrentClientMixin, trackers:
     requested = args.requested_clients() or []
     if not args.path or args.debug or args.no_seed or args.client_disabled() or len(requested) > 1:
         raise RouteHold("Recovery requires one release and at most one enabled client, without debug or --no-seed.")
-    meta, torrent = await asyncio.to_thread(_load_release, args.base_dir, Path(args.path).resolve(), tracker)
+    meta, torrent = await asyncio.to_thread(_load_release, args.base_dir, Path(args.path), tracker)
     seeding = await inject(clients, meta, tracker, False, torrent, requested[0] if requested else None, pending_only=True)
     if seeding and hasattr(tracker_class, "after_client_add"):
         await tracker_class(config=clients.config).after_client_add(meta)

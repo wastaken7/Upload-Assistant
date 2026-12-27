@@ -1318,21 +1318,92 @@ async def test_optional_super_seed_failure_still_runs_release_hook(job, named_ro
     assert meta.tracker_status["TEST"]["upload_success"]
 
 
-@pytest_asyncio.fixture
-async def held_upload(job, server, request):
+async def _hold_upload(job, server, client=None):
     from src.meta_file import write_meta_file
 
     clients, meta, torrent = job
     folder = snapshot(meta).parent
     meta.uuid = Path(meta.path).name
     folder.rename(snapshot(meta).parent)
-    meta.client = getattr(request, "param", None)
+    meta.client = client
     meta.tracker_status = {"TEST": {"upload_success": True, "release_pending": True, "torrent_id": "42"}}
     with patch.object(Qui, "action", side_effect=RouteHold("start failed")), pytest.raises(RouteHold, match="start failed"):
         await inject(clients, meta, "TEST", False, torrent, meta.client)
     assert not server.deleted_tags
     await write_meta_file(meta)
     return Meta(base_dir=meta.base_dir, path=meta.path, retry_injection="test", client=meta.client)
+
+
+@pytest_asyncio.fixture
+async def held_upload(job, server, request):
+    return await _hold_upload(job, server, getattr(request, "param", None))
+
+
+@pytest.fixture
+def release_alias(job, tmp_path):
+    import sys
+
+    disk = Path(job[1].path).parent
+    alias = tmp_path / "Alias"
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(disk), str(alias))
+    else:
+        alias.symlink_to(disk, target_is_directory=True)
+    return alias
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", ["alias", "relative", "resolved"])
+async def test_retry_injection_keeps_saved_queue_path(job, server, tmp_path, monkeypatch, release_alias, saved):
+    from src.torrent_clients.recovery import retry_injection
+
+    clients, meta, torrent = job
+    monkeypatch.chdir(tmp_path)
+    # Text queues retain the given spelling. Standalone uploads resolve it first.
+    meta.path = {"alias": str(release_alias), "relative": "./Alias", "resolved": str(release_alias.resolve())}[saved]
+    meta.filelist = [str(Path(meta.path) / torrent.name)]
+    clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["local_path"] = str(Path(meta.path).absolute())
+    args = await _hold_upload(job, server)
+    args.path = str(release_alias)
+    tracker = MagicMock(is_usenet=False)
+    tracker.return_value.after_client_add = AsyncMock()
+    await retry_injection(args, clients, {"TEST": tracker})
+    tracker.return_value.after_client_add.assert_awaited_once()
+    restored = tracker.return_value.after_client_add.await_args.args[0]
+    assert (restored.path, restored.uuid) == (meta.path, meta.uuid)
+    assert not json.loads(snapshot(meta).read_bytes())["intents"]
+    assert len(server.posts) == 2 and json.loads(server.posts[1].content)["action"] == "resume"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["same-name", "missing", "wrong-uuid", "wrong-basename"])
+async def test_retry_injection_never_bypasses_stale_queue_metadata(job, server, tmp_path, release_alias, problem):
+    from src.torrent_clients.recovery import retry_injection
+
+    clients, meta, _ = job
+    disk = release_alias.resolve()
+    meta.path = str(disk)
+    args = await _hold_upload(job, server)
+    args.path = str(release_alias)
+    # The resolved path has a valid pending upload, but the selected alias has
+    # its own stale record. Recovery must stop before touching either journal.
+    other = tmp_path / "Other" / release_alias.name
+    if problem != "missing":
+        other.mkdir(parents=True)
+    folder = tmp_path / "tmp" / release_alias.name
+    folder.mkdir()
+    record = json.loads((snapshot(meta).parent / "meta.json").read_bytes())
+    record["uuid"] = disk.name if problem == "wrong-uuid" else release_alias.name
+    record["path"] = str({"wrong-uuid": release_alias, "wrong-basename": disk}.get(problem, other))
+    (folder / "meta.json").write_text(json.dumps(record), encoding="utf-8")
+    before = snapshot(meta).read_bytes()
+    tracker = MagicMock(is_usenet=False)
+    with pytest.raises(RouteHold, match="Cannot load" if problem == "missing" else "selected path"):
+        await retry_injection(args, clients, {"TEST": tracker})
+    assert len(server.posts) == 1 and snapshot(meta).read_bytes() == before
+    tracker.assert_not_called()
 
 
 @pytest.mark.asyncio

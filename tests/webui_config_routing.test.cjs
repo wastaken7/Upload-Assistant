@@ -501,14 +501,57 @@ test("Save Config sends routing and renamed client edits together and retains a 
   });
   await act(async () => page.save());
   assert.equal(messages.at(-1), "bad path");
-  assert.deepEqual(requests, ["/api/config_rename_torrent_client"]);
+  assert.deepEqual(requests, []);
   assert.equal(calls.at(-1).enabled, true);
   assert.deepEqual(calls.at(-1).updates, [{ path, value, remove: false }]);
-  assert.deepEqual(calls.at(-1).instances.films, settings.instances.direct);
-  assert.equal(calls.at(-1).instances.direct, undefined);
+  assert.deepEqual(calls.at(-1).renames, [
+    { old_name: "direct", new_name: "films" },
+  ]);
+  assert.deepEqual(calls.at(-1).instances.direct, settings.instances.direct);
+  assert.equal(calls.at(-1).instances.films, undefined);
   assert.ok(model().dirty);
   assert.ok(model().instances.direct);
   assert.equal(control(root, "Enable routing").props.checked, true);
+
+  // The save may have committed before the error reached the browser.
+  replies.load = Response.json({
+    ...settings,
+    named: ["films"],
+    instances: { films: settings.instances.direct },
+  });
+  await act(async () => callbacks(model()).discard({ kind: "routing" }));
+  assert.equal(calls.at(-1).action, "load");
+  assert.equal(model().dirty, false);
+  assert.deepEqual(model().instances.films, settings.instances.direct);
+  assert.equal(model().instances.direct, undefined);
+});
+
+test("Save Config removes an orphan card before reusing its name in the same save", async () => {
+  const { root, calls, model, update } = await render({
+    instances: { ...settings.instances, films: { types: { BOOK: {} } } },
+  });
+  const renamed = new Map([["direct", "films"]]);
+  await click(root, "Remove card");
+  await update({ renamed });
+  const requests = [];
+  const page = callbacks(model(), {
+    pendingRenamedTorrentClients: renamed,
+    pendingTorrentClients: new Map([["direct", "qbit"]]),
+    API_BASE: "/api",
+    apiFetch: async (url) => requests.push(url),
+    loadConfigOptions: async () => {},
+  });
+  await act(async () => page.save());
+  assert.deepEqual(requests, []);
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["load", "save", "load"],
+  );
+  assert.deepEqual(calls[1].instances, settings.instances);
+  assert.deepEqual(calls[1].renames, [
+    { old_name: "direct", new_name: "films" },
+  ]);
+  assert.deepEqual(calls[1].additions, [{ name: "direct", template: "qbit" }]);
 });
 
 test("saving a new client reloads only local settings without discovery", async () => {

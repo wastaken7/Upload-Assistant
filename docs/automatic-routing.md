@@ -31,6 +31,8 @@ To use a direct qBittorrent connection or a legacy Qui proxy, configure it as a 
 
 If a tracker accepted a normal upload and the client add is still pending, run `ua "/media/Film.mkv" --retry-injection TRACKER` with the original release path and the tracker short name. If you selected a client explicitly, add `--client NAME` for that same destination. Run once per pending client. This command skips upload preparation and tracker submission. A tracker with a post-add release hook can still check that the seed is running.
 
+You can also put `"/media/Film.mkv" --retry-injection TRACKER` on its own line in a text queue. Use the original path and run from the same directory if the path was relative. A failed recovery leaves the line pending, continues the queue and exits with a nonzero status. Both `--debug` and `DEFAULT.debug` block recovery. Confirmation edits and `user-args.json` overrides cannot switch an upload into recovery.
+
 Keep the release's `meta.json`, tracker torrent and routing journal together in the original temporary directory. Recovery requires the saved successful upload and a pending add with the same endpoint, hash and placement. For a deliberately removed add, wait at least two minutes and supply the original client explicitly. If the client response was lost and the torrent appeared, verify it manually.
 
 UA attaches a unique temporary `ua-pending-…` tag to each routed torrent it may start. It checks the tag and qBittorrent's addition time before starting the torrent, then removes the temporary tag. Leave the tag in place while recovery is pending. A missing tag, changed addition time or unconfirmed submission requires manual review. If cleanup fails after verification, remove the temporary tag in the client.

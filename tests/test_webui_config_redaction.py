@@ -566,6 +566,84 @@ def test_routing_save_checks_all_staged_fields_before_activation(redaction_confi
     assert redaction_config.read_bytes() == before
 
 
+def test_routing_save_removes_orphan_and_renames_client_atomically(redaction_config, monkeypatch):
+    from web_ui.config_store import _parse_config_source
+
+    config = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    card = {"types": {"TV": {}}}
+    config["TORRENT_ROUTING"] = {"enabled": True, "instances": {"qbittorrent": card, "films": card}}
+    config["DEFAULT"]["default_torrent_client"] = "qbittorrent"
+    config["TRACKERS"]["FICT"]["client_to_skip"] = ["qbittorrent"]
+    redaction_config.write_text(f"config = {config!r}", encoding="utf-8")
+    original = redaction_config.read_bytes()
+    replace = MagicMock(wraps=config_routes.replace_config_source)
+    audit = MagicMock()
+    monkeypatch.setattr(config_routes, "replace_config_source", replace)
+    monkeypatch.setattr(webui_security, "_write_audit_log", audit)
+    draft = {
+        **config["TORRENT_ROUTING"],
+        "renames": [{"old_name": "qbittorrent", "new_name": "films"}],
+        "updates": [{"path": ["TORRENT_CLIENTS", "films", "qbit_url"], "value": "https://new.invalid"}],
+    }
+
+    def save():
+        return _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1]
+
+    assert save() == 409  # The draft still has the conflicting card.
+    draft["instances"] = {"qbittorrent": card}
+    draft["updates"].append({"path": ["TORRENT_CLIENTS", "films", "qbit_pass"], "value": REDACTED_PLACEHOLDER})
+    assert save() == 400
+    draft["updates"][-1] = {"path": ["TORRENT_CLIENTS", "films", "torrent_client"], "value": "deluge"}
+    assert save() == 400
+    assert redaction_config.read_bytes() == original
+    replace.assert_not_called()
+    audit.assert_not_called()
+    draft["updates"].pop()
+    assert save() == 200
+    replace.assert_called_once()
+    assert any(call.args[0] == "rename_subsection" for call in audit.call_args_list)
+    result = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    assert result["TORRENT_ROUTING"]["instances"] == {"films": card}
+    assert result["DEFAULT"]["default_torrent_client"] == "films"
+    assert result["TRACKERS"]["FICT"]["client_to_skip"] == ["films"]
+    assert result["TORRENT_CLIENTS"] == {"films": {**config["TORRENT_CLIENTS"]["qbittorrent"], "qbit_url": "https://new.invalid"}}
+
+
+def test_routing_save_adds_replacement_under_vacated_name_after_rename(redaction_config):
+    from web_ui.config_store import _parse_config_source
+
+    card = {"types": {"TV": {}}}
+    draft = {
+        "enabled": True,
+        "instances": {"qbittorrent": card},
+        "renames": [{"old_name": "qbittorrent", "new_name": "films"}],
+        "additions": [{"name": "qbittorrent", "template": "qbittorrent"}],
+        "updates": [{"path": ["TORRENT_CLIENTS", "qbittorrent", "qbit_url"], "value": "https://new.invalid"}],
+    }
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 200
+    result = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    assert result["TORRENT_ROUTING"]["instances"] == {"films": card}
+    assert result["TORRENT_CLIENTS"]["films"]["qbit_pass"] == SECRETS["qbit_pass"]
+    assert result["TORRENT_CLIENTS"]["qbittorrent"]["qbit_pass"] == ""
+    assert result["TORRENT_CLIENTS"]["qbittorrent"]["qbit_url"] == "https://new.invalid"
+
+
+def test_removing_orphan_card_cannot_overwrite_an_existing_named_client(redaction_config):
+    from web_ui.config_store import _parse_config_source
+
+    config = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    config["TORRENT_CLIENTS"]["Films"] = {"torrent_client": "qbit"}
+    redaction_config.write_text(f"config = {config!r}", encoding="utf-8")
+    before = redaction_config.read_bytes()
+    draft = {
+        "enabled": True,
+        "instances": {"qbittorrent": {"types": {"TV": {}}}},
+        "renames": [{"old_name": "qbittorrent", "new_name": "films"}],
+    }
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 409
+    assert redaction_config.read_bytes() == before
+
+
 def test_routing_named_rename_and_delete(redaction_config):
     card = {"types": {"MOVIE": {}}}
     draft = {"enabled": True, "instances": {"qbittorrent": card}}

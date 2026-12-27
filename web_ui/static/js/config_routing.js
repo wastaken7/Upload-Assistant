@@ -76,6 +76,7 @@
     const [found, setFound] = useState(null);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState("");
+    const refreshOnDiscard = React.useRef(false);
     const draft = edits || saved;
 
     async function request(action, body = {}) {
@@ -93,13 +94,19 @@
       return data;
     }
     function discard() {
+      if (refreshOnDiscard.current) {
+        setSaved(null);
+        refreshOnDiscard.current = false;
+      }
       setEdits(null);
       setFound(null);
       setMessage("");
     }
-    function invalidate() {
-      discard();
-      setSaved(null);
+    function invalidate(keepDraft = false) {
+      // A structural write may have completed even if its response was lost.
+      // Keep the draft and its credential baseline available until discard.
+      refreshOnDiscard.current = true;
+      if (!keepDraft) discard();
     }
     async function load() {
       setBusy(true);
@@ -139,7 +146,11 @@
         ca_file: url ? ca_file : "",
       };
     }
-    async function save(updates = [], appliedRenames = new Map()) {
+    async function save(
+      updates = [],
+      pendingRenames = new Map(),
+      pendingAdditions = new Map(),
+    ) {
       if (!edits) return;
       if (url && newServer)
         throw new Error("Refresh instances before saving a new Qui server.");
@@ -147,18 +158,21 @@
         enabled: draft.enabled,
         instances: serialize(instances),
       };
-      // The rename endpoint has already migrated saved cards. Apply the same
-      // names to this draft without changing it if the combined write fails.
-      for (const [before, after] of appliedRenames) {
-        if (!Object.hasOwn(values.instances, before)) continue;
-        if (Object.hasOwn(values.instances, after))
-          throw new Error("Choose a different routing client name.");
-        values.instances[after] = values.instances[before];
-        delete values.instances[before];
-      }
+      // Send the draft under the saved names. The server handles card removal,
+      // rename conflicts and field updates in the same transaction.
+      const renames = Array.from(pendingRenames, ([old_name, new_name]) => ({
+        old_name,
+        new_name,
+      }));
+      const additions = Array.from(pendingAdditions, ([name, template]) => ({
+        name,
+        template,
+      }));
       const data = await request("save", {
         ...connection(),
         ...values,
+        ...(renames.length && { renames }),
+        ...(additions.length && { additions }),
         ...(updates.length && { updates }),
       });
       setSaved({

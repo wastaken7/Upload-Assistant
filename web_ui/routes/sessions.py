@@ -288,7 +288,13 @@ def execute_command():
             # `session_id` values.
             try:
                 raw = (request.get_data(as_text=True) or "").strip()
-                if raw:
+                if "--retry-injection" in raw:
+                    # A partial parse could lose the recovery flag and launch a normal upload.
+                    try:
+                        data = _json_load_dict(raw)
+                    except ValueError:
+                        return jsonify({"error": "Client recovery requires valid JSON or form data", "success": False}), 400
+                elif raw:
                     # Quick normalization: single -> double quotes
                     candidate = raw.replace("'", '"')
                     # Quote unquoted keys like: {path:...} -> {"path":...}
@@ -325,7 +331,9 @@ def execute_command():
             return jsonify({"error": "No JSON data received", "success": False}), 400
 
         path = str(data.get("path", ""))
-        args = str(data.get("args", ""))
+        args = data.get("args", "")
+        if not isinstance(args, str):
+            return jsonify({"error": "Arguments must be a string", "success": False}), 400
         session_id = str(data.get("session_id", "default"))
         label = str(data.get("label", "")).strip()[:SESSION_LABEL_MAX_LENGTH]
         schedule_requested = data.get("schedule") is True

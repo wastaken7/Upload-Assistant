@@ -190,6 +190,12 @@ def config_test_prowlarr():
     )
 
 
+class _ClientEditError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
 def _config_write_route(view: Callable[..., Any]) -> Callable[..., Any]:
     """Guard and serialize every WebUI config writer with startup synchronization."""
 
@@ -204,6 +210,8 @@ def _config_write_route(view: Callable[..., Any]) -> Callable[..., Any]:
         try:
             with config_write_lock(context_mod.STATE_DIR / "data" / "config.py"):
                 return view(*args, **kwargs)
+        except _ClientEditError as error:
+            return jsonify({"success": False, "error": str(error)}), error.status
         except ConfigWriteConflictError as error:
             return jsonify({"success": False, "error": str(error)}), 409
         except (ValueError, SyntaxError, UnicodeError) as error:
@@ -394,10 +402,25 @@ def config_routing_save():
         return jsonify({"success": False, "error": "Invalid configuration or missing data/config.py."}), 400
     records: list[dict[str, Any]] = []
     try:
-        if "updates" in data:
-            source, records = _stage_field_updates(source, data["updates"])
+        # Cards use saved names. Stage their explicit removals first, then
+        # migrate remaining references before applying edits under new names.
         updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
-        _check_routing_clients(config, _parse_config_source(updated))
+        for key, stage in (("renames", _stage_client_rename), ("additions", _stage_client_add)):
+            edits = data.get(key, [])
+            if not _is_obj_list(edits) or len(edits) > 1000 or not all(_is_str_dict(item) for item in edits):
+                raise ValueError(f"Invalid torrent client {key}")
+            for edit in cast(list[dict[str, Any]], edits):
+                updated, _ = stage(updated, edit, records)
+        before_fields = _parse_config_source(updated) if records and "updates" in data else None
+        if "updates" in data:
+            updated, changes = _stage_field_updates(updated, data["updates"])
+            records.extend(changes)
+        final = _parse_config_source(updated)
+        _check_routing_clients(config, final)
+        if before_fields is not None:
+            # A renamed card can have the same contents as an earlier orphan.
+            # Check client type changes against the new names as well.
+            _check_routing_clients(before_fields, final)
     except (ValueError, TypeError, RouteHold) as error:
         return jsonify({"success": False, "error": str(error)}), 400
     records.extend(
@@ -557,89 +580,54 @@ def config_remove_subsection():
         return jsonify({"success": False, "error": "An error occurred while removing the configuration subsection"}), 500
 
 
-@bp.route("/api/config_add_torrent_client", methods=["POST"])
-@_config_write_route
-def config_add_torrent_client():
-    """Create a custom-named torrent client from an example template."""
-    data = _request_json_dict()
-    client_name = str(data.get("name", "")).strip()
-    template_name = str(data.get("template", "")).strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", client_name):
-        return jsonify(
-            {
-                "success": False,
-                "error": "Client names may contain letters, numbers, hyphens, and underscores.",
-            }
-        ), 400
-
+def _stage_client_add(source: str, data: dict[str, Any], records: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+    name = data.get("name")
+    template_name = data.get("template")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name.strip()):
+        raise _ClientEditError("Client names may contain letters, numbers, hyphens, and underscores.")
+    client_name = name.strip()
+    template_name = template_name.strip() if isinstance(template_name, str) else ""
     example_config = config_store_mod._load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
     example_clients = _as_dict(example_config.get("TORRENT_CLIENTS")) or {}
     template = _as_dict(example_clients.get(template_name))
     if not template:
-        return jsonify({"success": False, "error": "Unknown torrent client template"}), 400
+        raise _ClientEditError("Unknown torrent client template")
 
-    config_path = context_mod.STATE_DIR / "data" / "config.py"
-    original_bytes = config_path.read_bytes()
-    source = original_bytes.decode("utf-8")
     user_config = _parse_config_source(source)
     user_clients = _as_dict(user_config.get("TORRENT_CLIENTS")) or {}
     if client_name.casefold() in {str(name).casefold() for name in user_clients}:
-        return jsonify({"success": False, "error": "A client with that name already exists"}), 409
+        raise _ClientEditError("A client with that name already exists", 409)
 
-    try:
-        if not isinstance(user_config.get("TORRENT_CLIENTS"), Mapping):
-            source = _replace_config_value_in_source(source, ["TORRENT_CLIENTS"], "{}")
-        updated = _replace_config_value_in_source(
-            source,
-            ["TORRENT_CLIENTS", client_name],
-            _python_literal(dict(template)),
-        )
-        replace_config_source(config_path, updated, original_bytes)
-        try:
-            security_mod._write_audit_log(
-                "add_subsection",
-                ["TORRENT_CLIENTS", client_name],
-                None,
-                {"template": template_name},
-                True,
-            )
-        except Exception as audit_error:
-            console.print(f"Failed to write config audit record: {audit_error}", markup=False)
-    except ConfigSyncError:
-        raise
-    except Exception as error:
-        console.print(f"Failed to add torrent client: {error}", markup=False)
-        return jsonify({"success": False, "error": "An error occurred while adding the torrent client"}), 500
-
-    return jsonify(
-        {
-            "success": True,
-            "name": client_name,
-            "torrent_client": template.get("torrent_client", ""),
-        }
-    )
+    if not isinstance(user_config.get("TORRENT_CLIENTS"), Mapping):
+        source = _replace_config_value_in_source(source, ["TORRENT_CLIENTS"], "{}")
+    updated = _replace_config_value_in_source(source, ["TORRENT_CLIENTS", client_name], _python_literal(dict(template)))
+    records.append({"action": "add_subsection", "path": ["TORRENT_CLIENTS", client_name], "prior_value": None, "value": {"template": template_name}})
+    return updated, {"name": client_name, "torrent_client": template.get("torrent_client", "")}
 
 
-@bp.route("/api/config_rename_torrent_client", methods=["POST"])
+@bp.route("/api/config_add_torrent_client", methods=["POST"])
 @_config_write_route
-def config_rename_torrent_client():
-    """Rename a client, its routing card, defaults and tracker exclusions together."""
-    data = _request_json_dict()
-    old_name = str(data.get("old_name", "")).strip()
-    new_name = str(data.get("new_name", "")).strip()
-    if not old_name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", new_name):
-        return jsonify(
-            {
-                "success": False,
-                "error": "Client names may contain letters, numbers, hyphens, and underscores.",
-            }
-        ), 400
-    if old_name.casefold() == new_name.casefold():
-        return jsonify({"success": False, "error": "Choose a different client name"}), 400
-
+def config_add_torrent_client():
+    """Create a custom-named torrent client from an example template."""
     config_path = context_mod.STATE_DIR / "data" / "config.py"
     original_bytes = config_path.read_bytes()
-    source = original_bytes.decode("utf-8")
+    records: list[dict[str, Any]] = []
+    updated, result = _stage_client_add(original_bytes.decode("utf-8"), _request_json_dict(), records)
+    replace_config_source(config_path, updated, original_bytes)
+    _audit_config_updates(records, True)
+    return jsonify({"success": True, **result})
+
+
+def _stage_client_rename(source: str, data: dict[str, Any], records: list[dict[str, Any]], *, allow_retry: bool = False) -> tuple[str, dict[str, Any]]:
+    """Move one client and its references in memory, without publishing a partial save."""
+    old_name = data.get("old_name")
+    new_name = data.get("new_name")
+    if not isinstance(old_name, str) or not old_name.strip() or not isinstance(new_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", new_name.strip()):
+        raise _ClientEditError("Client names may contain letters, numbers, hyphens, and underscores.")
+    old_name, new_name = old_name.strip(), new_name.strip()
+    if old_name.casefold() == new_name.casefold():
+        raise _ClientEditError("Choose a different client name")
+
     user_config = _parse_config_source(source)
     user_clients = _as_dict(user_config.get("TORRENT_CLIENTS")) or {}
     actual_old_name = next(
@@ -651,93 +639,92 @@ def config_rename_torrent_client():
         None,
     )
 
-    # Treat a completed earlier attempt as success so Save Config can be retried.
-    if actual_old_name is None and existing_new_name is not None:
-        return jsonify({"success": True, "old_name": old_name, "new_name": existing_new_name})
+    # A standalone rename may have committed before a later field request failed.
+    # A combined save must never apply field edits to an unrelated existing client.
+    if allow_retry and actual_old_name is None and existing_new_name is not None:
+        return source, {"old_name": old_name, "new_name": existing_new_name}
     if actual_old_name is None:
-        return jsonify({"success": False, "error": "Torrent client not found"}), 404
+        raise _ClientEditError("Torrent client not found", 404)
     if existing_new_name is not None:
-        return jsonify({"success": False, "error": "A client with that name already exists"}), 409
+        raise _ClientEditError("A client with that name already exists", 409)
 
     client_config = _as_dict(user_clients.get(actual_old_name))
     if client_config is None:
-        return jsonify({"success": False, "error": "Torrent client configuration is invalid"}), 400
+        raise _ClientEditError("Torrent client configuration is invalid")
 
-    try:
-        updated = _replace_config_value_in_source(
-            source,
-            ["TORRENT_CLIENTS", new_name],
-            _python_literal(dict(client_config)),
-        )
-        updated = _remove_config_key_in_source(updated, ["TORRENT_CLIENTS", actual_old_name])
+    updated = _replace_config_value_in_source(
+        source,
+        ["TORRENT_CLIENTS", new_name],
+        _python_literal(dict(client_config)),
+    )
+    updated = _remove_config_key_in_source(updated, ["TORRENT_CLIENTS", actual_old_name])
 
-        default_config = _as_dict(user_config.get("DEFAULT")) or {}
-        reference_keys = (
-            "default_torrent_client",
-            "injecting_client_list",
-            "searching_client_list",
-        )
-        updated_references: list[str] = []
-        routing = _as_dict(user_config.get("TORRENT_ROUTING")) or {}
-        cards = _as_dict(routing.get("instances")) or {}
-        if actual_old_name in cards:
-            if new_name in cards or new_name.casefold() == "none":
-                return jsonify({"success": False, "error": "Choose a different routing client name."}), 409
-            cards[new_name] = cards.pop(actual_old_name)
-            updated = _replace_config_value_in_source(updated, ["TORRENT_ROUTING", "instances"], _python_literal(cards))
-            updated_references.append("TORRENT_ROUTING")
-        for key in reference_keys:
-            current_value = default_config.get(key)
-            next_value: object = current_value
-            if isinstance(current_value, str) and current_value.casefold() == actual_old_name.casefold():
-                next_value = new_name
-            elif _is_obj_list(current_value):
-                next_value = [new_name if isinstance(value, str) and value.casefold() == actual_old_name.casefold() else value for value in current_value]
-            if next_value != current_value:
-                updated = _replace_config_value_in_source(updated, ["DEFAULT", key], _python_literal(next_value))
-                updated_references.append(key)
+    default_config = _as_dict(user_config.get("DEFAULT")) or {}
+    reference_keys = (
+        "default_torrent_client",
+        "injecting_client_list",
+        "searching_client_list",
+    )
+    updated_references: list[str] = []
+    routing = _as_dict(user_config.get("TORRENT_ROUTING")) or {}
+    cards = _as_dict(routing.get("instances")) or {}
+    if new_name in cards or (actual_old_name in cards and new_name.casefold() == "none"):
+        raise _ClientEditError("Choose a different routing client name.", 409)
+    if actual_old_name in cards:
+        cards[new_name] = cards.pop(actual_old_name)
+        updated = _replace_config_value_in_source(updated, ["TORRENT_ROUTING", "instances"], _python_literal(cards))
+        updated_references.append("TORRENT_ROUTING")
+    for key in reference_keys:
+        current_value = default_config.get(key)
+        next_value: object = current_value
+        if isinstance(current_value, str) and current_value.casefold() == actual_old_name.casefold():
+            next_value = new_name
+        elif _is_obj_list(current_value):
+            next_value = [new_name if isinstance(value, str) and value.casefold() == actual_old_name.casefold() else value for value in current_value]
+        if next_value != current_value:
+            updated = _replace_config_value_in_source(updated, ["DEFAULT", key], _python_literal(next_value))
+            updated_references.append(key)
 
-        # Otherwise the renamed card can silently route to an excluded client.
-        for tracker, settings in (_as_dict(user_config.get("TRACKERS")) or {}).items():
-            excluded = (_as_dict(settings) or {}).get("client_to_skip")
-            names = coerce_str_list(excluded)
-            if actual_old_name not in names:
-                continue
-            if isinstance(excluded, str) and excluded.strip() == actual_old_name:
-                replacement: object = new_name
-            else:
-                entries = excluded if flask_compat_mod._is_obj_sequence(excluded) else names
-                renamed = [new_name if entry == actual_old_name else entry for entry in entries]
-                replacement = tuple(renamed) if isinstance(excluded, tuple) else renamed
-            path = ["TRACKERS", tracker, "client_to_skip"]
-            updated = _replace_config_value_in_source(updated, path, _python_literal(replacement))
-            updated_references.append(".".join(path))
+    # Otherwise the renamed card can silently route to an excluded client.
+    for tracker, settings in (_as_dict(user_config.get("TRACKERS")) or {}).items():
+        excluded = (_as_dict(settings) or {}).get("client_to_skip")
+        names = coerce_str_list(excluded)
+        if actual_old_name not in names:
+            continue
+        if isinstance(excluded, str) and excluded.strip() == actual_old_name:
+            replacement: object = new_name
+        else:
+            entries = excluded if flask_compat_mod._is_obj_sequence(excluded) else names
+            renamed = [new_name if entry == actual_old_name else entry for entry in entries]
+            replacement = tuple(renamed) if isinstance(excluded, tuple) else renamed
+        path = ["TRACKERS", tracker, "client_to_skip"]
+        updated = _replace_config_value_in_source(updated, path, _python_literal(replacement))
+        updated_references.append(".".join(path))
 
-        replace_config_source(config_path, updated, original_bytes)
-        try:
-            security_mod._write_audit_log(
-                "rename_subsection",
-                ["TORRENT_CLIENTS", actual_old_name],
-                {"name": actual_old_name},
-                {"name": new_name},
-                True,
-            )
-        except Exception as audit_error:
-            console.print(f"Failed to write config audit record: {audit_error}", markup=False)
-    except ConfigSyncError:
-        raise
-    except Exception as error:
-        console.print(f"Failed to rename torrent client: {error}", markup=False)
-        return jsonify({"success": False, "error": "An error occurred while renaming the torrent client"}), 500
-
-    return jsonify(
+    records.append(
         {
-            "success": True,
-            "old_name": actual_old_name,
-            "new_name": new_name,
-            "updated_references": updated_references,
+            "action": "rename_subsection",
+            "path": ["TORRENT_CLIENTS", actual_old_name],
+            "prior_value": {"name": actual_old_name},
+            "value": {"name": new_name},
         }
     )
+    return updated, {"old_name": actual_old_name, "new_name": new_name, "updated_references": updated_references}
+
+
+@bp.route("/api/config_rename_torrent_client", methods=["POST"])
+@_config_write_route
+def config_rename_torrent_client():
+    """Rename a client, its routing card, defaults and tracker exclusions together."""
+    config_path = context_mod.STATE_DIR / "data" / "config.py"
+    original_bytes = config_path.read_bytes()
+    source = original_bytes.decode("utf-8")
+    records: list[dict[str, Any]] = []
+    updated, result = _stage_client_rename(source, _request_json_dict(), records, allow_retry=True)
+    if updated != source:
+        replace_config_source(config_path, updated, original_bytes)
+        _audit_config_updates(records, True)
+    return jsonify({"success": True, **result})
 
 
 @bp.route("/api/config_test_torrent_client", methods=["POST"])

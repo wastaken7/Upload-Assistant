@@ -110,6 +110,8 @@ class ApplyOverrides:
             arg_processor = Args(self.config)
             baseline_meta, parser, _ = arg_processor.parse(["upload.py"], self._parse_input(meta))
             updated_meta, _, _ = arg_processor.parse(["upload.py", *args], self._parse_input(meta))
+            if updated_meta.retry_injection is not None:
+                parser.error("Run --retry-injection on the command line or in a queue entry. Remove it from user-args.json.")
             modified_keys: list[str] = []
 
             # Find the rule's flags by the option strings the parser knows, so a single-dash

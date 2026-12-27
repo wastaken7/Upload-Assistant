@@ -186,6 +186,46 @@ def test_generated_queue_executes_with_policy_and_is_cleaned_up(workspace, monke
         webui_session_state.active_processes.pop("generated-queue-test", None)
 
 
+@pytest.mark.parametrize("args", [None, False, 1, ["--retry-injection", "TEST"], {"--retry-injection": "TEST"}])
+def test_execute_rejects_non_string_args_before_spawn(workspace, monkeypatch, args):
+    client, _, _, first, _ = workspace
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", lambda *_args: pytest.fail("Invalid arguments launched an upload"))
+    response = client.post("/api/execute", json={"path": str(first), "args": args})
+    assert response.status_code == 400
+    assert response.json["success"] is False
+
+
+@pytest.mark.parametrize("option", ["--retry-injection TEST", "--retry-injection=TEST"])
+def test_execute_rejects_malformed_recovery_instead_of_extracting_only_the_path(workspace, monkeypatch, option):
+    client, _, _, first, _ = workspace
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", lambda *_args: pytest.fail("Recovery became an ordinary upload"))
+    raw = f'{{path:"{first.as_posix()}", "args":"{option}",}}'
+    response = client.post("/api/execute", data=raw, content_type="application/json")
+    assert response.status_code == 400
+    assert response.json["success"] is False
+
+
+@pytest.mark.parametrize("kind", ["json", "form", "text", "legacy"])
+def test_execute_preserves_recovery_args_and_ordinary_legacy_requests(workspace, monkeypatch, kind):
+    client, _, _, first, _ = workspace
+    launch = Mock(return_value=(CompletedProcess(), "subprocess"))
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", launch)
+    monkeypatch.setattr(webui_session_state, "active_processes", {})
+    data = {"path": first.as_posix(), "args": "--retry-injection TEST"}
+    if kind == "legacy":
+        response = client.post("/api/execute", data=f"path:{first.as_posix()},args:--debug", content_type="text/plain")
+    elif kind == "text":
+        response = client.post("/api/execute", data=json.dumps(data), content_type="text/plain")
+    elif kind == "form":
+        response = client.post("/api/execute", data=data)
+    else:
+        response = client.post("/api/execute", json=data)
+    with response:
+        assert '"type": "error"' not in response.get_data(as_text=True)
+        launch.assert_called_once()
+        assert launch.call_args.args[0][4:] == (["--debug"] if kind == "legacy" else ["--retry-injection", "TEST"])
+
+
 def test_direct_execute_rejects_external_path_before_spawn(workspace, monkeypatch):
     client, root, _, _, _ = workspace
     external = root.parent / "external.mkv"

@@ -11886,44 +11886,52 @@ function ConfigApp() {
       `Saving ${pendingChangeCount} change${pendingChangeCount === 1 ? "" : "s"}...`,
       "info",
     );
-    let clientsChanged = false;
+    const pending = Array.from(pendingChanges.values());
+    // A request can commit even if the response never reaches this page.
+    const clientsMayChange =
+      pendingRenamedTorrentClients.size > 0 ||
+      pendingTorrentClients.size > 0 ||
+      pendingRemovedTorrentClients.size > 0 ||
+      pending.some((change) => change.path[0] === "TORRENT_CLIENTS");
     let routingPending = routing.dirty;
     try {
-      for (const [oldName, newName] of pendingRenamedTorrentClients) {
-        const response = await apiFetch(
-          `${API_BASE}/config_rename_torrent_client`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ old_name: oldName, new_name: newName }),
-          },
-        );
-        const data = await window.UAConfigSave.readResponse(response);
-        if (!data.success) {
-          throw new Error(data.error || "Failed to rename torrent client");
+      if (!routingPending) {
+        for (const [oldName, newName] of pendingRenamedTorrentClients) {
+          const response = await apiFetch(
+            `${API_BASE}/config_rename_torrent_client`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ old_name: oldName, new_name: newName }),
+            },
+          );
+          const data = await window.UAConfigSave.readResponse(response);
+          if (!data.success) {
+            throw new Error(data.error || "Failed to rename torrent client");
+          }
         }
-        clientsChanged = true;
-      }
-      for (const [clientName, templateName] of pendingTorrentClients) {
-        const response = await apiFetch(
-          `${API_BASE}/config_add_torrent_client`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: clientName, template: templateName }),
-          },
-        );
-        const data = await window.UAConfigSave.readResponse(response);
-        if (!data.success && response.status !== 409) {
-          throw new Error(data.error || "Failed to add torrent client");
+        for (const [clientName, templateName] of pendingTorrentClients) {
+          const response = await apiFetch(
+            `${API_BASE}/config_add_torrent_client`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: clientName,
+                template: templateName,
+              }),
+            },
+          );
+          const data = await window.UAConfigSave.readResponse(response);
+          if (!data.success && response.status !== 409) {
+            throw new Error(data.error || "Failed to add torrent client");
+          }
         }
-        clientsChanged = true;
       }
 
       // Some updates may target keys inside subsections that only exist in the example-config.
       // Ensure we create an empty subsection object in the user's config first so subsequent
       // nested updates succeed. Collect unique subsection creations needed.
-      const pending = Array.from(pendingChanges.values());
       const toCreate = [];
       const createdKeys = new Set();
       for (const update of pending) {
@@ -11972,7 +11980,11 @@ function ConfigApp() {
       ];
       if (routingPending) {
         // Activate a policy only with the client endpoints and paths it uses.
-        await routing.save(updates, pendingRenamedTorrentClients);
+        await routing.save(
+          updates,
+          pendingRenamedTorrentClients,
+          pendingTorrentClients,
+        );
         routingPending = false;
         if (pendingChangeCount === 1) {
           setStatusWithClear("Saved", "success", 1500);
@@ -11981,9 +11993,6 @@ function ConfigApp() {
       } else {
         await window.UAConfigSave.saveUpdates(apiFetch, API_BASE, updates);
       }
-      clientsChanged ||= pending.some(
-        (change) => change.path[0] === "TORRENT_CLIENTS",
-      );
 
       for (const clientName of pendingRemovedTorrentClients) {
         const response = await apiFetch(
@@ -12000,7 +12009,6 @@ function ConfigApp() {
         if (!data.success) {
           throw new Error(data.error || "Failed to remove torrent client");
         }
-        clientsChanged = true;
       }
       for (const trackerName of pendingRemovedTrackers) {
         const response = await apiFetch(
@@ -12025,8 +12033,7 @@ function ConfigApp() {
     } catch (error) {
       setStatusWithClear(error.message || "Failed to save", "error");
     } finally {
-      // A client may have changed even when a later field update failed.
-      if (clientsChanged && !routingPending) routing.invalidate();
+      if (clientsMayChange) routing.invalidate(routingPending);
       setIsSaving(false);
     }
   };

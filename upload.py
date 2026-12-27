@@ -1556,13 +1556,16 @@ async def _handle_edit_confirmation_loop(
         # Carry original args over, let parse handle duplicates
         original_args = meta.item_args if meta.item_args is not None else list(sys.argv[1:])
         try:
-            edited_meta, edit_parser, _before_args = cast(
-                tuple[Meta, Any, Any], parser.parse(list(original_args) + list(next_editargs), meta.copy() if webui_roots is not None else meta)
-            )
+            edited_meta, edit_parser, _before_args = cast(tuple[Meta, Any, Any], parser.parse(list(original_args) + list(next_editargs), meta.copy()))
         except SystemExit:
             # argparse exits on an unknown option or a value outside its choices;
             # ask again instead of ending the upload over a typo.
             logger.info("[red]Those arguments are not valid; check them and try again.[/red]")
+            continue
+        if edited_meta.retry_injection is not None:
+            message = "Run --retry-injection separately with the original release path. Enter 'skip' to cancel this upload."
+            logger.warning(message)
+            webui_events.notice("attention", message)
             continue
         if webui_roots is not None:
             try:
@@ -1570,9 +1573,8 @@ async def _handle_edit_confirmation_loop(
             except ValueError as error:
                 logger.info("%s", error, extra={"markup": False})
                 continue
-        if edited_meta is not meta:
-            # Apply the validated copy in place: the caller keeps using this object for the upload.
-            meta.update(edited_meta)
+        # Apply the validated copy in place: the caller keeps using this object for the upload.
+        meta.update(edited_meta)
         upload_history.keep_given_ids(meta, edit_parser, next_editargs)
         editargs_tracking = next_editargs
         if not meta.trackers:
@@ -3180,6 +3182,24 @@ async def _execute_upload_flows(
             await process_cross_seeds(meta)
 
 
+async def _run_client_recovery(meta: Meta) -> bool:
+    """Handle a client-only request without starting or cleaning up an upload."""
+    from src.torrent_clients.qui import RouteHold
+    from src.torrent_clients.recovery import retry_injection
+
+    try:
+        _ensure_globals("client", "tracker_class_map")
+        meta.path = validate_subprocess_path(meta.path or "")
+        await retry_injection(meta, client, tracker_class_map)
+    except RouteHold as error:
+        logger.error(f"[yellow]Client recovery held: {escape(str(error))}")
+    except Exception as error:
+        logger.error(f"[yellow]Client recovery failed ({type(error).__name__}). Check the client before retrying.")
+    else:
+        return True
+    return False
+
+
 async def do_the_thing(base_dir: str) -> None:
     webui_roots = subprocess_roots()
     if webui_roots is not None:
@@ -3320,27 +3340,14 @@ async def do_the_thing(base_dir: str) -> None:
         else:
             meta, _help, _before_args = cast(tuple[Meta, Any, Any], parser.parse(sys.argv[1:], meta))
 
-        # Keep a client-only retry out of queue processing, preparation and tracker submission.
+        meta.debug = meta.debug or bool(config["DEFAULT"].get("debug", False))
         if meta.retry_injection is not None:
-            from src.torrent_clients.qui import RouteHold
-            from src.torrent_clients.recovery import retry_injection
-
-            try:
-                _ensure_globals("client", "tracker_class_map")
-                if webui_roots is not None:
-                    meta.path = validate_subprocess_path(meta.path or "")
-                await retry_injection(meta, client, tracker_class_map)
-            except RouteHold as error:
-                logger.error(f"[yellow]Client recovery held: {escape(str(error))}")
-                raise SystemExit(1) from None
-            except Exception as error:
-                logger.error(f"[yellow]Client recovery failed ({type(error).__name__}). Check the client before retrying.")
-                raise SystemExit(1) from None
+            if not await _run_client_recovery(meta):
+                raise SystemExit(1)
             return
 
         # Dynamically set logging level to DEBUG if debug argument is passed or enabled in config
-        if meta.debug or bool(config["DEFAULT"].get("debug", False)):
-            meta.debug = True
+        if meta.debug:
             logger.setLevel(logging.DEBUG)
             # Update RichHandler settings for debug mode
 
@@ -3531,6 +3538,7 @@ async def do_the_thing(base_dir: str) -> None:
 
         processed_files_count = 0
         skipped_files_count = 0
+        queue_failed = False
         upload_pacer = UploadPacer()
         base_meta = meta.copy()
 
@@ -3575,6 +3583,16 @@ async def do_the_thing(base_dir: str) -> None:
                     path = str(queue_item_mapping.get("path") or meta.path or "")
                     current_item_path = str(queue_item_mapping.get("line") or path or "")
                     meta.item_args = args_list
+                    if meta.retry_injection is not None:
+                        # Recovery needs the original tmp files, even with --delete-tmp.
+                        meta.path = path
+                        processed_files_count += 1
+                        skipped_files_count += 1
+                        if not await _run_client_recovery(meta):
+                            queue_failed = True
+                        elif log_file:
+                            await save_processed_file(log_file, current_item_path)
+                        continue
                 else:
                     # Regular queue processing
                     path = queue_item if isinstance(queue_item, str) else str(queue_item)
@@ -3636,6 +3654,8 @@ async def do_the_thing(base_dir: str) -> None:
             except Exception as e:
                 logger.info(f"[red]Exception: '{path}': {e}")
                 cleanup_manager.reset_terminal()
+                queue_failed = True
+                continue
 
             start_time = time.time()
 
@@ -3845,6 +3865,8 @@ async def do_the_thing(base_dir: str) -> None:
             gc.collect()
             cleanup_manager.reset_terminal()
         current_release_log_path.set(None)
+        if queue_failed:
+            raise SystemExit(1)
 
     except Exception as e:
         webui_events.fail_active_stage()
