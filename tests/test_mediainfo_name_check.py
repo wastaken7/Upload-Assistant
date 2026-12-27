@@ -34,6 +34,8 @@ DUAL = [audio("pt-BR"), audio("en")]
         # Nor is the release group.
         ("Fictional.Film.2026.1080p.WEB-DL.DDP5.1.H.264-DUAL.mkv", [SDR, audio("en")]),
         ("Fictional.Film.2026.1080p.WEB-DL.DDP5.1.H.264-DUAL", [SDR, audio("en")]),
+        # A track without a channel count can be the one the name states.
+        ("Fictional.Film.2026.1080p.WEB-DL.DDP.AAC2.0.x264-Example.mkv", [SDR, audio("en"), {"@type": "Audio", "Format": "AAC", "Channels": {}, "Language": "en"}]),
         # A compatibility track can be the one the name states.
         (
             "Fictional.Film.2026.1080p.BluRay.TrueHD7.1.DD5.1.x264-Example.mkv",
