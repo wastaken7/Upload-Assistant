@@ -1,3 +1,8 @@
+# ruff: noqa: S101
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
 
 from src.meta import Meta
@@ -41,14 +46,75 @@ def make_ulcx_meta(**kwargs) -> Meta:
 
 def make_ulcx() -> ULCX:
     config = {
+        "DEFAULT": {},
         "TRACKERS": {
             "ULCX": {
                 "api_key": "fake_key",
                 "announce_url": "https://upload.cx/announce/123",
             }
-        }
+        },
     }
     return ULCX(config)
+
+
+@pytest.fixture
+def ulcx_release(tmp_path: Path) -> Meta:
+    meta = make_ulcx_meta(base_dir=str(tmp_path), uuid="release", image_list=[], tracker_status={"ULCX": {}})
+    release = tmp_path / "tmp" / meta.uuid
+    release.mkdir(parents=True)
+    (release / "MEDIAINFO_CLEANPATH.txt").write_text("Example MediaInfo", encoding="utf-8")
+    return meta
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("config_flags", "meta_flags"), [(False, False), (True, False), (False, True)], ids=["default", "config", "meta"])
+async def test_ulcx_upload_flags(ulcx_release: Meta, config_flags: bool, meta_flags: bool) -> None:
+    tracker = make_ulcx()
+    tracker.tracker_config.update(featured=config_flags, sticky=config_flags, internal=True, internal_groups=["GRP"])
+    ulcx_release.featured = ulcx_release.sticky = meta_flags
+    ulcx_release.tag = "-GRP"
+    ulcx_release.freeleech = 50
+    ulcx_release.doubleup = ulcx_release.modq = True
+
+    data = await tracker.get_data(ulcx_release)
+
+    assert "featured" not in data
+    assert "sticky" not in data
+    assert data["free"] == "50"
+    assert data["doubleup"] == "1"
+    assert data["internal"] == "1"
+    assert data["mod_queue_opt_in"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_ulcx_preview_omits_featured_and_sticky() -> None:
+    preview = await make_ulcx().get_payload_preview(make_ulcx_meta())
+
+    assert preview.find("featured") is None
+    assert preview.find("sticky") is None
+    assert {"free", "doubleup", "internal", "mod_queue_opt_in"} <= {item.key for item in preview.fields if item.editable}
+
+
+@pytest.mark.asyncio
+async def test_ulcx_upload_ignores_unsupported_payload_edits(ulcx_release: Meta, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker = make_ulcx()
+    ulcx_release.payload_edits = {"ULCX": {"featured": "1", "sticky": "1", "internal": "1"}, "OTHER": {"sticky": "1"}}
+    torrent = tmp_path / "BASE.torrent"
+    torrent.write_bytes(b"Example torrent")
+    monkeypatch.setattr(tracker.common, "get_base_torrent_path", AsyncMock(return_value=torrent))
+    monkeypatch.setattr(tracker.common, "download_tracker_torrent", AsyncMock())
+    response = httpx.Response(200, request=httpx.Request("POST", tracker.upload_url), json={"success": True, "data": f"{tracker.base_url}/torrent/download/7.example"})
+    post = AsyncMock(return_value=response)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+    assert await tracker.upload(ulcx_release)
+
+    post.assert_awaited_once()
+    data = post.await_args.kwargs["data"]
+    assert "featured" not in data
+    assert "sticky" not in data
+    assert data["internal"] == "1"
+    assert ulcx_release.payload_edits["OTHER"] == {"sticky": "1"}
 
 
 @pytest.mark.asyncio
