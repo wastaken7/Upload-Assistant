@@ -132,6 +132,9 @@ DEFAULT_KEY_TYPES: dict[str, tuple[type, ...]] = {
     "bluray_image_size": (str, int),
     "bluray_score": (float, int),
     "bluray_single_score": (float, int),
+    "pre_upload_hooks": (list, tuple),
+    "pre_upload_inprocess_hooks": (list, tuple),
+    "pre_upload_hook_timeout": (str, int, float),
     "post_upload_hooks": (list, tuple),
     "post_upload_inprocess_hooks": (list, tuple),
     "post_upload_hook_timeout": (str, int, float),
@@ -328,9 +331,9 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 
 def _inactive_hook_files(default: dict[str, Any]) -> list[str]:
-    """Return hook scripts present in state but absent from both hook settings."""
+    """Return hook scripts present in state but absent from all hook settings."""
     configured: set[str] = set()
-    for key in ("post_upload_hooks", "post_upload_inprocess_hooks"):
+    for key in ("pre_upload_hooks", "pre_upload_inprocess_hooks", "post_upload_hooks", "post_upload_inprocess_hooks"):
         names = default.get(key, [])
         if _is_obj_seq(names):
             configured.update(Path(name.strip()).as_posix() for name in names if isinstance(name, str) and name.strip())
@@ -386,7 +389,7 @@ def validate_config(config: Any, active_trackers: list[str] | None = None, activ
     if inactive_hooks:
         warnings.append(
             ConfigValidationWarning(
-                f"Hook scripts are present but not enabled in post_upload_hooks or post_upload_inprocess_hooks: {', '.join(inactive_hooks)}",
+                f"Hook scripts are present but not enabled in any pre-upload or post-upload hook list: {', '.join(inactive_hooks)}",
                 key="post_upload_hooks",
                 section="DEFAULT",
             )

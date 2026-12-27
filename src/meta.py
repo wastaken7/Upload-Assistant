@@ -555,6 +555,8 @@ class Meta:
     skipit: bool = False
     # The user chose to skip this release at the confirmation prompt.
     skipped_by_user: bool = False
+    # A pre-upload check refused this release or could not run.
+    skipped_by_hook: bool = False
     # Site check mode cannot handle this release yet (for example, a BDMV disc).
     skipped_unsupported: bool = False
     skipping: str | None = None

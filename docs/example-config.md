@@ -345,11 +345,20 @@ Implementation notes:
 - `ping_unit3d` is used for BDMV discs in `src/prep.py` and calls `ping_unit3d` in `src/get_tracker_data.py` to try and fill in missing region/distributor details.
 - bluray.com integration is orchestrated from `src/prep.py` and implemented in `src/bluray_com.py`; `bluray_score` thresholds decide whether an auto-match is accepted.
 
+### Custom hooks
+
+See [Custom Upload Hooks](custom-hooks.md) for examples and the refusal protocol. All four hook lists default to empty. Only enable scripts you trust.
+
+- `pre_upload_hooks` (list[str]) runs Python scripts in `STATE_DIR/custom_hooks` after metadata confirmation. Each receives JSON on standard input. A nonzero exit, error or timeout skips the release and the queue continues.
+- `pre_upload_inprocess_hooks` (list[str]) runs sync or async `before_upload(meta, config)` callbacks after the subprocess checks. Return `None` or `True` to allow, or a refusal reason to skip. These hooks have no timeout.
+- `pre_upload_hook_timeout` (number) sets a positive time limit in seconds per subprocess check. The default is 60 seconds.
+
+- `post_upload_hooks` (list[str]) runs scripts from the same folder after each item's upload flow. Each receives final metadata as JSON on standard input and its output appears in the terminal.
+- `post_upload_inprocess_hooks` (list[str]) runs `on_upload_finished(meta, config)` with deep copies of the metadata and configuration. These hooks can use the project logger directly.
+- `post_upload_hook_timeout` (number) sets a time limit in seconds per subprocess post-upload hook. The default is 30 seconds. A failed hook does not change the upload result.
+
 ### Logging / output
 
-- `post_upload_hooks` (list[str]): Trusted Python scripts in `STATE_DIR/custom_hooks` (Docker: `/state/custom_hooks`) to run after each item's upload flow. Each receives final metadata as JSON on standard input; its output is shown in the terminal.
-- `post_upload_inprocess_hooks` (list[str]): Trusted hooks in the same folder, loaded into Upload Assistant and called as `on_upload_finished(meta, config)`. They receive deep copies and can use the project logger directly.
-- `post_upload_hook_timeout` (number): Maximum seconds for each subprocess post-upload hook; defaults to 30. A failed hook does not fail the upload.
 - `notifications_enabled` (bool, default `False`): Send alerts to the configured notification services. See [Notifications](notifications.md).
 - `notification_events` (list[str]): Events to send: `upload_success` (not sent in `--debug` runs), `upload_failed`, `dupes_found` and `waiting_for_input` (WebUI and `--unattended --unattended-confirm` runs only).
 - `notification_timeout` (number, default `10`): Maximum seconds for each alert request, up to 30. Alerts are sent in the background and never affect the upload.

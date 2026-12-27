@@ -569,6 +569,7 @@ const DEFAULT_WORKFLOW_GROUPS = [
     headings: [
       "TRACKER SEARCH AND IMPORT",
       "PROWLARR CREDENTIAL FALLBACK",
+      "PRE-UPLOAD",
       "TRACKER CHECKS AND UPLOAD",
       "TORRENT CREATION",
       "POST-UPLOAD",
@@ -721,6 +722,7 @@ const CONFIG_HEADING_LABELS = {
   "BLU-RAY SETTINGS": "Blu-ray Settings",
   "AUDIO SPECTROGRAMS AND HDR PLOTS": "Audio Spectrograms and HDR Plots",
   "TRACKER CHECKS": "Tracker Checks",
+  "PRE-UPLOAD": "Pre-Upload",
   "TORRENT CREATION": "Torrent Creation",
   "TRACKER CHECKS AND UPLOAD": "Tracker Checks and Upload",
   "UPLOAD BEHAVIOUR": "Upload Behaviour",
@@ -770,6 +772,7 @@ const getConfigHeadingDescription = (value) =>
 const UPLOAD_WORKFLOW_HEADING_ORDER = [
   "TRACKER SEARCH AND IMPORT",
   "PROWLARR CREDENTIAL FALLBACK",
+  "PRE-UPLOAD",
   "TRACKER CHECKS",
   "TORRENT CREATION",
   "UPLOAD BEHAVIOUR",
