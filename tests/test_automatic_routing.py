@@ -7,7 +7,7 @@ import json
 import os
 import time
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import bencodepy
 import httpx
@@ -348,9 +348,49 @@ def test_season_layout_and_nested_mapping(tmp_path):
     assert payload.placement(client) == ("/tv", "Original")
     assert mapped(root, client) == "/tv/Orbital S01"
     assert payload.placement({"local_path": str(root), "remote_path": "/show"}) == ("/show", "NoSubfolder")
+    client = {"local_path": [str(root.parent), str(root)], "remote_path": ["/disk", "/show"]}
+    assert payload.placement(client) == ("/show", "NoSubfolder")
+    assert set(payload.paths(client)) == {f"/show/Ep{i}.mkv" for i in range(3)}
     (root / "Ep1.mkv").write_bytes(b"short")
     with pytest.raises(RouteHold, match="mismatched"):
         Payload.inspect(Meta(path=str(root)), torrent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True])
+async def test_preflight_holds_split_storage_before_post(job, server, routing_upload, tmp_path, linked):
+    from src.torrent_manifest import TorrentManifest
+
+    clients, meta, _ = job
+    run, upload, add, _ = routing_upload
+    root = tmp_path / "Pack"
+    (root / "Extras").mkdir(parents=True)
+    (root / "Movie.mkv").write_bytes(b"main")
+    (root / "Extras" / "Trailer.mkv").write_bytes(b"trailer")
+    meta.path = str(root)
+    torrent = Torrent(path=root)
+    torrent.generate(threads=1)
+    path = snapshot(meta).parent / "pack.torrent"
+    torrent.write(path)
+    TorrentManifest(meta.base_dir, meta.uuid).register(path, "base", "test", make_default=True)
+    server.rows.clear()
+    cards = clients.config["TORRENT_ROUTING"]["instances"]
+    del cards["qui:8"]
+    defaults = cards["qui:7"]["defaults"]
+    dest = root
+    if linked:
+        folder = tmp_path / "links"
+        folder.mkdir()
+        defaults.update(linking="hardlink", linked_folder=str(folder))
+        dest = folder / "TEST" / root.name
+    defaults.update(local_path=[str(tmp_path), str(dest / "Extras")], remote_path=["/films", "/extras"])
+    await run("TEST")
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert "mapping" in meta.tracker_status["TEST"]["status_message"]
+    assert not server.posts and not snapshot(meta).exists()
+    if linked:
+        assert not dest.exists()
 
 
 @pytest.mark.asyncio
@@ -463,6 +503,65 @@ async def test_proxy_route_and_manual_multi_client(job, server):
     proxy.aclose.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["", "missing", "short", "invalid", "range", "name", "size", "moved", "unavailable"])
+async def test_proxy_stale_file_progress_requires_complete_piece_proof(job, server, problem):
+    clients, _, torrent = job
+    row = server.row()
+    file = {"name": torrent.name, "size": torrent.size, "progress": 0, "piece_range": [0, torrent.pieces - 1]}
+    pieces = [2] * torrent.pieces
+    latest = row.copy()
+    if problem == "missing":
+        pieces[-1] = 0
+    elif problem == "short":
+        pieces.pop()
+    elif problem == "invalid":
+        pieces[-1] = "2"
+    elif problem == "range":
+        file["piece_range"][-1] -= 1
+    elif problem == "name":
+        file["name"] = "unrelated.mkv"
+    elif problem == "size":
+        file["size"] += 1
+    elif problem == "moved":
+        latest["save_path"] = "/other"
+
+    proxy = AsyncMock()
+    proxy.get.side_effect = [
+        httpx.Response(200, json=[row]),
+        httpx.Response(200, json=[file]),
+        httpx.Response(503 if problem == "unavailable" else 200, json=pieces),
+        httpx.Response(200, json=[latest]),
+    ]
+    proxy.post.return_value = httpx.Response(200)
+    target = Target("proxy", clients, access=QbitAccess({}, "https://proxy.invalid", proxy, fallback_tried=True))
+    verify = verify_add(target, torrent, "/films", "Original", False, existing=False)
+    if problem:
+        with pytest.raises(RouteHold):
+            await verify
+        proxy.post.assert_not_awaited()
+    else:
+        assert await verify
+        assert proxy.get.await_args_list[2].args[0].endswith("/api/v2/torrents/pieceStates")
+        assert proxy.get.await_args_list[2].kwargs["params"] == {"hash": torrent.infohash}
+        assert proxy.post.await_count == 1 and proxy.post.await_args.args[0].endswith("/start")
+
+
+@pytest.mark.asyncio
+async def test_proxy_partial_pack_proves_only_complete_source_files(job):
+    clients, _, torrent = job
+    proxy = AsyncMock()
+    files = [
+        {"name": torrent.name, "size": torrent.size, "progress": 0, "piece_range": [0, 1]},
+        {"name": "skipped.mkv", "size": 19000, "progress": 0, "piece_range": [1, 2]},
+    ]
+    proxy.get.side_effect = [httpx.Response(200, json=files), httpx.Response(200, json=[2, 2, 0])]
+    target = Target("proxy", clients, access=QbitAccess({}, "https://proxy.invalid", proxy, fallback_tried=True))
+    reported = await target.source_files("a" * 40)
+    assert [f["progress"] for f in reported] == [1, 0]
+    proxy.post.assert_not_awaited()
+
+
 def test_expression_config_and_scoped_policy(job, tmp_path):
     from src.torrent_clients.injection import check_policy, policy_id
 
@@ -569,6 +668,50 @@ async def test_uncertain_submission_retry(job, server, requested):
     server.rows[7] = [server.row()]
     with pytest.raises(RouteHold, match="attribute"):
         await inject(clients, meta, "TEST", False, torrent, requested)
+    assert not server.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [None, "qui:7"])
+@pytest.mark.parametrize("change", ["none", "endpoint", "path", "hash"])
+async def test_changing_selection_mode_cannot_bypass_unconfirmed_add(job, server, initial, change):
+    clients, meta, torrent = job
+    with patch.object(Target, "add", side_effect=httpx.ReadTimeout("lost")), pytest.raises(RouteHold, match="unconfirmed"):
+        await inject(clients, meta, "TEST", False, torrent, initial)
+    before = json.loads(snapshot(meta).read_bytes())
+    settings = clients.config["TORRENT_ROUTING"]
+    if change == "endpoint":
+        settings["url"] = "https://different.invalid/media"
+    elif change == "path":
+        settings["instances"]["qui:7"]["defaults"]["remote_path"] = "/new"
+    elif change == "hash":
+        server.torrent = torrent = variant(torrent, "changed")
+    with pytest.raises(RouteHold, match=r"unconfirmed|changed"):
+        await inject(clients, meta, "TEST", False, torrent, None if initial else "qui:7")
+    after = json.loads(snapshot(meta).read_bytes())
+    assert before["intents"] == after["intents"] and before["routes"] == after["routes"]
+    assert not server.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [None, "qui:7"])
+async def test_changed_mode_recovers_accepted_add_without_duplicate_post(job, server, initial):
+    clients, meta, torrent = job
+    with patch.object(Qui, "action", side_effect=RouteHold("resume failed")), pytest.raises(RouteHold, match="resume failed"):
+        await inject(clients, meta, "TEST", False, torrent, initial)
+    assert await inject(clients, meta, "TEST", False, torrent, None if initial else "qui:7")
+    assert not json.loads(snapshot(meta).read_bytes())["intents"]
+    assert len(server.posts) == 2 and json.loads(server.posts[1].content)["action"] == "resume"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_tracker,cross", [("OTHER", False), ("TEST", True)])
+async def test_unconfirmed_hash_cannot_be_reposted_under_another_key(job, server, other_tracker, cross):
+    clients, meta, torrent = job
+    with patch.object(Target, "add", side_effect=httpx.ReadTimeout("lost")), pytest.raises(RouteHold, match="unconfirmed"):
+        await inject(clients, meta, "TEST", False, torrent, None)
+    with pytest.raises(RouteHold, match=r"unconfirmed|pending"):
+        await inject(clients, meta, other_tracker, cross, torrent, None)
     assert not server.posts
 
 
@@ -815,6 +958,24 @@ def hybrid_id(torrent):
     return hashlib.sha256(bencodepy.encode(raw)).hexdigest()
 
 
+def layered_hybrid(torrent, path):
+    # The fixture has two 16 KiB pieces. The top-level layer is keyed by
+    # binary data that cannot be decoded as UTF-8.
+    data = Path(path).read_bytes()
+    assert torrent.piece_size == 16384 and 16384 < len(data) <= 32768
+    leaves = hashlib.sha256(data[:16384]).digest() + hashlib.sha256(data[16384:]).digest()
+    root = hashlib.sha256(leaves).digest()
+    metainfo = bencodepy.decode(torrent.dump())
+    info = metainfo[b"info"]
+    info[b"meta version"] = 2
+    info[b"file tree"] = {info[b"name"]: {b"": {b"length": len(data), b"pieces root": root}}}
+    metainfo[b"piece layers"] = {root: leaves}
+    raw = bencodepy.encode(metainfo)
+    loaded = Torrent.read_stream(raw)
+    assert loaded.metainfo["piece layers"] == {root: leaves}
+    return loaded, raw, hashlib.sha256(bencodepy.encode(info)).hexdigest()
+
+
 def test_hybrid_hashes_match_canonical_id_and_full_infohashes(job):
     torrent = job[2]
     assert qbit_hashes(torrent).id == torrent.infohash
@@ -845,22 +1006,24 @@ async def test_hybrid_direct_uses_canonical_id_for_lookup_verification_actions_a
         assert await inject(clients, meta, "TEST", False, torrent, None)
     assert [call.kwargs for call in direct.torrents_info.call_args_list] == [{"torrent_hashes": canonical}] * 4
     direct.torrents_files.assert_called_once_with(torrent_hash=canonical)
-    direct.torrents_recheck.assert_called_once_with(torrent_hashes=canonical)
-    direct.torrents_resume.assert_called_once_with(canonical)
-    direct.torrents_set_super_seeding.assert_called_once_with(torrent_hashes=canonical)
+    direct.torrents_recheck.assert_called_once_with(torrent_hashes=canonical, requests_args=ANY)
+    direct.torrents_resume.assert_called_once_with(canonical, requests_args=ANY)
+    direct.torrents_set_super_seeding.assert_called_once_with(torrent_hashes=canonical, requests_args=ANY)
     assert json.loads(snapshot(meta).read_text())["routes"]["TEST/normal"]["hash"] == canonical
 
 
 @pytest.mark.asyncio
 async def test_native_hybrid_source_export_and_add_use_canonical_ids(job, server):
     clients, meta, torrent = job
-    source = variant(torrent, "source")
-    source_id = hybrid_id(source)[:40]
-    canonical = hybrid_id(torrent)[:40]
-    server.export_data = source.dump()
+    _, server.export_data, source_hash = layered_hybrid(variant(torrent, "source"), meta.path)
+    torrent, raw, v2 = layered_hybrid(torrent, meta.path)
+    source_id = source_hash[:40]
+    canonical = v2[:40]
     server.rows[7] = [{**server.row(), "hash": source_id}]
-    server.variants = {canonical: torrent.dump()}
+    server.variants = {canonical: raw}
     assert await inject(clients, meta, "TEST", False, torrent, None)
+    assert raw in server.posts[0].content
+    assert torrent.metainfo["piece layers"] == bencodepy.decode(raw)[b"piece layers"]
     assert checks(server) == [False]
     assert server.exports == 1
     assert server.file_reads == [source_id, canonical]
@@ -887,7 +1050,7 @@ async def test_hybrid_properties_and_export_use_qbit_id(job, full):
 @pytest.mark.parametrize("proxy", [False, True])
 async def test_legacy_hybrid_lookup_verifies_aliases_and_uses_canonical_actions(job, proxy):
     clients, meta, torrent = job
-    v2 = hybrid_id(torrent)
+    torrent, raw, v2 = layered_hybrid(torrent, meta.path)
     session, qbt = AsyncMock(), MagicMock()
     config = {"super_seed_trackers": ["TEST"]}
     access = QbitAccess(config, "https://proxy.invalid", session) if proxy else QbitAccess(config, qbt_client=qbt)
@@ -899,12 +1062,14 @@ async def test_legacy_hybrid_lookup_verifies_aliases_and_uses_canonical_actions(
     with patch.object(clients, "_open_qbit_access", return_value=access), patch("asyncio.sleep"):
         assert await clients.qbittorrent(str(meta.path), torrent, "/films", "/films", config, "", meta.filelist, meta, "TEST")
     if proxy:
+        assert session.post.await_args_list[0].kwargs["files"]["torrents"][1] == raw
         assert [call.kwargs["params"] for call in session.get.await_args_list] == [{"hashes": v2[:40]}] * 3
         assert [call.kwargs["data"]["hashes"] for call in session.post.await_args_list[1:]] == [v2[:40]] * 2
     else:
+        assert qbt.torrents_add.call_args.kwargs["torrent_files"] == raw
         assert [call.kwargs for call in qbt.torrents_info.call_args_list] == [{"torrent_hashes": v2[:40]}] * 3
-        qbt.torrents_resume.assert_called_once_with(v2[:40])
-        qbt.torrents_set_super_seeding.assert_called_once_with(torrent_hashes=v2[:40])
+        qbt.torrents_resume.assert_called_once_with(v2[:40], requests_args=ANY)
+        qbt.torrents_set_super_seeding.assert_called_once_with(torrent_hashes=v2[:40], requests_args=ANY)
 
 
 @pytest.mark.asyncio
@@ -1016,7 +1181,35 @@ async def test_named_add_requires_positive_acknowledgement_before_start(job, ser
         assert post.await_args.kwargs["data"]["hashes"] == torrent.infohash
     else:
         post.assert_called_once()
-        qbt.torrents_resume.assert_called_once_with(torrent.infohash)
+        qbt.torrents_resume.assert_called_once_with(torrent.infohash, requests_args=ANY)
+
+
+@pytest.mark.asyncio
+async def test_direct_failed_resume_keeps_intent_for_retry(job, server):
+    clients, meta, torrent = job
+    named_client(clients)
+    direct = qbittorrentapi.Client(host="https://direct.invalid/base", api_key="fictional", FORCE_SCHEME_FROM_HOST=True)
+    files = [{"name": torrent.name, "size": torrent.size, "progress": 1}]
+    row = [server.row()]
+
+    def response(content):
+        result = requests.Response()
+        result.status_code = 200
+        result._content = content
+        return result
+
+    with (
+        patch.object(clients, "_open_qbit_access", return_value=QbitAccess({}, qbt_client=direct)),
+        patch.object(clients, "_qbit_read", side_effect=[[], row, files, row, row, row, files, row]),
+        patch.object(direct, "app_web_api_version", return_value="2.11.0"),
+        patch.object(requests.adapters.HTTPAdapter, "send", side_effect=[response(b"Ok."), response(b"Fails."), response(b"")]) as send,
+    ):
+        with pytest.raises(RouteHold, match="action failed"):
+            await inject(clients, meta, "TEST", False, torrent, None)
+        assert json.loads(snapshot(meta).read_text())["intents"]["TEST/normal"]["accepted"] is True
+        assert await inject(clients, meta, "TEST", False, torrent, None)
+    assert [call.args[0].url.rsplit("/", 1)[-1] for call in send.call_args_list] == ["add", "start", "start"]
+    assert not json.loads(snapshot(meta).read_text())["intents"]
 
 
 def test_policy_distinguishes_proxy_targets(job):
@@ -1772,8 +1965,9 @@ async def test_client_identity_rechecked_after_manifest(job, server, replacement
     clients, meta, torrent = job
     original = Target.files
 
-    async def replace_during_read(target, infohash):
-        files = await original(target, infohash)
+    async def replace_during_read(target, infohash, *, expected_pieces):
+        assert expected_pieces == torrent.pieces
+        files = await original(target, infohash, expected_pieces=expected_pieces)
         server.rows[7][0]["added_on"] = replacement
         return files
 
@@ -1805,11 +1999,13 @@ def routing_upload(job, server, monkeypatch):
     monkeypatch.setattr(trackerhandle, "record_event_async", AsyncMock())
     monkeypatch.setattr(trackerhandle.webui_events, "tracker_result", results)
 
-    async def run(*trackers, hook=None, http=False):
+    async def run(*trackers, hook=None, http=False, bandwidth_control=False):
         meta.trackers = list(trackers)
         meta.tracker_status = {name: {"upload": True} for name in trackers}
         factories = {name: lambda n=name, **_kwargs: MagicMock(tracker=n, upload=upload, is_usenet=False, after_client_add=hook) for name in trackers}
-        await trackerhandle.process_trackers(meta, clients.config, clients, [] if http else trackers, factories, trackers if http else [], [], bandwidth_control=False)
+        await trackerhandle.process_trackers(
+            meta, clients.config, clients, [] if http else trackers, factories, trackers if http else [], [], bandwidth_control=bandwidth_control
+        )
 
     return run, upload, add, results
 
@@ -1831,8 +2027,30 @@ async def test_explicit_retry_checks_live_destination_before_post(job, server, r
     await run("TEST")
     upload.assert_awaited_once()
     add.assert_awaited_once()
-    assert len(server.queries) == 2 and "hashes" in server.queries[-1][1]
+    assert len(server.queries) == 3 and server.queries[-1][0] == 7 and "hashes" in server.queries[-1][1]
     assert not snapshot(meta).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 503])
+async def test_preflight_checks_connected_qui_torrent_access_before_post(job, server, routing_upload, status):
+    clients, meta, _ = job
+    run, upload, add, _ = routing_upload
+    del clients.config["TORRENT_ROUTING"]["instances"]["qui:8"]
+    server.rows.clear()
+    handle = Server.__call__
+
+    def deny(self, request):
+        if request.url.path.endswith("/torrents") and request.method == "GET":
+            return httpx.Response(status)
+        return handle(self, request)
+
+    with patch.object(Server, "__call__", deny):
+        await run("TEST")
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert "held before posting" in meta.tracker_status["TEST"]["status_message"]
+    assert not server.posts and not snapshot(meta).exists()
 
 
 @pytest.mark.asyncio
@@ -1982,6 +2200,44 @@ async def test_after_client_add_requires_successful_injection(job, server, routi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("selection", [None, "qui:7"])
+@pytest.mark.parametrize("missing", [False, True])
+async def test_unreadable_tracker_torrent_holds_injection_and_continues_uploads(job, server, routing_upload, selection, missing):
+    clients, meta, torrent = job
+    run, upload, add, results = routing_upload
+    server.rows.clear()
+    meta.client = selection
+    hook = AsyncMock()
+    add.side_effect = Clients.add_to_client.__get__(clients)
+
+    def accepted(_meta):
+        # The prepared manifest passed preflight, but the first site did not return a usable torrent.
+        folder = snapshot(meta).parent
+        if upload.await_count == 1:
+            returned = folder / "[TEST].torrent"
+            if missing:
+                returned.unlink()
+            else:
+                returned.write_bytes(b"<html>Unexpected tracker response</html>")
+        else:
+            torrent.write(folder / "[OTHER].torrent")
+        return True
+
+    upload.side_effect = accepted
+    with patch("src.trackerhandle.Wait"), patch("src.clients.record_event_async", new=AsyncMock()), patch("src.clients.webui_events.routing_hold") as hold:
+        await run("TEST", "OTHER", hook=hook, bandwidth_control=True)
+    assert [result.args for result in results.call_args_list] == [("TEST", "success"), ("OTHER", "success")]
+    assert all(status["upload_success"] is True for status in meta.tracker_status.values())
+    hold.assert_called_once()
+    tracker, client, reason = hold.call_args.args
+    assert (tracker, client) == ("TEST", selection or "automatic")
+    assert "torrent" in reason and meta.base_dir not in reason
+    hook.assert_awaited_once_with(meta)
+    assert len(server.posts) == 2  # Only OTHER adds and resumes.
+    assert list(json.loads(snapshot(meta).read_text())["routes"]) == ["OTHER/normal" + (f"/{selection}" if selection else "")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["connect", "add", None])
 async def test_transmission_hook_and_stats_require_successful_add(job, routing_upload, failure):
     clients, meta, _ = job
@@ -2073,7 +2329,8 @@ async def test_preflight_holds_before_tracker_post_and_allows_explicit_retry(job
     add.assert_not_awaited()
     assert not server.posts and not snapshot(meta).exists()
     assert server.file_reads == ["e" * 40]
-    assert all("expr" in query for _, query in server.queries)
+    assert len(server.queries) == 2
+    assert all(("expr" if number == 7 else "hashes") in query for number, query in server.queries)
     assert results.call_count == len(trackers)
     for name in trackers:
         status = meta.tracker_status[name]
@@ -2154,19 +2411,22 @@ async def test_preflight_owner_read_failure_shared_and_redacted(job, routing_upl
     run, upload, _, _ = routing_upload
     with patch.object(Target, "inventory", side_effect=httpx.ReadError("https://secret.invalid/private")) as inventory:
         await run("ONE", "TWO")
-    inventory.assert_awaited_once()
+    assert inventory.await_count == 2  # One owner read and one destination probe for both trackers.
     upload.assert_not_awaited()
     for status in job[1].tracker_status.values():
         assert "secret" not in status["status_message"] and "held before posting" in status["status_message"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bypass", ["disabled", "none", "no_seed", "debug", "legacy_client"])
+@pytest.mark.parametrize("bypass", ["disabled", "disabled_named", "none", "no_seed", "debug", "legacy_client"])
 async def test_preflight_bypasses_nonautomatic_jobs(job, server, routing_upload, bypass):
     clients, meta, _ = job
     run, upload, _, _ = routing_upload
-    if bypass == "disabled":
+    if bypass in {"disabled", "disabled_named"}:
         clients.config["TORRENT_ROUTING"]["enabled"] = False
+        if bypass == "disabled_named":
+            meta.client = "Movies"
+            clients.config["TORRENT_CLIENTS"] = {"Movies": {"torrent_client": "qbit"}}
     elif bypass in {"none", "legacy_client"}:
         meta.client = "none" if bypass == "none" else "watch"
         clients.config["TORRENT_CLIENTS"] = {"watch": {"torrent_client": "watch"}}
@@ -2175,6 +2435,46 @@ async def test_preflight_bypasses_nonautomatic_jobs(job, server, routing_upload,
     await run("TEST")
     upload.assert_awaited_once()
     assert not server.queries and not server.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove_settings", [False, True])
+@pytest.mark.parametrize("selection", ["qui:7", "watch,qui:7"])
+async def test_disabled_native_selection_holds_before_post_without_snapshot(job, server, routing_upload, remove_settings, selection):
+    clients, meta, _ = job
+    run, upload, add, results = routing_upload
+    meta.client = selection
+    clients.config["TORRENT_CLIENTS"] = {"watch": {"torrent_client": "watch"}, "Movies": {"torrent_client": "qbit"}}
+    if remove_settings:
+        del clients.config["TORRENT_ROUTING"]
+    else:
+        clients.config["TORRENT_ROUTING"]["enabled"] = False
+    await run("TEST", "OTHER")
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert not server.queries and not server.posts and not snapshot(meta).exists()
+    assert results.call_count == 2
+    for status in meta.tracker_status.values():
+        assert status["upload_success"] is False
+        assert "disabled" in status["status_message"]
+        assert status["retry_clients"] == ["Movies"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["Missing", "qui:7,Missing", "Missing,watch"])
+async def test_missing_explicit_client_holds_entire_selection_before_post(job, server, routing_upload, selection):
+    clients, meta, _ = job
+    run, upload, add, _ = routing_upload
+    meta.client = selection
+    clients.config["TORRENT_CLIENTS"] = {"watch": {"torrent_client": "watch"}}
+    await run("TEST", "OTHER")
+    upload.assert_not_awaited()
+    add.assert_not_awaited()
+    assert not server.posts and not snapshot(meta).exists()
+    for status in meta.tracker_status.values():
+        assert status["upload_success"] is False
+        assert "missing" in status["status_message"]
+        assert status["retry_clients"] == ["qui:7", "qui:8"]
 
 
 @pytest.mark.asyncio

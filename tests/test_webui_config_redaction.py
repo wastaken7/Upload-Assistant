@@ -516,6 +516,38 @@ def test_routing_named_rename_and_delete(redaction_config):
     assert _call("/api/config_remove_subsection", config_routes.config_remove_subsection, {"path": ["TORRENT_CLIENTS", "films"]})[1] == 409
 
 
+def test_rename_keeps_tracker_exclusions_in_preview_and_retries(redaction_config):
+    from src.torrent_clients.routing import retry_clients
+    from web_ui.config_store import _parse_config_source
+
+    config = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    config["TORRENT_ROUTING"] = {"enabled": True, "instances": {"qbittorrent": {"types": {"TV": {}}}}}
+    config["TRACKERS"]["FICT"]["client_to_skip"] = ["qui:7", "qbittorrent", "other"]
+    config["TRACKERS"].update(
+        SCALAR={"client_to_skip": "qbittorrent"},
+        TUPLE={"client_to_skip": ("qbittorrent", "other")},
+        SERIALIZED={"client_to_skip": "['other', 'qbittorrent']"},
+        UNRELATED={"client_to_skip": ["qbittorrent_backup"]},
+    )
+    redaction_config.write_text(f"config = {config!r}", encoding="utf-8")
+
+    rename = {"old_name": "qbittorrent", "new_name": "films"}
+    assert _call("/api/config_rename_torrent_client", config_routes.config_rename_torrent_client, rename)[1] == 200
+    saved = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    trackers = saved["TRACKERS"]
+    assert trackers["FICT"] == {**config["TRACKERS"]["FICT"], "client_to_skip": ["qui:7", "films", "other"]}
+    assert trackers["SCALAR"]["client_to_skip"] == "films"
+    assert trackers["TUPLE"]["client_to_skip"] == ("films", "other")
+    assert trackers["UNRELATED"] == config["TRACKERS"]["UNRELATED"]
+    assert retry_clients(saved, "UNRELATED") == ["films"]
+    for tracker in ("FICT", "SCALAR", "TUPLE", "SERIALIZED"):
+        assert retry_clients(saved, tracker) == []
+        sample = {"media": "TV", "tracker": tracker}
+        preview = {"action": "preview", "sample": sample, "instances": saved["TORRENT_ROUTING"]["instances"]}
+        data, status = _call("/api/config_routing", config_routes.config_routing, preview)
+        assert status == 400 and "excludes" in data["error"]
+
+
 @pytest.mark.parametrize("native", [False, True])
 def test_only_referenced_client_deletions_are_blocked(redaction_config, native):
     name = "qui:1" if native else "qbittorrent"
@@ -592,6 +624,53 @@ def test_preview_relative_path_and_stale_named_reference(redaction_config, tmp_p
     card["types"]["TV"]["qbit_tag"] = "changed"
     assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 400
     assert _call("/api/config_routing_save", config_routes.config_routing_save, {"enabled": False, "instances": {}})[1] == 200
+
+
+@pytest.mark.parametrize("method", ["hardlink", "symlink"])
+def test_preview_maps_the_tracker_link_directory_without_accessing_it(redaction_config, tmp_path, method):
+    from web_ui.config_store import _parse_config_source
+
+    config = _parse_config_source(redaction_config.read_text(encoding="utf-8"))
+    config["TRACKERS"]["FICT"]["link_dir_name"] = "films"
+    redaction_config.write_text(f"config = {config!r}", encoding="utf-8")
+    source = str(tmp_path / "Library" / "Item.mkv")
+    links = tmp_path / "Links"
+    rule = {"linking": method, "linked_folder": str(links), "local_path": str(links), "remote_path": "/uploads"}
+    cards = {"qbittorrent": {"types": {"MOVIE": rule}}}
+    sample = {"media": "MOVIE", "tracker": "FICT", "path": source}
+    preview = {"action": "preview", "sample": sample, "instances": cards}
+
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and result["path"] == "/uploads/films"
+    assert method in result["placement"].lower()
+    sample["tracker"] = "OTHER"
+    rule.update(local_path=[str(links), str(tmp_path)], remote_path=["/uploads", "/library"])
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and result["path"] == "/uploads/OTHER"
+    rule["linked_folder"] = [str(links), str(tmp_path / "Second")]
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and not result["path"] and method in result["placement"].lower()
+    assert not links.exists()
+
+
+@pytest.mark.usefixtures("redaction_config")
+def test_preview_defers_existing_copy_placement_and_describes_fallbacks():
+    rule = {"local_path": "/links", "remote_path": "/uploads", "match_existing_content": "require"}
+    cards = {"qbittorrent": {"types": {"TV": rule}}}
+    sample = {"media": "TV", "tracker": "FICT", "path": "/library/Show"}
+    preview = {"action": "preview", "sample": sample, "instances": cards}
+
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and not result["path"] and "requires a complete existing copy" in result["placement"].lower()
+    rule["match_existing_content"] = "prefer"
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and not result["path"] and "outside" in result["placement"]
+    rule.update(linking="hardlink", linked_folder="/links")
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 200 and result["path"] == "/uploads/FICT" and "prefer" in result["placement"].lower()
+    rule.update(linking="none", match_existing_content="off")
+    result, status = _call("/api/config_routing", config_routes.config_routing, preview)
+    assert status == 400 and "outside" in result["error"]
 
 
 def test_discovery_timeout_has_retry_message(redaction_config, monkeypatch):

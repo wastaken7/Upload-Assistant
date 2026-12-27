@@ -539,6 +539,7 @@
         labels[data.media] || data.media,
         title(data.client),
         status(data.client),
+        data.placement,
         data.path,
         data.category && "Category " + data.category,
         data.tags && "Tags " + data.tags,

@@ -419,9 +419,15 @@ test("a held upload retries only the chosen trackers with an optional explicit c
       currentTarget: { client },
     });
   }
+  const plain = render(1, ["A"], "Retry", "Retry A", []);
+  await plain.props.onSubmit({
+    preventDefault() {},
+    currentTarget: { client: null },
+  });
   const base = { session_id: "held", item: 1, trackers: ["A"] };
   assert.deepEqual(requests, [
     ["/api/session_retry", { ...base, client: "qui:7" }],
+    ["/api/session_retry", { ...base, client: "" }],
     ["/api/session_retry", base],
   ]);
 });

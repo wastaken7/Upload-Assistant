@@ -5,9 +5,60 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import qbittorrentapi
+import requests
 
 from src.torrent_clients.qbit_protocol import qbit_hashes
-from src.torrent_clients.qbittorrent import QbittorrentClientMixin, _ProxyResponseError, _RetryableProxyResponseError
+from src.torrent_clients.qbittorrent import QbitAccess, QbittorrentClientMixin, _ProxyResponseError, _RetryableProxyResponseError
+from src.torrent_clients.qui import RouteHold
+from src.torrent_clients.routed_qbit import Target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("action", "version"), [("resume", "2.10.0"), ("start", "2.11.0"), ("recheck", "2.11.0"), ("setSuperSeeding", "2.11.0")])
+@pytest.mark.parametrize(
+    ("status", "body", "accepted"),
+    [
+        (200, b"", True),
+        (200, b"Ok.", True),
+        (200, b'{"success_count":1}', True),
+        (200, b'{"success_count":0,"pending_count":1}', True),
+        (200, b"Fails.", False),
+        (200, b"<html>Login</html>", False),
+        (200, b'{"success":false}', False),
+        (200, b"{}", False),
+        (302, b"", False),
+        (403, b"", False),
+    ],
+)
+async def test_direct_actions_check_http_response(action, version, status, body, accepted):
+    direct = qbittorrentapi.Client(host="https://direct.invalid/base", api_key="fictional", FORCE_SCHEME_FROM_HOST=True)
+    target = Target("named", QbittorrentClientMixin(), access=QbitAccess({}, qbt_client=direct))
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    with (
+        patch.object(direct, "app_web_api_version", return_value=version),
+        patch.object(requests.adapters.HTTPAdapter, "send", return_value=response) as send,
+        patch("asyncio.sleep"),
+    ):
+        attempt = target.action("a" * 40, recheck=action == "recheck", super_seed=action == "setSuperSeeding")
+        if accepted:
+            await attempt
+        else:
+            with pytest.raises(RouteHold, match="action failed"):
+                await attempt
+    request = send.call_args.args[0]
+    assert request.url == f"https://direct.invalid/base/api/v2/torrents/{action}"  # noqa: S101
+    assert "hashes=" + "a" * 40 in request.body  # noqa: S101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["{}", '{"success":"false"}', '{"message":"unavailable"}'])
+async def test_proxy_action_rejects_unconfirmed_json(body):
+    session = FakeProxySession([httpx.Response(200, text=body)], [])
+    target = Target("proxy", QbittorrentClientMixin(), access=QbitAccess({}, "https://proxy.invalid", session))
+    with pytest.raises(RouteHold, match="action failed"):
+        await target.action("a" * 40)
 
 
 class FakeProxySession:

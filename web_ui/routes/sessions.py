@@ -734,19 +734,21 @@ def retry_session_trackers():
     session_id = str(data.get("session_id", "")).strip()
     item = data.get("item", 1)
     client = data.get("client")
+    # An explicit Automatic selection drops the old --client. A retry without
+    # a routing selector keeps its original client arguments.
     if client is not None:
-        names = Meta(client=client).requested_clients() if isinstance(client, str) else None
+        names = (Meta(client=client).requested_clients() or []) if isinstance(client, str) else []
         try:
-            if not names or any(n.startswith("-") or not n.isprintable() for n in names):
+            if (not names and client != "") or any(n.startswith("-") or not n.isprintable() for n in names):
                 raise ValueError
             named = {n for n in names if not n.startswith("qui:")}
             if named and not named.issubset(config_store.configured_client_names()):
                 raise ValueError
-            if len(named) != len(names):
+            if client == "" or len(named) != len(names):
                 config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
                 routing = config.get("TORRENT_ROUTING")
-                if not isinstance(routing, dict) or routing.get("enabled") is not True:
-                    raise ValueError
+                if not _is_str_dict(routing) or routing.get("enabled") is not True:
+                    return jsonify({"error": "Automatic routing is disabled. Select a named client.", "success": False}), 400
                 for name in names:
                     if name.startswith("qui:"):
                         torrent_endpoint(name)

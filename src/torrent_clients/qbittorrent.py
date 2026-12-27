@@ -18,6 +18,7 @@ from typing import Any, TypedDict, TypeIs, cast
 
 import httpx
 import qbittorrentapi
+import requests
 from torf import TorfError, Torrent
 
 from src.cogs.redaction import Redaction
@@ -32,7 +33,7 @@ from src.torrent_clients.existing_content import (
     torrent_file_entries,
 )
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, tracker_directory
-from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_failed, add_outcome, qbit_hashes
+from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_failed, add_outcome, qbit_dump, qbit_hashes
 from src.torrent_folder import wrapped_release_file
 from src.torrentcreate import TorrentCreator
 
@@ -79,6 +80,13 @@ class _ProxyResponseError(Exception):
 
 class _ProxyAddError(_ProxyResponseError):
     """The proxy returned an add result. Never replay it through the WebUI."""
+
+
+def _check_action_response(response: requests.Response, **_kwargs: Any) -> None:
+    # The library discards action response bodies. Leave HTTP errors to its
+    # normal reauthentication and retry handling.
+    if response.status_code < 400 and (response.status_code not in (200, 204) or add_failed(response.text)):
+        raise qbittorrentapi.APIError("qBittorrent did not confirm the action.")
 
 
 @dataclass
@@ -537,12 +545,13 @@ class QbittorrentClientMixin:
                     raise _ProxyResponseError("qBittorrent rejected the action.")
             elif access.qbt_client:
                 client = access.qbt_client
+                options: dict[str, Any] = {"allow_redirects": False, "hooks": {"response": _check_action_response}}
                 if action == "start":
-                    await asyncio.to_thread(client.torrents_resume, infohash)
+                    await asyncio.to_thread(client.torrents_resume, infohash, requests_args=options)
                 elif action == "recheck":
-                    await asyncio.to_thread(client.torrents_recheck, torrent_hashes=infohash)
+                    await asyncio.to_thread(client.torrents_recheck, torrent_hashes=infohash, requests_args=options)
                 elif action == "setSuperSeeding":
-                    await asyncio.to_thread(client.torrents_set_super_seeding, torrent_hashes=infohash)
+                    await asyncio.to_thread(client.torrents_set_super_seeding, torrent_hashes=infohash, requests_args=options)
             else:
                 raise _ProxyResponseError("Client unavailable.")
 
@@ -1303,7 +1312,7 @@ class QbittorrentClientMixin:
         logger.debug(f"[bold yellow]qBittorrent save path: {save_path}")
 
         try:
-            submission = QbitAdd(await asyncio.to_thread(torrent.dump), save_path, content_layout, qbt_category, tag, cross, True, auto_management)
+            submission = QbitAdd(await asyncio.to_thread(qbit_dump, torrent), save_path, content_layout, qbt_category, tag, cross, True, auto_management)
             if access.proxy_url:
                 if qbt_session is None:
                     raise RuntimeError("qbt_session cannot be None")

@@ -263,6 +263,24 @@ test("verified cross-seeds default to stopped and support inherited and explicit
   assert.deepEqual(card.types.MOVIE, {});
 });
 
+test("preview explains conditional placement before the mapped directory", async () => {
+  const { root } = await render(
+    {},
+    {
+      preview: Response.json({
+        success: true,
+        media: "TV",
+        client: "direct",
+        placement:
+          "Prefer a complete existing copy. Fallback hardlink directory",
+        path: "/uploads/FICT",
+      }),
+    },
+  );
+  await click(root, "Preview route");
+  assert.match(text(root), /existing copy.*hardlink.*\/uploads\/FICT/);
+});
+
 test("cross-seed preview shows the effective start policy", async () => {
   const reply = {};
   const { root } = await render({}, reply);
@@ -353,6 +371,7 @@ function callbacks(routing, overrides = {}) {
       context,
     );
   };
+  context.replaceClientNameInValue = handler("replaceClientNameInValue");
   context.pendingChangeCount = handler("pendingChangeCount");
   return {
     count: context.pendingChangeCount,
@@ -474,6 +493,36 @@ test("a committed rename refreshes the cards even when a later update fails", as
   assert.equal(messages.at(-1), "mock write failed");
   assert.match(text(root), /renamed/);
   assert.doesNotMatch(text(root), /direct Named client/);
+});
+
+test("pending tracker exclusions follow client renames in the save batch", async () => {
+  const { model } = await render();
+  const pending = [
+    { path: ["TRACKERS", "ONE", "client_to_skip"], value: "direct" },
+    {
+      path: ["TRACKERS", "TWO", "client_to_skip"],
+      value: '["other","direct","qui:7"]',
+    },
+    { path: ["TRACKERS", "ONE", "label"], value: "direct" },
+  ];
+  let updates;
+  const page = callbacks(model(), {
+    pendingRenamedTorrentClients: new Map([["direct", "films"]]),
+    pendingChanges: new Map(pending.map((item) => [item.path.join("/"), item])),
+    sections: [],
+    API_BASE: "/api",
+    loadConfigOptions: async () => {},
+    apiFetch: async (url, { body }) => {
+      if (url === "/api/config_update") updates = JSON.parse(body).updates;
+      return Response.json({ success: true });
+    },
+  });
+  await act(async () => page.save());
+  assert.deepEqual(
+    updates.map((item) => item.value),
+    ["films", ["other", "films", "qui:7"], "direct"],
+  );
+  assert.equal(pending[0].value, "direct");
 });
 
 test("a failed discovery cannot carry a typed key to a new CA", async () => {

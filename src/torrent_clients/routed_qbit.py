@@ -9,7 +9,7 @@ import httpx
 import requests
 from torf import Torrent
 
-from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_outcome, qbit_hashes
+from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_outcome, qbit_dump, qbit_hashes
 from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold, torrent_endpoint
 
@@ -81,7 +81,7 @@ class Target:
             raise RouteHold("Could not verify the client recheck queue.")
         return bool(rows)
 
-    async def files(self, infohash: str) -> list[dict[str, Any]]:
+    async def files(self, infohash: str, *, expected_pieces: int | None = None) -> list[dict[str, Any]]:
         if not re.fullmatch(r"[\da-fA-F]{40}|[\da-fA-F]{64}", infohash):
             raise RouteHold("Invalid torrent hash in inventory.")
         if self.native:
@@ -92,13 +92,41 @@ class Target:
             )
         else:
             raise RouteHold("Destination unavailable.")
-        if not isinstance(files, list) or not files:
+        if not isinstance(files, list) or not files or any(not isinstance(f, dict) for f in cast(list[object], files)):
             raise RouteHold("Client could not confirm torrent files.")
-        return cast(list[dict[str, Any]], files)
+        entries = cast(list[dict[str, Any]], files)
+        if self.access and self.access.session and any(f.get("progress") != 1 for f in entries):
+            # Qui's proxy can cache the stopped add's initial zeroes after a
+            # successful recheck. Its pieceStates route reads qBittorrent live.
+            # Keep the original names and sizes for the exact layout check.
+            last = -1
+            for entry in entries:
+                progress = entry.get("progress")
+                span = entry.get("piece_range")
+                if isinstance(progress, bool) or not isinstance(progress, int | float) or not 0 <= progress <= 1:
+                    raise RouteHold("Invalid file progress from the proxy.")
+                if not isinstance(span, list) or len(span) != 2 or type(span[0]) is not int or type(span[1]) is not int or not 0 <= span[0] <= span[1]:
+                    raise RouteHold("Invalid file piece range from the proxy.")
+                last = max(last, span[1])
+            if expected_pieces is not None and last + 1 != expected_pieces:
+                raise RouteHold("Client piece count differs from the verified payload.")
+            pieces = await self.clients._qbit_read(
+                self.access, "/api/v2/torrents/pieceStates", {"hash": infohash}, lambda qbt: qbt.torrents_piece_states(torrent_hash=infohash), "verify torrent pieces"
+            )
+            if not isinstance(pieces, list) or len(pieces) != last + 1 or any(type(p) is not int or p not in (0, 1, 2) for p in cast(list[object], pieces)):
+                raise RouteHold("Proxy returned invalid piece states.")
+            if expected_pieces is not None and any(p != 2 for p in cast(list[int], pieces)):
+                raise RouteHold("Proxy could not confirm all torrent pieces.")
+            # An existing pack can own a complete subset even when other
+            # files were skipped. Require all pieces for a new submission.
+            for entry in entries:
+                start, end = entry["piece_range"]
+                entry["progress"] = int(all(p == 2 for p in cast(list[int], pieces)[start : end + 1]))
+        return entries
 
     async def add(self, torrent: Torrent, save: str, layout: str, category: str | None, tags: str | None, *, verified: bool = False) -> None:
         hashes = qbit_hashes(torrent)
-        submission = QbitAdd(await asyncio.to_thread(torrent.dump), save, layout, category, tags, True, verified)
+        submission = QbitAdd(await asyncio.to_thread(qbit_dump, torrent), save, layout, category, tags, True, verified)
         data = submission.form()
         data["useDownloadPath"] = "false"
         if self.native:

@@ -11350,7 +11350,7 @@ function AudionutsUAGUI() {
       onSubmit={(event) => {
         event.preventDefault();
         const client = new FormData(event.currentTarget).get("client");
-        return retryFailedTrackers(item, trackers, client || undefined);
+        return retryFailedTrackers(item, trackers, client ?? undefined);
       }}
     >
       {clients?.length > 0 && (

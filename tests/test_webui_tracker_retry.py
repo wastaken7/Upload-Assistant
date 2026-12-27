@@ -521,6 +521,23 @@ def test_retry_replace_client_still_requires_failed_tracker(harness, monkeypatch
     assert launches[-1][0][3:] == [release, "--debug", "--client", selection, "--trackers", "FAKE", "--trackers-pass", "1"]
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+def test_retry_automatic_clears_prior_client_only_when_selected(harness, monkeypatch, automatic):
+    release, launches, finished_run = harness
+    finished_run("reroute", "--client qui:7 --debug", ("FAKE", "failed"), ("OTHER", "success"))
+    app = server.app.test_client()
+    data = {"session_id": "reroute", "trackers": ["FAKE"]}
+    if automatic:
+        data["client"] = ""
+        monkeypatch.setattr("web_ui.config_store._load_config_from_file", lambda _: {"TORRENT_ROUTING": {"enabled": False}})
+        assert app.post("/api/session_retry", json=data).status_code == 400
+        monkeypatch.setattr("web_ui.config_store._load_config_from_file", lambda _: {"TORRENT_ROUTING": {"enabled": True}})
+        assert app.post("/api/session_retry", json={**data, "trackers": ["OTHER"]}).status_code == 400
+    assert app.post("/api/session_retry", json=data).status_code == 200
+    initial = [] if automatic else ["--client", "qui:7"]
+    assert launches[-1][0][3:] == [release, *initial, "--debug", "--trackers", "FAKE", "--trackers-pass", "1"]
+
+
 def test_retry_accepts_example_client_referenced_only_in_routing(harness, tmp_path, monkeypatch) -> None:
     example = {
         "DEFAULT": {"default_torrent_client": "none"},

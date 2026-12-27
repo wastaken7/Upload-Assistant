@@ -11,6 +11,8 @@ from typing import Any, cast
 from src.args import tracker_cli_aliases
 from src.config_sync import ConfigSyncError, ConfigWriteConflictError, config_write_lock, replace_config_source
 from src.meta import Meta
+from src.torrent_clients.existing_content import existing_content_mode
+from src.torrent_clients.path_utils import coerce_str_list, tracker_directory
 from src.torrent_clients.qbittorrent import qbit_labels
 from src.torrent_clients.qui import Qui, RouteHold
 from src.torrent_clients.routing import MEDIA_TYPES, Source, mapped, options, route, sample_path, validate_settings
@@ -238,6 +240,35 @@ async def _discover_qui(draft: dict[str, Any]) -> dict[str, Any]:
         return {"version": version, "instances": instances}
 
 
+def _preview_placement(client: dict[str, Any], path: str, tracker: str, folder: str) -> tuple[str, str]:
+    """Mirror placement precedence without inspecting disks or client inventories."""
+    mode = existing_content_mode(client)
+    if mode == "require":
+        return "", "Requires a complete existing copy. Its location is checked before adding."
+    prefer = mode == "prefer"
+    method = client.get("linking")
+    try:
+        if method in ("hardlink", "symlink"):
+            roots = coerce_str_list(client.get("linked_folder"))
+            if not roots:
+                raise RouteHold("Configure a link directory for this route.")
+            if len(roots) > 1 or not tracker:
+                prefix = "Prefer a complete existing copy. Otherwise " if prefer else ""
+                return "", f"{prefix}UA selects a {method} directory at upload time."
+            try:
+                directory = tracker_directory(roots[0], folder, tracker)
+            except ValueError:
+                raise RouteHold("Invalid tracker link directory.") from None
+            label = f"Prefer a complete existing copy. Fallback {method} directory" if prefer else f"{method.capitalize()} directory"
+            return mapped(directory, client), label
+        label = "Prefer a complete existing copy. Otherwise seed in place." if prefer else ""
+        return mapped(path, client) if path else "", label
+    except RouteHold as error:
+        if prefer:
+            return "", f"Requires a complete existing copy for this sample. {error}"
+        raise
+
+
 @bp.route("/api/config_routing", methods=["POST"])
 @limiter.limit(lambda: "30 per hour" if _request_json_dict().get("action") == "discover" else "120 per hour", key_func=_rate_limit_key_func)
 def config_routing():
@@ -298,7 +329,9 @@ def config_routing():
         name, media = route(config, sample["media"], sample.get("anime", False), path, tracker, cross, sources)
         client = options(config, name, media)
         category, tags = qbit_labels(client, Meta(), tracker, cross)
-        preview: dict[str, Any] = {"success": True, "client": name, "media": media, "path": mapped(path, client) if path else "", "category": category, "tags": tags}
+        folder = config.get("TRACKERS", {}).get(tracker, {}).get("link_dir_name") or ""
+        destination, placement = _preview_placement(client, path, tracker, folder)
+        preview: dict[str, Any] = {"success": True, "client": name, "media": media, "path": destination, "placement": placement, "category": category, "tags": tags}
         if cross:
             preview["start_cross_seeds"] = client.get("start_cross_seeds", False)
         return jsonify(preview)
@@ -577,7 +610,7 @@ def config_add_torrent_client():
 @bp.route("/api/config_rename_torrent_client", methods=["POST"])
 @_config_write_route
 def config_rename_torrent_client():
-    """Rename a torrent-client block and its DEFAULT client references."""
+    """Rename a client, its routing card, defaults and tracker exclusions together."""
     data = _request_json_dict()
     old_name = str(data.get("old_name", "")).strip()
     new_name = str(data.get("new_name", "")).strip()
@@ -650,6 +683,22 @@ def config_rename_torrent_client():
             if next_value != current_value:
                 updated = _replace_config_value_in_source(updated, ["DEFAULT", key], _python_literal(next_value))
                 updated_references.append(key)
+
+        # Otherwise the renamed card can silently route to an excluded client.
+        for tracker, settings in (_as_dict(user_config.get("TRACKERS")) or {}).items():
+            excluded = (_as_dict(settings) or {}).get("client_to_skip")
+            names = coerce_str_list(excluded)
+            if actual_old_name not in names:
+                continue
+            if isinstance(excluded, str) and excluded.strip() == actual_old_name:
+                replacement: object = new_name
+            else:
+                entries = excluded if flask_compat_mod._is_obj_sequence(excluded) else names
+                renamed = [new_name if entry == actual_old_name else entry for entry in entries]
+                replacement = tuple(renamed) if isinstance(excluded, tuple) else renamed
+            path = ["TRACKERS", tracker, "client_to_skip"]
+            updated = _replace_config_value_in_source(updated, path, _python_literal(replacement))
+            updated_references.append(".".join(path))
 
         replace_config_source(config_path, updated, original_bytes)
         try:

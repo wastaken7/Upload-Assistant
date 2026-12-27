@@ -83,20 +83,33 @@ class Payload:
             files.append((local, name, size))
         return cls(root, files, multi)
 
-    def placement(self, client: dict[str, Any]) -> tuple[str, str]:
+    def placement(self, client: dict[str, Any], link_dir: Path | None = None) -> tuple[str, str]:
+        """Find one client layout that honors the most specific mapping of every file."""
         first, name, _ = self.files[0]
         if not self.multi:
-            if first.name != name:
+            if link_dir is None and first.name != name:
                 raise RouteHold("A renamed file requires an explicit link policy.")
-            return mapped(first.parent, client), "Original"
-        if any(src.relative_to(self.root).as_posix() != relative.split("/", 1)[1] for src, relative, _ in self.files):
-            raise RouteHold("Renamed files require an explicit link policy.")
-        if self.root.name == name.split("/")[0] and client.get("content_layout") != "NoSubfolder":
+            root = link_dir or first.parent
+        else:
+            root = link_dir / name.split("/", 1)[0] if link_dir else self.root
+        remote = mapped(root, client)
+        for src, relative, _ in self.files:
+            suffix = relative.split("/", 1)[1] if self.multi else relative
+            local = link_dir / relative if link_dir else src
+            if local.relative_to(root).as_posix() != suffix:
+                raise RouteHold("Renamed files require an explicit link policy.")
+            if clean(mapped(local, client)) != clean(join_client_path(remote, suffix)):
+                raise RouteHold("Storage mappings do not place all files under one client save path.")
+        if not self.multi:
+            return remote, "Original"
+        if root.name == name.split("/", 1)[0] and client.get("content_layout") != "NoSubfolder":
             try:
-                return mapped(self.root.parent, client), "Original"
+                parent = mapped(root.parent, client)
+                if clean(join_client_path(parent, root.name)) == clean(remote):
+                    return parent, "Original"
             except OutsideMapping:
                 pass
-        return mapped(self.root, client), "NoSubfolder"
+        return remote, "NoSubfolder"
 
     def paths(self, client: dict[str, Any]) -> dict[str, int]:
         return {clean(mapped(local, client)): size for local, _, size in self.files}
@@ -248,7 +261,7 @@ async def verify_add(
                     saw_checking = True
                     deadline = elapsed + window
             elif complete(row):
-                if not matches_manifest(torrent, layout, await target.files(hashes.id)):
+                if not matches_manifest(torrent, layout, await target.files(hashes.id, expected_pieces=torrent.pieces)):
                     raise RouteHold("Actual client layout differs from the verified payload.")
                 latest = await target.inventory(hashes)
                 if not latest or not manual_placement(latest[0], save) or not complete(latest[0]):

@@ -468,15 +468,24 @@ async def process_trackers(
 
     routing = config.get("TORRENT_ROUTING", {})
     automatic = not _is_str_dict(routing) or routing.get("enabled", False)
-    # A prepared release with saved routing cannot silently fall back to legacy injection.
-    if not (meta.debug or meta.no_seed or meta.client_disabled()) and (automatic or snapshot(meta).is_file()):
+    requested = meta.requested_clients() or []
+    # Explicit native IDs have no legacy destination, even on a first run without a saved route.
+    native_requested = any(name.startswith("qui:") for name in requested)
+    if not (meta.debug or meta.no_seed or meta.client_disabled()) and (automatic or native_requested or snapshot(meta).is_file()):
         pending = [name for name in torrent_targets if meta.tracker_status.get(name, {}).get("upload") and not getattr(tracker_class_map.get(name), "is_usenet", False)]
         if pending:
-            if requested := meta.requested_clients():
+            if requested:
                 held: dict[str, str] = {}
+                configured = config.get("TORRENT_CLIENTS")
                 for name in requested:
                     if name.startswith("qui:") or named_qbit(config, name):
                         held.update(await preflight_uploads(client, meta, pending, name))
+                    else:
+                        # Only configured non-qBittorrent clients can bypass routed preflight.
+                        entry = configured.get(name) if _is_str_dict(configured) else None
+                        if not _is_str_dict(entry) or not entry.get("torrent_client"):
+                            held = dict.fromkeys(pending, "A selected torrent client is missing. Select a configured client.")
+                            break
             elif automatic:
                 held = await preflight_uploads(client, meta, pending)
             else:

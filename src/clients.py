@@ -12,7 +12,7 @@ import defusedxml.xmlrpc
 import httpx
 import qbittorrentapi
 from rich.markup import escape
-from torf import Torrent
+from torf import TorfError, Torrent
 
 from src import webui_events
 from src.console import logger
@@ -23,7 +23,7 @@ from src.torrent_clients.injection import inject, snapshot
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, single_file_content_path
 from src.torrent_clients.qbittorrent import QbitAccess, qui_request
 from src.torrent_clients.qui import RouteHold
-from src.torrent_clients.routing import named_qbit
+from src.torrent_clients.routing import client_label, named_qbit
 from src.torrent_manifest import TorrentManifest
 from src.torrent_policy import HDBITS_POLICY, PIECE_SIZE_MAX, PIECE_SIZE_MIN, TorrentStats, generic_reuse_allowed
 from src.torrentcreate import DISC_EXCLUDE_GLOBS, SUBTITLE_EXTENSIONS, TorrentCreator
@@ -151,18 +151,13 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
             logger.info("[bold red]--no-seed was passed, so the torrent will not be added to the client")
             logger.info("[bold yellow]Add torrent manually to the client")
             return False
-        if Path(torrent_path).exists():
-            torrent = await asyncio.to_thread(Torrent.read, torrent_path)
-        else:
-            logger.info(f"[bold red]Torrent file {torrent_path} does not exist, cannot add to client")
-            return False
 
         inject_clients: list[str] = []
         requested_clients = meta.requested_clients()
         routing = self.config.get("TORRENT_ROUTING", {})
         if meta.client_disabled():
             return False
-        if not isinstance(routing, dict):
+        if not _is_str_dict(routing):
             webui_events.routing_hold(tracker, "automatic", "Invalid routing settings.")
             logger.info("[yellow]Torrent injection held. Invalid routing settings.")
             return False
@@ -202,12 +197,23 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
             logger.debug("[cyan]DEBUG: No clients configured for injecting[/cyan]")
             return False
 
+        routed_clients = [name for name in inject_clients if automatic and (not requested_clients or name.startswith("qui:") or named_qbit(self.config, name))]
+        try:
+            torrent = await asyncio.to_thread(Torrent.read, torrent_path)
+        except OSError, TorfError, TypeError, ValueError, OverflowError:
+            # A tracker can accept the upload but return an unreadable file after preflight.
+            reason = "The tracker torrent file is missing or invalid. Check the file before adding it manually."
+            for name in routed_clients:
+                webui_events.routing_hold(tracker, client_label(name), reason)
+            logger.info(f"[yellow]{tracker}: injection held. {reason}")
+            return False
+
         logger.debug(f"[cyan]DEBUG: Clients to inject into: {inject_clients}[/cyan]")
 
         clients_config = self.config.get("TORRENT_CLIENTS", {})
         added_to_a_client = False
         for client_name in inject_clients:
-            if automatic and (not requested_clients or client_name.startswith("qui:") or named_qbit(self.config, client_name)):
+            if client_name in routed_clients:
                 await self.inject_delay(meta, tracker, client_name)
                 started = time.monotonic()
                 outcome = "error"

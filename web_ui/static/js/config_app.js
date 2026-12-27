@@ -11967,11 +11967,15 @@ function ConfigApp() {
       // action uses one update request, regardless of the number of fields.
       await window.UAConfigSave.saveUpdates(apiFetch, API_BASE, [
         ...toCreate.map((path) => ({ path, value: "{}" })),
-        ...pending.map((update) => ({
-          path: update.path,
-          value: update.value,
-          remove: Boolean(update.removeKey),
-        })),
+        ...pending.map(({ path, value, removeKey }) => {
+          // A pending edit must not put an old client name back after rename.
+          if (path[0] === "TRACKERS" && path[2] === "client_to_skip") {
+            for (const [oldName, newName] of pendingRenamedTorrentClients) {
+              value = replaceClientNameInValue(value, oldName, newName);
+            }
+          }
+          return { path, value, remove: Boolean(removeKey) };
+        }),
       ]);
       clientsChanged ||= pending.some(
         (change) => change.path[0] === "TORRENT_CLIENTS",

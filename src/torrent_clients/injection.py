@@ -85,6 +85,26 @@ def check_reservation(state: dict[str, Any], name: str) -> None:
         raise RouteHold("This release is reserved for a different automatic destination.")
 
 
+def submission_key(state: dict[str, Any], base: str, decision: dict[str, str], requested: str | None) -> str:
+    """Reconcile a pending add even if the retry switched selection modes."""
+    name = decision["client"]
+    manual = f"{base}/{name}"
+    match = None
+    for key in state.get("intents", {}):
+        saved = state["routes"].get(key)
+        if not saved:
+            raise RouteHold("Cannot verify the saved add destination.")
+        if saved["client"] != name:
+            continue
+        if key in (base, manual):
+            if saved != decision or match is not None:
+                raise RouteHold("A pending add changed destination or payload. Check the client before retrying.")
+            match = key
+        elif saved["hash"] == decision["hash"]:
+            raise RouteHold("This hash has another pending add on the selected client.")
+    return match or (manual if requested else base)
+
+
 def update_snapshot(meta: Meta, policy: str | None, change: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Short cross-process transaction. Never wait on the network under this lock."""
     path = snapshot(meta)
@@ -280,13 +300,10 @@ async def inspect_targets(
             # single mapping. The exact-hash proof is revalidated before reuse.
             # Injection always reads competing owners afresh, even after preflight.
             full = (need_sources and target.name != preferred) or len(mappings) > 1
-            # Native discovery already checked reachability. Opening a named proxy
-            # only constructed an HTTP session, so probe it with the prepared ID.
+            # Qui's instance status can be cached even when torrent reads are
+            # denied. Probe the prepared ID on every transport before posting.
             if preflight and not mappings and not match_existing:
                 full = False
-            if preflight and not full and target.native:
-                inventory[target.name] = []
-                return
             probe = next(iter(mappings)) if full and not match_existing and len(mappings) == 1 and (preferred or preflight) else ""
             rows = inventory[target.name] = await target.inventory("" if full else qbit_hashes(torrent), owner_path=probe)
             if full:
@@ -355,13 +372,11 @@ async def plan_placement(
         save, layout = placement
     elif mode == "require":
         raise RouteHold("Client requires a complete existing copy.")
-    elif client.get("linking") in ("hardlink", "symlink"):
-        folder = target.clients.config.get("TRACKERS", {}).get(tracker, {}).get("link_dir_name")
-        dest = await asyncio.to_thread(payload.link_directory, client, tracker, folder or "")
-        layout = "NoSubfolder" if payload.multi and client.get("content_layout") == "NoSubfolder" else "Original"
-        save = mapped(dest / str(torrent.name) if layout == "NoSubfolder" else dest, client)
     else:
-        save, layout = payload.placement(client)
+        if client.get("linking") in ("hardlink", "symlink"):
+            folder = target.clients.config.get("TRACKERS", {}).get(tracker, {}).get("link_dir_name")
+            dest = await asyncio.to_thread(payload.link_directory, client, tracker, folder or "")
+        save, layout = await asyncio.to_thread(payload.placement, client, dest)
     return save, layout, dest, placement is not None
 
 
@@ -478,18 +493,15 @@ async def inject(
         client = options(config, name, media)
         existing = next((r for r in rows if hashes.matches(r)), None)
         save, layout, dest, reuse = await plan_placement(target, client, rows, payload, torrent, tracker)
-        key = f"{tracker}/{'cross' if cross else 'normal'}"
+        base = f"{tracker}/{'cross' if cross else 'normal'}"
         decision = {"client": name, "endpoint": endpoint_id(config, name), "media": media, "path": save, "layout": layout, "hash": hashes.id}
-        # An explicit retry of the very same automatic submission must reconcile
-        # its journal entry, not create a second one under the manual client key.
-        if requested and not (state["routes"].get(key) == decision and key in state.get("intents", {})):
-            key += f"/{name}"
+        if not requested:
+            check_reservation(state, name)
+        key = submission_key(state, base, decision, requested)
         previous = state["routes"].get(key)
         if previous and previous != decision:
             raise RouteHold("Saved destination or payload changed. Select a client explicitly.")
         pending = state.get("intents", {}).get(key)
-        if pending and previous != decision:
-            raise RouteHold("Cannot verify the saved add destination.")
 
         def finish(data: dict[str, Any], *, rejected: bool = False) -> None:
             data["intents"].pop(key, None)
@@ -543,7 +555,7 @@ async def inject(
                 # the same transaction as the intent, even across tracker hashes.
                 if not requested:
                     check_reservation(data, name)
-                if data["routes"].setdefault(key, decision) != decision:
+                if submission_key(data, base, decision, requested) != key or data["routes"].setdefault(key, decision) != decision:
                     raise RouteHold("Saved destination changed during this job.")
                 data.setdefault("intents", {})[key] = {"at": int(time.time())}
 

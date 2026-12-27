@@ -13,6 +13,28 @@ if TYPE_CHECKING:
     from torf import Torrent
 
 
+_bencode: Callable[[object], bytes] = cast(Any, bencodepy).encode
+
+
+def _hybrid_metainfo(torrent: Torrent) -> dict[bytes, Any]:
+    # torf.convert() requires text keys, but BEP 52 piece layers are keyed by
+    # binary Merkle roots. Let bencodepy encode that one field losslessly.
+    if "piece layers" not in torrent.metainfo:
+        return torrent.convert()
+    copy = torrent.copy()
+    layers = cast(dict[str, Any], copy.metainfo).pop("piece layers")
+    encoded = copy.convert()
+    encoded[b"piece layers"] = layers
+    return encoded
+
+
+def qbit_dump(torrent: Torrent) -> bytes:
+    if "piece layers" not in torrent.metainfo or torrent.metainfo["info"].get("meta version") != 2:
+        return torrent.dump()
+    torrent.validate()
+    return _bencode(_hybrid_metainfo(torrent))
+
+
 @dataclass(frozen=True)
 class QbitHashes:
     id: str
@@ -41,9 +63,7 @@ def qbit_hashes(torrent: Torrent | str | QbitHashes) -> QbitHashes:
     v1 = torrent.infohash.lower()
     info = torrent.metainfo["info"]
     if info.get("meta version") == 2 or "file tree" in info:
-        # convert() uses the same canonical key ordering and encoding as torf.dump().
-        bencode: Callable[[object], bytes] = cast(Any, bencodepy).encode
-        v2 = hashlib.sha256(bencode(torrent.convert()[b"info"])).hexdigest()
+        v2 = hashlib.sha256(_bencode(_hybrid_metainfo(torrent)[b"info"])).hexdigest()
         return QbitHashes(v2[:40], frozenset({v2[:40], v2, v1}))
     return QbitHashes(v1, frozenset({v1}))
 
@@ -67,6 +87,11 @@ def _add_body(result: object) -> Mapping[str, Any] | None:
 
 
 _COUNTS = ("successCount", "success_count", "added")
+_PENDING_COUNTS = ("pending", "pendingCount", "pending_count")
+
+
+def _positive_count(data: Mapping[str, Any], keys: tuple[str, ...]) -> bool:
+    return any(type(data.get(k)) is int and data[k] > 0 for k in keys)
 
 
 def _rejected(data: Mapping[str, Any]) -> bool:
@@ -74,8 +99,7 @@ def _rejected(data: Mapping[str, Any]) -> bool:
         return True
     if any(value for key, value in data.items() if key.startswith("failed")):
         return True
-    pending = any(type(data.get(k)) is int and data[k] > 0 for k in ("pending", "pendingCount", "pending_count"))
-    return not pending and any(data.get(key) == 0 for key in _COUNTS)
+    return not _positive_count(data, _PENDING_COUNTS) and any(data.get(key) == 0 for key in _COUNTS)
 
 
 def add_failed(result: object) -> bool:
@@ -83,7 +107,7 @@ def add_failed(result: object) -> bool:
     if isinstance(result, str) and not result.strip():
         return False
     data = _add_body(result)
-    return data is None or _rejected(data)
+    return data is None or _rejected(data) or (data.get("success") is not True and not _positive_count(data, _COUNTS + _PENDING_COUNTS))
 
 
 def add_outcome(result: object, hashes: QbitHashes | None) -> AddOutcome:
@@ -100,6 +124,6 @@ def add_outcome(result: object, hashes: QbitHashes | None) -> AddOutcome:
                 ids = [ids]
             if hashes is None or not isinstance(ids, list) or not any(isinstance(value, str) and value.lower() in hashes.values for value in cast(list[object], ids)):
                 return AddOutcome.UNKNOWN
-    if data.get("success") is True or any(type(data.get(k)) is int and data[k] > 0 for k in _COUNTS):
+    if data.get("success") is True or _positive_count(data, _COUNTS):
         return AddOutcome.ACCEPTED
     return AddOutcome.UNKNOWN
