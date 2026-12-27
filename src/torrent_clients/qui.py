@@ -15,6 +15,8 @@ from weakref import ref
 
 import httpx
 
+from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_outcome
+
 
 class RouteHold(Exception):  # noqa: N818
     """A safe, user-visible reason to leave an injection pending."""
@@ -267,13 +269,19 @@ class Qui:
     async def export(self, root: str, infohash: str) -> bytes:
         return (await self.request(f"{root}/{infohash}/export")).content
 
-    async def add(self, root: str, data: dict[str, str], files: dict[str, Any]) -> None:
+    async def add(self, root: str, data: dict[str, str], files: dict[str, Any], *, hashes: QbitHashes | None = None) -> None:
         result = await self.request(root, data=data, files=files)
         try:
             body = _json(result)
         except RouteHold:
             raise AmbiguousAdd("Invalid Qui add response. Verify the torrent by hash.") from None
-        if result.status_code != 201 or not isinstance(body, dict) or type(body.get("added")) is not int or body["added"] != 1 or body.get("failed") or body.get("error"):
+        if (
+            result.status_code != 201
+            or not isinstance(body, dict)
+            or type(body.get("added")) is not int
+            or body["added"] != 1
+            or add_outcome(body, hashes) is not AddOutcome.ACCEPTED
+        ):
             raise AmbiguousAdd("Qui did not confirm the stopped add. Verify the torrent by hash.")
 
     async def action(self, root: str, infohash: str, action: str) -> None:

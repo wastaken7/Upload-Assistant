@@ -9,7 +9,8 @@ import httpx
 import requests
 from torf import Torrent
 
-from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin, add_failed
+from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_outcome, qbit_hashes
+from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold, torrent_endpoint
 
 
@@ -31,27 +32,39 @@ class Target:
     def root(self) -> str:
         return torrent_endpoint(self.name)
 
-    async def inventory(self, infohash: str = "", *, owner_path: str = "") -> list[dict[str, Any]]:
+    async def inventory(self, infohash: str | QbitHashes = "", *, owner_path: str = "") -> list[dict[str, Any]]:
         # A new inventory starts a new ownership decision, including after
         # waiting for another tracker to finish its check.
         self._sources.clear()
+        hashes = qbit_hashes(infohash)
         if self.native:
-            rows = await self.native.torrents(self.root, infohash, owner_path=owner_path)
+            rows = await self.native.torrents(self.root, hashes.id, owner_path=owner_path)
         elif self.access:
             rows = await self.clients._qbit_read(
                 self.access,
                 "/api/v2/torrents/info",
-                {"hashes": infohash} if infohash else {},
-                lambda qbt: qbt.torrents_info(torrent_hashes=infohash) if infohash else qbt.torrents_info(),
+                {"hashes": hashes.id} if hashes.id else {},
+                lambda qbt: qbt.torrents_info(torrent_hashes=hashes.id) if hashes.id else qbt.torrents_info(),
                 "list torrents",
             )
         else:
             raise RouteHold("Destination unavailable.")
         if not isinstance(rows, list):
             raise RouteHold("Could not verify client inventory.")
-        return [row for row in cast(list[dict[str, Any]], rows) if not infohash or row["hash"].lower() == infohash.lower()]
+        inventory: list[dict[str, Any]] = []
+        for row in cast(list[dict[str, Any]], rows):
+            if not isinstance(row, dict):
+                raise RouteHold("Could not verify client inventory.")
+            if not isinstance(row.get("hash"), str) or not row["hash"]:
+                if not hashes.id or not hashes.matches(row):
+                    raise RouteHold("Could not verify client inventory.")
+                row = dict(row, hash=hashes.id)
+            if not hashes.id or hashes.matches(row):
+                inventory.append(row)
+        return inventory
 
     async def has_active_checks(self) -> bool:
+        rows: list[dict[str, Any]]
         if self.native:
             rows = await self.native.probe(self.root, 'string(State) == "checkingDL" || string(State) == "checkingUP" || string(State) == "checkingResumeData"', limit=1)
         elif self.access:
@@ -84,11 +97,12 @@ class Target:
         return cast(list[dict[str, Any]], files)
 
     async def add(self, torrent: Torrent, save: str, layout: str, category: str | None, tags: str | None, *, verified: bool = False) -> None:
+        hashes = qbit_hashes(torrent)
         submission = QbitAdd(await asyncio.to_thread(torrent.dump), save, layout, category, tags, True, verified)
         data = submission.form()
         data["useDownloadPath"] = "false"
         if self.native:
-            await self.native.add(self.root, data, {"torrent": submission.file})
+            await self.native.add(self.root, data, {"torrent": submission.file}, hashes=hashes)
             return
         data.update(stopped="true", seedMode=data["skip_checking"])
         files = {"torrents": submission.file}
@@ -102,7 +116,7 @@ class Target:
             elif self.access and self.access.qbt_client:
                 qbt = self.access.qbt_client
                 url = qbt._url.build("torrents", "add")
-                verify = bool(self.access.client.get("VERIFY_WEBUI_CERTIFICATE", True))
+                verify = qbt._VERIFY_WEBUI_CERTIFICATE
                 response = await asyncio.to_thread(qbt._session.post, url, data=data, files=files, timeout=(12, 75), allow_redirects=False, verify=verify)
             else:
                 raise RouteHold("Destination unavailable.")
@@ -110,8 +124,11 @@ class Target:
             raise AmbiguousAdd("Lost the client add response. Verify the torrent by hash.") from None
         if response.status_code == 408 or response.status_code >= 500:
             raise AmbiguousAdd("Client did not confirm the stopped add. Verify the torrent by hash.")
-        if response.status_code != 200 or add_failed(response.text):
+        outcome = add_outcome(response.text, hashes)
+        if response.status_code != 200 or outcome is AddOutcome.REJECTED:
             raise RouteHold("qBittorrent did not accept the stopped torrent.")
+        if outcome is not AddOutcome.ACCEPTED:
+            raise AmbiguousAdd("Client did not confirm the stopped add. Verify the torrent by hash.")
 
     async def action(self, infohash: str, *, recheck: bool = False, super_seed: bool = False) -> None:
         if self.native:

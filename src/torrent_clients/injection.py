@@ -27,6 +27,7 @@ from src.release_locks import release_routing_lock
 from src.torrent_clients.existing_content import existing_content_mode
 from src.torrent_clients.path_utils import clean, coerce_str_list
 from src.torrent_clients.payload import Payload, complete, equivalent, existing_placement, manual_placement, matches_manifest, owners, verify_add
+from src.torrent_clients.qbit_protocol import qbit_hashes
 from src.torrent_clients.qbittorrent import QbittorrentClientMixin, qbit_labels
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold
 from src.torrent_clients.routed_qbit import Target
@@ -102,7 +103,7 @@ def update_snapshot(meta: Meta, policy: str | None, change: Callable[[dict[str, 
 
 
 def prepare_routing(config: dict[str, Any], meta: Meta) -> None:
-    settings = config.get("TORRENT_ROUTING")
+    settings: dict[str, Any] | None = config.get("TORRENT_ROUTING")
     if not isinstance(settings, dict) or not settings.get("enabled") or meta.client_disabled() or meta.no_seed:
         return
     path = Path(meta.base_dir) / "data" / "config.py"
@@ -229,9 +230,10 @@ async def verified_source(target: Target, torrent: Torrent, save: str, layout: s
             rows = await target.native.torrents(target.root, owner_path=anchor, probe_size=torrent.size)
         except RouteHold:
             return ""
+    hashes = qbit_hashes(torrent)
     for row in rows:
         h = row["hash"]
-        if h.lower() == torrent.infohash:
+        if hashes.matches(row):
             raise RouteHold("The torrent appeared during verification. Retry to confirm its location.")
         if row.get("total_size", torrent.size) != torrent.size or not manual_placement(row, save) or not complete(row):
             continue
@@ -252,7 +254,7 @@ type PreflightReads = dict[tuple[str, str | None], asyncio.Task[Inventory]]
 
 
 async def inspect_targets(
-    targets: dict[str, Target], config: dict[str, Any], payload: Payload, torrent: Torrent | None, media: str, requested: str | None, preferred: str | None
+    targets: dict[str, Target], config: dict[str, Any], payload: Payload, torrent: Torrent, media: str, requested: str | None, preferred: str | None, *, preflight: bool = False
 ) -> Inventory:
     inventory: dict[str, list[dict[str, Any]]] = {}
     sources: list[Source] = []
@@ -278,13 +280,15 @@ async def inspect_targets(
             # single mapping. The exact-hash proof is revalidated before reuse.
             # Injection always reads competing owners afresh, even after preflight.
             full = (need_sources and target.name != preferred) or len(mappings) > 1
-            # Preflight has no tracker hash yet. Only fetch potential owners,
-            # except when matching an existing copy anywhere on the client.
-            if torrent is None and (not full or (not mappings and not match_existing)):
+            # Native discovery already checked reachability. Opening a named proxy
+            # only constructed an HTTP session, so probe it with the prepared ID.
+            if preflight and not mappings and not match_existing:
+                full = False
+            if preflight and not full and target.native:
                 inventory[target.name] = []
                 return
-            probe = next(iter(mappings)) if full and not match_existing and len(mappings) == 1 and (preferred or torrent is None) else ""
-            rows = inventory[target.name] = await target.inventory(torrent.infohash if torrent is not None and not full else "", owner_path=probe)
+            probe = next(iter(mappings)) if full and not match_existing and len(mappings) == 1 and (preferred or preflight) else ""
+            rows = inventory[target.name] = await target.inventory("" if full else qbit_hashes(torrent), owner_path=probe)
             if full:
                 for client in mappings.values():
                     sources.extend(await owners(target, rows, payload, client))
@@ -327,9 +331,7 @@ async def inspect_route(
     else:
         key = (media, preferred)
         if key not in preflight:
-            # An explicit retry must actually reach the selected client. Use
-            # the prepared hash for a bounded read even on a single mapping.
-            preflight[key] = asyncio.create_task(inspect_targets(targets, config, payload, torrent if requested else None, media, requested, preferred))
+            preflight[key] = asyncio.create_task(inspect_targets(targets, config, payload, torrent, media, requested, preferred, preflight=not requested))
         inventory, sources = await preflight[key]
     if requested:
         selected, kind = requested, media
@@ -410,7 +412,7 @@ async def preflight_uploads(clients: QbittorrentClientMixin, meta: Meta, tracker
                 if legacy and requested:
                     # Routing was disabled after preparation. Check reachability
                     # without applying disabled placement rules to a legacy add.
-                    await targets[requested].inventory(torrent.infohash)
+                    await targets[requested].inventory(qbit_hashes(torrent))
                     continue
                 reads: PreflightReads = {}
                 for tracker in group:
@@ -459,11 +461,12 @@ async def inject(
     policy = None if requested else policy_id(config, meta)
     await asyncio.to_thread(check_policy, config, meta, tracker, requested)
     payload = await asyncio.to_thread(Payload.inspect, meta, torrent, cross=cross)
+    hashes = qbit_hashes(torrent)
     async with AsyncExitStack() as stack:
         # Same release/hash cannot be submitted concurrently, even by another
         # process. Other trackers can keep working while qBit verifies the bytes.
         try:
-            stack.enter_context(config_write_lock(snapshot(meta).with_name(torrent.infohash), timeout=0))
+            stack.enter_context(config_write_lock(snapshot(meta).with_name(hashes.id), timeout=0))
         except ConfigSyncError:
             raise RouteHold("This torrent is already being verified. Retry later.") from None
         state = await asyncio.to_thread(update_snapshot, meta, policy)
@@ -473,10 +476,10 @@ async def inject(
             resolved(name)
         target = targets[name]
         client = options(config, name, media)
-        existing = next((r for r in rows if r["hash"].lower() == torrent.infohash), None)
+        existing = next((r for r in rows if hashes.matches(r)), None)
         save, layout, dest, reuse = await plan_placement(target, client, rows, payload, torrent, tracker)
         key = f"{tracker}/{'cross' if cross else 'normal'}"
-        decision = {"client": name, "endpoint": endpoint_id(config, name), "media": media, "path": save, "layout": layout, "hash": torrent.infohash}
+        decision = {"client": name, "endpoint": endpoint_id(config, name), "media": media, "path": save, "layout": layout, "hash": hashes.id}
         # An explicit retry of the very same automatic submission must reconcile
         # its journal entry, not create a second one under the manual client key.
         if requested and not (state["routes"].get(key) == decision and key in state.get("intents", {})):
@@ -499,7 +502,7 @@ async def inject(
             if pending:
                 if time.time() - pending["at"] < 120:
                     raise RouteHold("A previous add remains unconfirmed. Check the client before retrying.")
-                if pending.get("accepted") and (not requested or await target.inventory(torrent.infohash)):
+                if pending.get("accepted") and (not requested or await target.inventory(hashes)):
                     raise RouteHold("Accepted add is missing. Confirm removal and explicitly retry with the same client.")
             if not dest and not reuse:
                 proof = await asyncio.to_thread(proof_key, meta, target, payload, torrent, save, layout)
@@ -513,7 +516,7 @@ async def inject(
                     selected, kind, rows, sources = await inspect_route(targets, config, meta, payload, torrent, tracker, cross, requested)
                     if (selected, kind) != (name, media):
                         raise RouteHold("Destination changed during verification.")
-                    if any(row["hash"].lower() == torrent.infohash for row in rows):
+                    if any(hashes.matches(row) for row in rows):
                         raise RouteHold("The torrent appeared during verification. Retry to confirm its location.")
                 anchor = clean(mapped(payload.files[0][0], client))
                 owners_here = {source.infohash for source in sources if source.client == name}
@@ -529,7 +532,7 @@ async def inject(
                     same = await asyncio.to_thread(equivalent, await target.native.export(target.root, h), h, torrent)
                 if not same:
                     await asyncio.to_thread(payload.verify_cross, torrent)
-                if await target.inventory(torrent.infohash):
+                if await target.inventory(hashes):
                     raise RouteHold("The torrent appeared during verification. Retry to confirm its location.")
             if proof and proof[1] != await asyncio.to_thread(file_fingerprint, payload):
                 raise RouteHold("Payload changed during verification.")
@@ -552,7 +555,7 @@ async def inject(
                         await payload.links(dest, client["linking"] == "hardlink")
                 await target.add(torrent, save, layout, label, tags, verified=verified)
             except AmbiguousAdd, httpx.HTTPError, TimeoutError:
-                found = await target.inventory(torrent.infohash)
+                found = await target.inventory(hashes)
                 if not found:
                     raise RouteHold("Add unconfirmed. Retry after checking the client.") from None
                 existing = found[0]
@@ -596,10 +599,10 @@ async def inject(
         )
         if ours:
             if not cross and tracker in (client.get("super_seed_trackers") or []):
-                await target.action(torrent.infohash, super_seed=True)
+                await target.action(hashes.id, super_seed=True)
             await asyncio.to_thread(update_snapshot, meta, policy, finish)
         if proof and not verified and proof[1] == await asyncio.to_thread(file_fingerprint, payload):
-            remember_proof(proof, torrent.infohash)
+            remember_proof(proof, hashes.id)
         logger.info(f"[green]{tracker}: {media} payload verified on {name}.")
         # A tracker hook can use an existing running seed. Cross-seed stats
         # count only submissions we made or recovered from the journal.

@@ -1,8 +1,12 @@
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+import qbittorrentapi
 
+from src.torrent_clients.qbit_protocol import qbit_hashes
 from src.torrent_clients.qbittorrent import QbittorrentClientMixin, _ProxyResponseError, _RetryableProxyResponseError
 
 
@@ -116,14 +120,15 @@ class FakeDirectClient:
     def torrents_info(self, **_kwargs):
         self.info_calls += 1
         if self.info_responses:
-            return self.info_responses.pop(0)
+            effect = self.info_responses.pop(0)
+            if isinstance(effect, Exception):
+                raise effect
+            return effect
         return []
 
 
 @pytest.mark.asyncio
 async def test_direct_add_recovers_if_torrent_already_present_after_failure(monkeypatch):
-    import qbittorrentapi
-
     client = QbittorrentClientMixin()
     fake_qbt = FakeDirectClient(
         add_side_effects=[qbittorrentapi.APIConnectionError("connection dropped")],
@@ -251,8 +256,6 @@ async def test_proxy_add_rejects_invalid_info_payload_on_409(info_response):
 
 @pytest.mark.asyncio
 async def test_direct_add_handles_conflict_409(monkeypatch):
-    import qbittorrentapi
-
     client = QbittorrentClientMixin()
     fake_qbt = FakeDirectClient(
         add_side_effects=[qbittorrentapi.Conflict409Error("torrent already exists")],
@@ -272,8 +275,6 @@ async def test_direct_add_handles_conflict_409(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_direct_add_reraises_conflict_409_when_torrent_not_present(monkeypatch):
-    import qbittorrentapi
-
     client = QbittorrentClientMixin()
     fake_qbt = FakeDirectClient(
         add_side_effects=[qbittorrentapi.Conflict409Error("invalid torrent")],
@@ -290,3 +291,67 @@ async def test_direct_add_reraises_conflict_409_when_torrent_not_present(monkeyp
 
     assert fake_qbt.add_calls == 1  # noqa: S101
     assert fake_qbt.info_calls == 1  # noqa: S101
+
+
+@pytest.mark.parametrize("row", [None, {}, {"error": "denied"}, {"hash": "wrong"}, {"infohash_v1": "other", "infohash_v2": "wrong"}])
+@pytest.mark.asyncio
+async def test_invalid_info_does_not_confirm_a_rejected_add(row):
+    client = QbittorrentClientMixin()
+    proxy = FakeProxySession([httpx.Response(409)], [httpx.Response(200, json=[row])])
+    direct = FakeDirectClient([qbittorrentapi.Conflict409Error("conflict")], [[row]])
+    with pytest.raises(_ProxyResponseError, match="409"):
+        await client._add_torrent_via_proxy(proxy, "https://proxy.invalid", "abc123", {}, {})
+    with pytest.raises(qbittorrentapi.Conflict409Error):
+        await client._add_torrent_direct(direct, "abc123", {})
+    assert proxy.post_calls == direct.add_calls == 1  # noqa: S101
+    assert proxy.get_calls == direct.info_calls == 1  # noqa: S101
+
+
+@pytest.mark.parametrize("key", ["hash", "infohash_v1", "infohash_v2"])
+def test_hash_matcher_checks_rows_and_client_objects(key):
+    hashes = qbit_hashes("abc123")
+    assert hashes.in_rows([None, {}, {key: "ABC123"}])  # noqa: S101
+    assert hashes.in_rows([SimpleNamespace(**{key: "ABC123"})])  # noqa: S101
+    assert hashes.in_rows(qbittorrentapi.TorrentInfoList([{key: "ABC123"}]))  # noqa: S101
+    assert not hashes.in_rows([SimpleNamespace(**{key: "different"})])  # noqa: S101
+
+
+@pytest.mark.parametrize("found", [False, True])
+@pytest.mark.parametrize("conflict", [False, True])
+@pytest.mark.asyncio
+async def test_verification_retry_never_replays_rejected_post(found, conflict):
+    client = QbittorrentClientMixin()
+    rows = [{"hash": "abc123"}] if found else []
+    proxy = FakeProxySession(
+        [httpx.Response(409) if conflict else httpx.Response(200, text="Fails.")],
+        [httpx.Response(502), httpx.Response(200, json=rows)],
+    )
+    direct = FakeDirectClient(
+        [qbittorrentapi.Conflict409Error("conflict") if conflict else "Fails."],
+        [qbittorrentapi.APIConnectionError("offline"), rows],
+    )
+    with patch("asyncio.sleep", new=AsyncMock()):
+        if found:
+            await client._add_torrent_via_proxy(proxy, "https://proxy.invalid", "abc123", {}, {})
+            await client._add_torrent_direct(direct, "abc123", {})
+        else:
+            with pytest.raises(_ProxyResponseError, match="409" if conflict else "rejected"):
+                await client._add_torrent_via_proxy(proxy, "https://proxy.invalid", "abc123", {}, {})
+            with pytest.raises(qbittorrentapi.Conflict409Error if conflict else qbittorrentapi.APIError):
+                await client._add_torrent_direct(direct, "abc123", {})
+    assert proxy.post_calls == direct.add_calls == 1  # noqa: S101
+    assert proxy.get_calls == direct.info_calls == 2  # noqa: S101
+
+
+@pytest.mark.parametrize("body", ["", "{}", '{"error":"denied"}', '{"success_count":1,"added_torrent_ids":["other"]}'])
+@pytest.mark.asyncio
+async def test_unconfirmed_legacy_add_requires_matching_inventory(body):
+    client = QbittorrentClientMixin()
+    proxy = FakeProxySession([httpx.Response(200, text=body)], [httpx.Response(200, json=[{"hash": "different"}])])
+    direct = FakeDirectClient([body], [[{"hash": "different"}]])
+    with pytest.raises(_ProxyResponseError):
+        await client._add_torrent_via_proxy(proxy, "https://proxy.invalid", "abc123", {}, {})
+    with pytest.raises(qbittorrentapi.APIError):
+        await client._add_torrent_direct(direct, "abc123", {})
+    assert proxy.post_calls == direct.add_calls == 1  # noqa: S101
+    assert proxy.get_calls == direct.info_calls == 1  # noqa: S101

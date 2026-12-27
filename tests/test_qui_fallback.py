@@ -113,7 +113,7 @@ async def test_add_falls_back_to_webui_credentials_after_qui_retries(tmp_path):
         patch.object(client, "init_qbittorrent_client", AsyncMock(return_value=direct)),
         patch.object(client, "_add_torrent_via_proxy", AsyncMock(side_effect=_RetryableProxyResponseError("proxy returned HTTP 502"))),
         patch.object(client, "_add_torrent_direct", add_direct),
-        patch.object(client, "retry_qbt_operation", AsyncMock(return_value=[object()])),
+        patch.object(client, "retry_qbt_operation", AsyncMock(return_value=[{"hash": torrent.infohash}])),
         patch.object(client, "create_ssl_context_for_client", return_value=None),
         patch("src.torrent_clients.qbittorrent.httpx.AsyncClient", return_value=session),
     ):

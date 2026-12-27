@@ -2,7 +2,6 @@
 import asyncio
 import collections
 import contextlib
-import json
 import os
 import platform
 import re
@@ -12,14 +11,14 @@ import subprocess
 import time
 import traceback
 import urllib.parse
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any, TypedDict, TypeIs, cast
 
 import httpx
 import qbittorrentapi
-from torf import Torrent
+from torf import TorfError, Torrent
 
 from src.cogs.redaction import Redaction
 from src.console import logger
@@ -33,6 +32,7 @@ from src.torrent_clients.existing_content import (
     torrent_file_entries,
 )
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, tracker_directory
+from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_failed, add_outcome, qbit_hashes
 from src.torrent_folder import wrapped_release_file
 from src.torrentcreate import TorrentCreator
 
@@ -75,6 +75,10 @@ class _RetryableProxyResponseError(Exception):
 
 class _ProxyResponseError(Exception):
     """A non-success qBittorrent proxy response which must not be retried."""
+
+
+class _ProxyAddError(_ProxyResponseError):
+    """The proxy returned an add result. Never replay it through the WebUI."""
 
 
 @dataclass
@@ -131,26 +135,6 @@ class QbitAdd:
     @property
     def file(self) -> tuple[str, bytes, str]:
         return ("torrent.torrent", self.content, "application/x-bittorrent")
-
-
-def add_failed(result: Any) -> bool:
-    if isinstance(result, str):
-        if result.strip().lower() in {"", "ok."}:
-            return False
-        try:
-            result = json.loads(result)
-        except ValueError, RecursionError:
-            return True
-        if not isinstance(result, Mapping):
-            return True
-    if isinstance(result, Mapping):
-        data = cast(Mapping[str, Any], result)
-        if any(data.get(k) for k in ("failed", "failed_count", "failed_torrents", "errors", "failureCount", "failure_count")) or data.get("success") is False:
-            return True
-        for success, pending in (("successCount", "pendingCount"), ("success_count", "pending_count")):
-            if success in data and not data[success] and not data.get(pending):
-                return True
-    return False
 
 
 def qbit_labels(client: dict[str, Any], meta: Meta, tracker: str, cross: bool) -> tuple[str | None, str | None]:
@@ -236,18 +220,21 @@ class QbittorrentClientMixin:
             access.qbt_client = potential_qbt_client
         qbt_session = access.session
 
-        info_hash_v1 = meta.infohash
-        if not isinstance(info_hash_v1, str) or not info_hash_v1 or not meta.path:
+        if not isinstance(meta.infohash, str) or not meta.infohash or not meta.path:
             if qbt_session:
                 await qbt_session.aclose()
             return meta
-        logger.debug(f"[cyan]Searching for infohash: {info_hash_v1}")
+        hashes = qbit_hashes(meta.infohash)
+        logger.debug(f"[cyan]Searching for infohash: {hashes.id}")
         logger.debug(f"[cyan]Fetching qBittorrent properties ({'proxy' if proxy_url else 'direct'}, pathed={pathed})[/cyan]")
 
         class TorrentInfo:
             def __init__(self, properties_data: dict[str, Any]) -> None:
-                self.hash = properties_data.get("hash", info_hash_v1)
-                self.infohash_v1 = properties_data.get("infohash_v1", info_hash_v1)
+                self.infohash_v1 = properties_data.get("infohash_v1")
+                self.infohash_v2 = properties_data.get("infohash_v2")
+                self.hash = properties_data.get("hash")
+                if isinstance(self.infohash_v2, str) and re.fullmatch(r"[0-9a-fA-F]{64}", self.infohash_v2) and self.infohash_v2 != "0" * 64:
+                    self.hash = self.infohash_v2[:40].lower()
                 self.name = properties_data.get("name", "")
                 self.comment = properties_data.get("comment", "")
                 self.tracker = ""
@@ -259,7 +246,7 @@ class QbittorrentClientMixin:
                 if qbt_session is None:
                     raise RuntimeError("qbt_session should not be None")
                 request_started = time.perf_counter()
-                result = await qui_request(qbt_session.get(f"{access.proxy_url}/api/v2/torrents/properties", params={"hash": info_hash_v1}, timeout=14.0))
+                result = await qui_request(qbt_session.get(f"{access.proxy_url}/api/v2/torrents/properties", params={"hash": hashes.id}, timeout=14.0))
                 status = result if isinstance(result, str) else result.status_code
                 logger.debug(f"[cyan]qBittorrent properties proxy response: status={status}, elapsed={time.perf_counter() - request_started:.2f}s[/cyan]")
                 if isinstance(result, str):
@@ -268,7 +255,7 @@ class QbittorrentClientMixin:
                         return meta
                 elif result.status_code == 200:
                     torrent_properties = result.json()
-                    logger.debug(f"[cyan]Retrieved torrent properties via proxy for hash: {info_hash_v1}")
+                    logger.debug(f"[cyan]Retrieved torrent properties via proxy for hash: {hashes.id}")
 
                     torrents = [TorrentInfo(torrent_properties)]
                 else:
@@ -282,12 +269,12 @@ class QbittorrentClientMixin:
                         raise RuntimeError("qbt_client should not be None")
                     request_started = time.perf_counter()
                     torrent_properties = await self.retry_qbt_operation(
-                        lambda: asyncio.to_thread(qbt_client.torrents_properties, torrent_hash=info_hash_v1),
-                        f"Get torrent properties for hash {info_hash_v1}",
+                        lambda: asyncio.to_thread(qbt_client.torrents_properties, torrent_hash=hashes.id),
+                        f"Get torrent properties for hash {hashes.id}",
                         initial_timeout=14.0,
                     )
                     logger.debug(f"[cyan]qBittorrent properties direct response: elapsed={time.perf_counter() - request_started:.2f}s[/cyan]")
-                    logger.debug(f"[cyan]Retrieved torrent properties via client for hash: {info_hash_v1}")
+                    logger.debug(f"[cyan]Retrieved torrent properties via client for hash: {hashes.id}")
 
                     torrents = [TorrentInfo(torrent_properties)]
                 except Exception as e:
@@ -314,7 +301,8 @@ class QbittorrentClientMixin:
 
         for torrent in torrents:
             try:
-                if getattr(torrent, "infohash_v1", "") == info_hash_v1:
+                if hashes.matches(torrent):
+                    torrent_hash = torrent.hash if isinstance(torrent.hash, str) and re.fullmatch(r"[0-9a-fA-F]{40}", torrent.hash) else hashes.id
                     comment = getattr(torrent, "comment", "")
 
                     torrent_comments = meta.torrent_comments
@@ -322,8 +310,8 @@ class QbittorrentClientMixin:
                         torrent_comments = []
                         meta.torrent_comments = torrent_comments
 
-                    comment_data = {
-                        "hash": getattr(torrent, "infohash_v1", ""),
+                    comment_data: dict[str, Any] = {
+                        "hash": torrent_hash,
                         "name": getattr(torrent, "name", ""),
                         "comment": comment,
                     }
@@ -341,7 +329,6 @@ class QbittorrentClientMixin:
                         torrent_storage_dir = client.get("torrent_storage_dir")
                         if not torrent_storage_dir:
                             # Export .torrent file
-                            torrent_hash = getattr(torrent, "infohash_v1", "")
                             logger.debug(f"[cyan]Exporting .torrent file for hash: {torrent_hash}")
 
                             try:
@@ -397,7 +384,7 @@ class QbittorrentClientMixin:
                 continue
 
         if not found:
-            logger.info("[bold red]Matching site torrent with the specified infohash_v1 not found.")
+            logger.info("[bold red]Matching site torrent with the specified infohash not found.")
 
         if qbt_session:
             await qbt_session.aclose()
@@ -448,8 +435,9 @@ class QbittorrentClientMixin:
             raise _RetryableProxyResponseError(f"proxy returned HTTP {response.status_code}")
         raise _ProxyResponseError(f"proxy returned HTTP {response.status_code}")
 
-    async def _proxy_has_torrent(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str) -> bool:
-        info_response = await qbt_session.get(f"{qbt_proxy_url}/api/v2/torrents/info", params={"hashes": infohash})
+    async def _proxy_has_torrent(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str | QbitHashes) -> bool:
+        hashes = qbit_hashes(infohash)
+        info_response = await qbt_session.get(f"{qbt_proxy_url}/api/v2/torrents/info", params={"hashes": hashes.id})
         self._raise_for_proxy_response(info_response)
         try:
             rows: object = info_response.json()
@@ -457,87 +445,82 @@ class QbittorrentClientMixin:
             raise _ProxyResponseError("proxy returned invalid JSON for torrent info.") from error
         if not _is_obj_list(rows):
             raise _ProxyResponseError("proxy returned unexpected torrent info payload.")
-        expected = infohash.lower()
-        for row in rows:
-            if not isinstance(row, Mapping):
-                return True
-            row_map = cast(Mapping[str, Any], row)
-            row_hashes = [str(row_map[key]).lower() for key in ("hash", "infohash_v1", "infohash_v2") if row_map.get(key)]
-            if not row_hashes or expected in row_hashes:
-                return True
-        return False
+        return hashes.in_rows(rows)
 
-    async def _add_torrent_via_proxy(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str, data: dict[str, str], files: dict[str, Any]) -> None:
-        add_attempt = 0
+    async def _add_torrent_via_proxy(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str | QbitHashes, data: dict[str, str], files: dict[str, Any]) -> None:
+        hashes = qbit_hashes(infohash)
+        attempted = False
+        transient = (TimeoutError, httpx.HTTPError, _RetryableProxyResponseError)
+
+        async def present() -> bool:
+            return await self._proxy_has_torrent(qbt_session, qbt_proxy_url, hashes)
 
         async def add_via_proxy() -> None:
-            nonlocal add_attempt
-            # A timeout or 5xx response may mean qBittorrent accepted the first
-            # request while the proxy failed to return its response. Check before
-            # submitting the same infohash again.
-            if add_attempt and await self._proxy_has_torrent(qbt_session, qbt_proxy_url, infohash):
-                logger.info("[green]Torrent was added to qBittorrent despite the previous proxy failure.")
+            nonlocal attempted
+            # A timeout or 5xx can hide a successful POST. Check before resubmitting.
+            if attempted and await present():
                 return
-
-            add_attempt += 1
+            attempted = True
             response = await qbt_session.post(f"{qbt_proxy_url}/api/v2/torrents/add", data=data, files=files)
             if response.status_code == 409:
-                if await self._proxy_has_torrent(qbt_session, qbt_proxy_url, infohash):
-                    logger.info("[yellow]Torrent already exists in qBittorrent.")
-                    return
-                raise _ProxyResponseError("qBittorrent added nothing (HTTP 409).")
+                raise _ProxyAddError("qBittorrent added nothing (HTTP 409).")
             self._raise_for_proxy_response(response)
-            if add_failed(response.text):
-                if await self._proxy_has_torrent(qbt_session, qbt_proxy_url, infohash):
-                    logger.info("[yellow]Torrent already exists in qBittorrent.")
-                    return
-                raise _ProxyResponseError("qBittorrent rejected the torrent.")
+            outcome = add_outcome(response.text, hashes)
+            if outcome is not AddOutcome.ACCEPTED:
+                raise _ProxyAddError("qBittorrent rejected the torrent." if outcome is AddOutcome.REJECTED else "qBittorrent did not confirm the torrent.")
 
-        await self.retry_qbt_operation(
-            add_via_proxy,
-            "Add torrent to qBittorrent via proxy",
-            initial_timeout=14.0,
-            retryable_errors=(TimeoutError, httpx.HTTPError, _RetryableProxyResponseError),
-        )
+        try:
+            await self.retry_qbt_operation(add_via_proxy, "Add torrent to qBittorrent via proxy", initial_timeout=14.0, retryable_errors=transient)
+        except _ProxyAddError as rejection:
+            # An existing duplicate is harmless. Only the read may be retried now.
+            try:
+                if await self.retry_qbt_operation(present, "Check existing torrent via proxy", retryable_errors=transient):
+                    return
+            except (*transient, _ProxyResponseError) as error:
+                raise rejection from error
+            raise
 
     async def _add_torrent_direct(
         self,
         qbt_client: qbittorrentapi.Client,
-        infohash: str,
+        infohash: str | QbitHashes,
         add_kwargs: dict[str, Any],
     ) -> None:
-        add_attempt = 0
+        hashes = qbit_hashes(infohash)
+        attempted = False
+        transient = (TimeoutError, httpx.HTTPError, qbittorrentapi.APIConnectionError)
 
-        async def add_direct() -> None:
-            nonlocal add_attempt
-            if add_attempt:
-                with contextlib.suppress(Exception):
-                    torrents = await asyncio.to_thread(qbt_client.torrents_info, torrent_hashes=infohash)
-                    if torrents:
-                        logger.info("[green]Torrent was added to qBittorrent despite the previous connection issue.")
-                        return
+        async def present() -> bool:
+            return hashes.in_rows(await asyncio.to_thread(qbt_client.torrents_info, torrent_hashes=hashes.id))
 
-            add_attempt += 1
-            try:
-                result = await asyncio.to_thread(qbt_client.torrents_add, **add_kwargs)
-                if add_failed(result):
-                    torrents = await asyncio.to_thread(qbt_client.torrents_info, torrent_hashes=infohash)
-                    if not torrents:
-                        raise qbittorrentapi.APIError("qBittorrent returned 'Fails.' when adding torrent")
-            except qbittorrentapi.Conflict409Error:
-                torrents = await asyncio.to_thread(qbt_client.torrents_info, torrent_hashes=infohash)
-                if torrents:
-                    logger.info("[yellow]Torrent already exists in qBittorrent.")
-                    return
-                raise
+        async def add_direct() -> AddOutcome:
+            nonlocal attempted
+            if attempted and await present():
+                return AddOutcome.ACCEPTED
+            attempted = True
+            result = await asyncio.to_thread(qbt_client.torrents_add, **add_kwargs)
+            return add_outcome(result, hashes)
 
-        await self.retry_qbt_operation(
-            add_direct,
-            "Add torrent to qBittorrent",
-            initial_timeout=14.0,
-            retryable_errors=(TimeoutError, httpx.HTTPError, qbittorrentapi.APIConnectionError),
-            non_retryable_errors=(qbittorrentapi.Conflict409Error,),
-        )
+        try:
+            outcome = await self.retry_qbt_operation(
+                add_direct,
+                "Add torrent to qBittorrent",
+                initial_timeout=14.0,
+                retryable_errors=transient,
+                non_retryable_errors=(qbittorrentapi.Conflict409Error,),
+            )
+        except qbittorrentapi.Conflict409Error as error:
+            rejection = error
+        else:
+            if outcome is AddOutcome.ACCEPTED:
+                return
+            rejection = qbittorrentapi.APIError("qBittorrent rejected the torrent." if outcome is AddOutcome.REJECTED else "qBittorrent did not confirm the torrent.")
+        try:
+            if await self.retry_qbt_operation(present, "Check existing torrent in qBittorrent", retryable_errors=transient):
+                return
+        except transient as error:
+            raise rejection from error
+        raise rejection
 
     async def _qbit_action(self, access: QbitAccess, infohash: str, action: str) -> None:
         async def apply() -> None:
@@ -728,20 +711,23 @@ class QbittorrentClientMixin:
             )
         return None
 
-    async def _report_added_torrent_state(self, access: QbitAccess, infohash: str, save_path: str, tracker: str) -> None:
+    async def _report_added_torrent_state(self, access: QbitAccess, infohash: str | QbitHashes, save_path: str, tracker: str) -> None:
         """Warn when qBittorrent cannot find the files of a torrent it just added."""
+        hashes = qbit_hashes(infohash)
         state = ""
         for attempt in range(6):
             info = await self._qbit_read(
                 access,
                 "/api/v2/torrents/info",
-                {"hashes": infohash},
-                lambda qbt: qbt.torrents_info(torrent_hashes=infohash),
+                {"hashes": hashes.id},
+                lambda qbt: qbt.torrents_info(torrent_hashes=hashes.id),
                 "read the added torrent",
             )
-            if not isinstance(info, list) or not info or not isinstance(info[0], dict):
+            if not _is_obj_list(info):
                 return
-            entry = cast(dict[str, Any], info[0])
+            entry = next((row for row in info if _is_str_dict(row) and hashes.matches(row)), None)
+            if entry is None:
+                return
             state = str(entry.get("state") or "")
             if attempt == 0:
                 logger.debug(f"[cyan]Actual qBittorrent save path: {entry.get('save_path', 'Unknown')}")
@@ -1074,6 +1060,11 @@ class QbittorrentClientMixin:
         client_name: str = "",
     ) -> bool | None:
         """Add `torrent` in seed mode; False on failure, None when skipped by `match_existing_content`."""
+        try:
+            hashes = await asyncio.to_thread(qbit_hashes, torrent)
+        except TorfError, ValueError, TypeError:
+            logger.info("[bold red]Cannot identify the torrent to add to qBittorrent.")
+            return False
         qbt_proxy_url = ""
         label = client_name or "qBittorrent"
         access: QbitAccess | None = None
@@ -1320,7 +1311,9 @@ class QbittorrentClientMixin:
                 data = submission.form()
                 data["seedMode"] = data["skip_checking"]
                 try:
-                    await self._add_torrent_via_proxy(qbt_session, qbt_proxy_url, torrent.infohash, data, files)
+                    await self._add_torrent_via_proxy(qbt_session, qbt_proxy_url, hashes, data, files)
+                except _ProxyAddError:
+                    raise
                 except (TimeoutError, httpx.HTTPError, _RetryableProxyResponseError, _ProxyResponseError) as e:
                     # The direct add below also accepts a torrent which qBittorrent
                     # added although qui failed to return its response.
@@ -1332,7 +1325,7 @@ class QbittorrentClientMixin:
                 if qbt_client is None:
                     raise RuntimeError("qbt_client cannot be None")
                 add_kwargs = submission.direct()
-                await self._add_torrent_direct(qbt_client, torrent.infohash, add_kwargs)
+                await self._add_torrent_direct(qbt_client, hashes, add_kwargs)
         except _ProxyResponseError as e:
             logger.info(f"[bold red]Failed to add torrent via proxy: {e}")
             if qbt_session:
@@ -1342,13 +1335,10 @@ class QbittorrentClientMixin:
             torrent_added = False
             with contextlib.suppress(Exception):
                 if access.proxy_url and qbt_session:
-                    info_resp = await qbt_session.get(f"{qbt_proxy_url}/api/v2/torrents/info", params={"hashes": torrent.infohash})
-                    if info_resp.status_code == 200 and info_resp.json():
-                        torrent_added = True
+                    torrent_added = await self._proxy_has_torrent(qbt_session, qbt_proxy_url, hashes)
                 elif access.qbt_client:
-                    torrents = await asyncio.to_thread(access.qbt_client.torrents_info, torrent_hashes=torrent.infohash)
-                    if torrents:
-                        torrent_added = True
+                    torrents = await asyncio.to_thread(access.qbt_client.torrents_info, torrent_hashes=hashes.id)
+                    torrent_added = hashes.in_rows(torrents)
 
             if not torrent_added:
                 logger.info(f"[bold red]Failed to add torrent to qBittorrent: {type(e).__name__}")
@@ -1369,12 +1359,12 @@ class QbittorrentClientMixin:
                 if access.proxy_url:
                     if qbt_session is None:
                         raise RuntimeError("qbt_session cannot be None")
-                    result = await qui_request(qbt_session.get(f"{qbt_proxy_url}/api/v2/torrents/info", params={"hashes": torrent.infohash}))
+                    result = await qui_request(qbt_session.get(f"{qbt_proxy_url}/api/v2/torrents/info", params={"hashes": hashes.id}))
                     if isinstance(result, str):
                         # Polling repeats this request, so only try the fallback once.
                         if not access.fallback_tried:
                             await self._fall_back_from_qui(access, "confirm the added torrent", result)
-                    elif result.status_code == 200 and len(result.json()) > 0:
+                    elif result.status_code == 200 and hashes.in_rows(result.json()):
                         logger.debug(f"[green]Found {tracker} torrent in qBittorrent.")
                         break
                 if not access.proxy_url:
@@ -1382,12 +1372,12 @@ class QbittorrentClientMixin:
                     if wait_client is None:
                         raise RuntimeError("qbt_client cannot be None")
                     torrents_info = await self.retry_qbt_operation(
-                        lambda wait_client=wait_client: asyncio.to_thread(wait_client.torrents_info, torrent_hashes=torrent.infohash),
+                        lambda wait_client=wait_client: asyncio.to_thread(wait_client.torrents_info, torrent_hashes=hashes.id),
                         "Check torrent addition",
                         max_retries=1,
                         initial_timeout=10.0,
                     )
-                    if len(torrents_info) > 0:
+                    if hashes.in_rows(torrents_info):
                         break
             except TimeoutError:
                 pass  # Continue waiting
@@ -1412,16 +1402,16 @@ class QbittorrentClientMixin:
             for action in actions:
                 try:
                     try:
-                        await self._qbit_action(access, torrent.infohash, action)
+                        await self._qbit_action(access, hashes.id, action)
                     except (httpx.HTTPError, TimeoutError, _ProxyResponseError, _RetryableProxyResponseError) as error:
                         if not access.proxy_url or not await self._fall_back_from_qui(access, action, describe_qui_error(error)):
                             raise
-                        await self._qbit_action(access, torrent.infohash, action)
+                        await self._qbit_action(access, hashes.id, action)
                 except Exception as error:
                     logger.info(f"[yellow]qBittorrent {action} failed ({type(error).__name__})")
 
         try:
-            await self._report_added_torrent_state(access, torrent.infohash, save_path, tracker)
+            await self._report_added_torrent_state(access, hashes, save_path, tracker)
         except TimeoutError:
             logger.debug("[yellow]Failed to read the added torrent's state after retries")
         except Exception as e:

@@ -13,6 +13,7 @@ from src.media_extensions import VIDEO_EXTENSIONS
 from src.meta import Meta
 from src.torrent_clients.existing_content import join_client_path, match_content_layout, select_candidates, torrent_file_entries
 from src.torrent_clients.path_utils import clean, coerce_str_list, single_file_content_path, tracker_directory
+from src.torrent_clients.qbit_protocol import qbit_hashes
 from src.torrent_clients.qbittorrent import _PROBLEM_ADD_STATES, _TRANSIENT_ADD_STATES, _CandidateEntry, link_files, pick_candidate
 from src.torrent_clients.qui import RouteHold
 from src.torrent_clients.routed_qbit import Target
@@ -170,7 +171,7 @@ def equivalent(raw: bytes, infohash: str, torrent: Torrent) -> bool:
     except TorfError, ValueError:
         # v2-only or too large for torf. The local piece check remains mandatory.
         return False
-    if original.infohash != infohash.lower():
+    if infohash.lower() not in qbit_hashes(original).values:
         raise RouteHold("Qui exported a different source torrent.")
     if original.piece_size != torrent.piece_size or torrent_file_entries(original) != torrent_file_entries(torrent):
         return False
@@ -221,6 +222,7 @@ async def verify_add(
     check_add: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> bool:
     """Return whether the verified torrent is running or a resume was accepted."""
+    hashes = qbit_hashes(torrent)
     next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
     loop = asyncio.get_running_loop()
@@ -230,7 +232,7 @@ async def verify_add(
     elapsed = 0
     saw_checking = False
     while elapsed < deadline:
-        rows = await target.inventory(torrent.infohash)
+        rows = await target.inventory(hashes)
         elapsed = max(elapsed, int(loop.time() - started))
         if elapsed >= deadline:
             break
@@ -246,16 +248,16 @@ async def verify_add(
                     saw_checking = True
                     deadline = elapsed + window
             elif complete(row):
-                if not matches_manifest(torrent, layout, await target.files(torrent.infohash)):
+                if not matches_manifest(torrent, layout, await target.files(hashes.id)):
                     raise RouteHold("Actual client layout differs from the verified payload.")
-                latest = await target.inventory(torrent.infohash)
+                latest = await target.inventory(hashes)
                 if not latest or not manual_placement(latest[0], save) or not complete(latest[0]):
                     raise RouteHold("Client placement or completion changed during verification.")
                 if check_add:
                     await check_add(latest[0])
                 stopped = {"stoppedUP", "pausedUP"}
                 if (not cross or start_cross_seeds) and not existing and state in stopped and latest[0]["state"] in stopped:
-                    await target.action(torrent.infohash, recheck=False)
+                    await target.action(hashes.id, recheck=False)
                     return True
                 return latest[0]["state"] in {"uploading", "stalledUP", "forcedUP"}
             elif existing:
@@ -265,7 +267,7 @@ async def verify_add(
                     raise RouteHold("Client verification failed. Check the stopped torrent and payload.")
                 if next_probe is None:
                     if not verified and not saw_checking:
-                        await target.action(torrent.infohash, recheck=True)
+                        await target.action(hashes.id, recheck=True)
                         deadline = elapsed + 15 * 60
                     # Allow Qui to catch up. A skipped check has no queue to wait for.
                     next_probe = elapsed + 45
