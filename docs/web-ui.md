@@ -60,6 +60,7 @@ Docker deployments normally start the WebUI without positional paths, so `UA_BRO
 | `UA_BROWSE_ROOTS`              | Comma-separated directories exposed by the File Browser.                                                                                |
 | `UA_WEBUI_CORS_ORIGINS`        | Comma-separated origins allowed to call `/api/*` from a different origin. It is not needed for normal same-origin use; `*` is rejected. |
 | `UA_WEBUI_TRUSTED_PROXY_COUNT` | Number of trusted reverse-proxy hops. Leave unset or `0` for direct access; use `1` for one trusted proxy.                              |
+| `UA_WEBUI_AUTH_DISABLED_LOCAL` | Set to `1`, `true` or `yes` to [skip sign-in on direct loopback connections](#direct-local-access-without-sign-in). Off by default.     |
 | `SESSION_SECRET`               | Stable session/encryption secret of at least 32 bytes.                                                                                  |
 | `SESSION_SECRET_FILE`          | Path to a readable file containing the stable session secret.                                                                           |
 
@@ -86,6 +87,24 @@ The normal sign-in page provides:
 - password-reset guidance under **Forgot password?**.
 
 The sign-in and recovery pages use the color theme, light/dark mode, and corner style saved by the browser.
+
+If you forgot the password or locked yourself out, see [Account or 2FA recovery](#account-or-2fa-recovery).
+
+### Direct local access without sign-in
+
+By default, even localhost requires sign-in. On a trusted, single-user device you can opt in for one run with this command in a POSIX shell.
+
+```bash
+UA_WEBUI_AUTH_DISABLED_LOCAL=1 python upload.py "/path/to/media" --webui 127.0.0.1:5000
+```
+
+In PowerShell, set `$env:UA_WEBUI_AUTH_DISABLED_LOCAL = "1"` before starting the WebUI. Remove it with `Remove-Item Env:UA_WEBUI_AUTH_DISABLED_LOCAL` and restart to require sign-in again.
+
+Open <http://127.0.0.1:5000> directly. For IPv6, use `--webui "[::1]:5000"` and open <http://[::1]:5000>. The client address must be loopback (including IPv4-mapped loopback) and the browser must use `localhost` or a loopback IP as the host. LAN clients still need to sign in. Requests with an `Authorization` header use normal authentication.
+
+**Any user or program on the same device can change settings and run uploads.** Use a loopback binding and avoid shared hosts, reverse proxies, port forwarding and tunnels. A local relay that removes all forwarding headers can look like a direct client. Requests with `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP` or `Via` always require authentication, even when `UA_WEBUI_TRUSTED_PROXY_COUNT` is set.
+
+Direct local access skips account setup, sign-in and password confirmation for configuration changes. It keeps IP restrictions, CSRF tokens and origin checks. It does not create a signed-in session or change an existing account. Logging out cannot turn it off. Restart without the setting to create an account locally or manage 2FA, API tokens, IP controls and access logs. The console setup code is still required to create the first account.
 
 ## Interface overview
 
@@ -504,16 +523,23 @@ Perform a hard refresh or clear the site's cached files after updating Upload As
 
 ### Account or 2FA recovery
 
-Use a saved recovery code when possible. If the account cannot be recovered, stop the WebUI and remove `webui_auth.json` from the application configuration directory to return to first-run account setup. The WebUI prints the file's exact path at startup as `WebUI account file`.
+If you know your password but lost your authenticator, use **recovery login** with a saved one-time code. For a forgotten password or IP lockout, **stop the WebUI first**. Run the following command from the same installation, OS account and environment as the server. In Docker, use the same persistent configuration volume.
 
-This reset removes the local account, API tokens, 2FA secret, and remaining recovery codes. Creating the new account also signs out every existing browser session and remember-me cookie. Keep the persisted session secret intact unless you intentionally need to invalidate encrypted state.
+```bash
+python upload.py --webui-reset-auth
+```
 
-Common authentication-state locations are:
+The command prints the paths it used and exits. It removes the account, 2FA secret, recovery codes, API tokens, IP lists and failed attempts, and resets the access-log level. It clears the WebUI session cache and rotates the remember-me key. It preserves `session_secret`, upload settings, tracker credentials and log files.
 
-- Windows: `%APPDATA%\upload-assistant\`
-- Linux or macOS with XDG configured: `$XDG_CONFIG_HOME/upload-assistant/`
-- Linux or macOS default: `~/.config/upload-assistant/`
-- legacy source setups: the repository `data/` directory
+Restart normally and enter the new console setup code on the sign-in page. You can also reset and start in one command.
+
+```bash
+python upload.py "/path/to/media" --webui-reset-auth --webui
+```
+
+**Use the flag only once.** Leaving it in a service command resets the account at every start. Unset `UA_WEBUI_AUTH_DISABLED_LOCAL` to reach setup from localhost.
+
+If the command finds no account, compare its path with **WebUI account file** in the server's startup output. Deleting session files alone leaves the password and IP controls in `webui_auth.json`. Windows uses `%APPDATA%\upload-assistant`. Unix installations can use `$XDG_CONFIG_HOME/upload-assistant`, `~/.config/upload-assistant` or the installation's `data/` directory. The reset keeps the active directory selected so an old fallback account cannot take its place. It leaves accounts in other directories alone.
 
 ## Related documentation
 

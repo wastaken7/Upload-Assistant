@@ -4,6 +4,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -264,8 +265,45 @@ def _account_fingerprint_matches(value: object) -> bool:
     return fingerprint is not None and isinstance(value, str) and hmac.compare_digest(value, fingerprint)
 
 
+def _is_loopback(address: object) -> bool:
+    if not isinstance(address, str):
+        return False
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+_PROXY_HEADERS = {"HTTP_FORWARDED", "HTTP_X_FORWARDED", "HTTP_X_REAL_IP", "HTTP_CF_CONNECTING_IP", "HTTP_CF_VISITOR", "HTTP_TRUE_CLIENT_IP", "HTTP_VIA"}
+
+
+def _local_auth_bypass() -> bool:
+    """Direct local browser access only. Never turn this into a portable login."""
+    if not current_app.config.get("UA_WEBUI_AUTH_DISABLED_LOCAL") or "HTTP_AUTHORIZATION" in request.environ:
+        return False
+    # A local reverse proxy can be the socket peer even for Internet clients.
+    # Reject forwarding evidence regardless of header value or trusted hop count.
+    if any(key.startswith("HTTP_X_FORWARDED_") or key in _PROXY_HEADERS for key in request.environ):
+        return False
+    original = _as_dict(request.environ.get("werkzeug.proxy_fix.orig"))
+    if original is not None and not _is_loopback(original.get("REMOTE_ADDR")):
+        return False
+    if not _is_loopback(request.remote_addr):
+        return False
+    # A browser visiting an unrelated hostname that resolves to loopback must
+    # not get a CSRF token or access to the WebUI (DNS rebinding).
+    match = re.fullmatch(r"(?:\[([0-9a-fA-F:.]+)\]|([a-zA-Z0-9.]+))(?::[0-9]+)?", request.host)
+    if not match:
+        return False
+    host = match[1] or match[2]
+    return host.lower() == "localhost" or _is_loopback(host)
+
+
 def _is_authenticated() -> bool:
-    if getattr(g, "authenticated", False):
+    if _local_auth_bypass() or getattr(g, "authenticated", False):
         return True
     session_data = _load_session_dict()
     return bool(session_data.get("authenticated")) and _account_fingerprint_matches(session_data.get("account"))
@@ -325,7 +363,7 @@ def _settings_reauth_valid() -> bool:
 
 def _settings_reauth_required_response() -> Any | None:
     """Return a 403 response asking for password confirmation, or None if confirmed."""
-    if _settings_reauth_valid():
+    if (_local_auth_bypass() and (request.endpoint or "").startswith("config.")) or _settings_reauth_valid():
         return None
     response = jsonify(
         {
@@ -949,14 +987,16 @@ def _write_audit_log(action: str, path: list[str], old_value: Any, new_value: An
     try:
         base_dir = context_mod.STATE_DIR
         audit_path = base_dir / "data" / "config_audit.log"
-        # Determine acting user: session -> Basic auth username -> persisted user -> remote_addr
-        persisted = _load_user_record()
-        user = (
-            _session_get("username")
-            or (request.authorization.username if request.authorization is not None else None)
-            or (persisted.get("username") if persisted else None)
-            or request.remote_addr
-        )
+        # Don't attribute password-free local actions to the stored account.
+        user = request.remote_addr
+        if not _local_auth_bypass():
+            persisted = _load_user_record()
+            user = (
+                _session_get("username")
+                or (request.authorization.username if request.authorization is not None else None)
+                or (persisted.get("username") if persisted else None)
+                or request.remote_addr
+            )
         # Redact sensitive fields from values before serializing to the audit log.
         path_is_sensitive = any(_is_sensitive_key(component) for component in path)
         redacted_old_value = "[REDACTED]" if path_is_sensitive and old_value not in (None, "") else _redact_sensitive(old_value)

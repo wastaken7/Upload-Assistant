@@ -667,6 +667,7 @@ class Meta:
     we_rechecked_torrent: bool = False
     webdv: bool = False
     webui: str | None = None
+    webui_reset_auth: bool = False
     write_audio_languages: bool | None = None
     write_hc_languages: bool | None = None
     write_subtitle_languages: bool | None = None

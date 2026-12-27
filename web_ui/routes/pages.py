@@ -198,9 +198,17 @@ def login_recovery():
 @bp.route("/config")
 def config_page():
     """Serve the config UI"""
+    local_access = security_mod._local_auth_bypass()
+    # A bookmarked local page has no prior session or referring page. Only
+    # bootstrap the HTML shell here. Config API reads and writes still check
+    # the session token and origin.
+    if local_access:
+        direct_navigation = _request_header("Sec-Fetch-Site") in {"", "none"} and not _request_header("Origin") and not _request_header("Referer")
+        if not direct_navigation and not security_mod._verify_same_origin():
+            return jsonify({"error": "Origin validation failed", "success": False}), 403
     # Require a CSRF token or same-origin Referer for the config page when
     # the user is authenticated to reduce cross-site information leakage.
-    if security_mod._is_authenticated() and not security_mod._verify_csrf_header():
+    elif security_mod._is_authenticated() and not security_mod._verify_csrf_header():
         referer = _request_header("Referer")
         # Compute an "effective" scheme taking into account common proxies
         # that may not set X-Forwarded-Proto but do set Cloudflare headers.
@@ -260,6 +268,7 @@ def config_page():
             "config.html",
             app_version=APP_VERSION,
             csrf_token=_ensure_csrf_token(),
+            local_access=local_access,
         )
     except Exception as e:
         console.print(f"Error loading config template: {e}", markup=False)
