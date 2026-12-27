@@ -313,7 +313,9 @@ class TrackerSetup:
         if not await self.should_update(file_path):
             return file_path
 
-        api_key = self.config["TRACKERS"][tracker]["api_key"].strip()
+        api_key = str(self.config.get("TRACKERS", {}).get(tracker, {}).get("api_key") or "").strip()
+        if not api_key:
+            return None
         auth_mode = getattr(tracker_instance, "banned_groups_auth_mode", "bearer")
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if auth_mode == "bearer":
@@ -502,7 +504,21 @@ class TrackerSetup:
         if "taoe" in group_tags:
             group_tags = "taoe"
 
-        if tracker.upper() in ("AITHER", "ANIMECOVE", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
+        if tracker.upper() in (
+            "AITHER",
+            "ANIMECOVE",
+            "CAPYBARABR",
+            "DARKPEERS",
+            "INFINITYHD",
+            "LST",
+            "LUMINARR",
+            "MIDNIGHTSCENE",
+            "SAMARITANO",
+            "SPEEDAPP",
+            "ULCX",
+            "VULTU",
+            "ZENITH",
+        ):
             file_path = await self.get_banned_groups(meta, tracker)
             if lst_video and (not file_path or file_path == "empty"):
                 return self._lst_ban_list_unavailable(meta)
