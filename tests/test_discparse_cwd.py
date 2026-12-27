@@ -20,7 +20,9 @@ def test_dvd_info_uses_disc_paths_without_changing_process_directory(tmp_path: P
         assert Path(video).parent == disc_dir
         if output == "JSON":
             return '{"media": {"track": [{}, {"Duration": "120"}]}}'
-        return "General\n"
+        # MediaInfo can use separators different from the host's native path.
+        reported_path = video.replace("\\", "/") if "\\" in video else video.replace("/", "\\")
+        return f"General\r\nComplete name    : {reported_path}\r\n"
 
     starting_directory = Path.cwd()
     parser = DiscParse({"DEFAULT": {}})
@@ -30,6 +32,10 @@ def test_dvd_info_uses_disc_paths_without_changing_process_directory(tmp_path: P
     assert Path.cwd() == starting_directory
     assert result[0]["main_set"] == ["01_1.VOB"]
     assert result[0]["disc_size"] == 0.0
+    for key in ("ifo_mi", "ifo_mi_full"):
+        assert result[0][key] == "General\nComplete name    : VTS_01_0.IFO\n"
+    for key in ("vob_mi", "vob_mi_full"):
+        assert result[0][key] == "General\nComplete name    : VTS_01_1.VOB\n"
 
 
 def test_dvd_info_reports_discs_without_a_usable_vob_set_duration(tmp_path: Path) -> None:

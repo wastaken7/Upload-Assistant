@@ -20,7 +20,7 @@ from bin.get_playlist import MplsParser
 from src import language_names, webui_events
 from src.binaries import configured_binary
 from src.console import console, logger, progress_display, prompt_in_thread
-from src.mediainfo import MediaInfo
+from src.mediainfo import MediaInfo, strip_mediainfo_paths
 from src.meta import Meta
 from src.resource_coordinator import holds_slot
 from src.webui_progress import complete_progress, has_progress_callback, publish_progress
@@ -679,15 +679,9 @@ class DiscParse:
                 asyncio.to_thread(MediaInfo.parse, vob, output="STRING", full=False),
                 asyncio.to_thread(MediaInfo.parse, ifo, output="STRING", full=False),
             )
-            vob_mi_output = str(vob_mi_raw).replace("\r\n", "\n")
-            ifo_mi_output = str(ifo_mi_raw).replace("\r\n", "\n")
-            each["vob_mi"] = vob_mi_output
-            each["ifo_mi"] = ifo_mi_output
-            each["vob_mi_full"] = vob_mi_output
-            each["ifo_mi_full"] = ifo_mi_output
-
-            for key in ("vob_mi", "ifo_mi", "vob_mi_full", "ifo_mi_full"):
-                each[key] = each[key].replace(str(disc_path) + os.sep, "")
+            for key, raw in (("vob_mi", vob_mi_raw), ("ifo_mi", ifo_mi_raw)):
+                report = strip_mediainfo_paths(str(raw).replace("\r\n", "\n"))
+                each[key] = each[f"{key}_full"] = report.replace(str(disc_path) + os.sep, "")
 
             size = sum(f.stat().st_size for f in disc_path.iterdir() if f.is_file()) / float(1 << 30)
             each["disc_size"] = round(size, 2)

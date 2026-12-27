@@ -2,8 +2,6 @@
 import re
 from typing import Any, ClassVar
 
-import aiofiles
-
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers.common import Common
@@ -112,12 +110,10 @@ class Locadora(UNIT3D):
         return {"name": name}
 
     async def get_mediainfo(self, meta: Meta) -> dict[str, str]:
-        if meta.is_disc == "BDMV":
-            mediainfo = await self.common.get_bdmv_mediainfo(meta, remove=["File size", "Overall bit rate"], char_limit=20000)
-        else:
-            async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/MEDIAINFO_CLEANPATH.txt", encoding="utf-8") as f:
-                mediainfo = await f.read()
+        if meta.is_disc != "BDMV":
+            return await super().get_mediainfo(meta)
 
+        mediainfo = await self.common.get_bdmv_mediainfo(meta, remove=["File size", "Overall bit rate"], char_limit=20000)
         return {"mediainfo": mediainfo}
 
     async def get_description(self, meta: Meta) -> dict[str, str]:

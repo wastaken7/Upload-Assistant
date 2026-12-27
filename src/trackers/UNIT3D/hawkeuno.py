@@ -579,6 +579,9 @@ class HawkeUno(UNIT3D):
             bdinfo_path = f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/BD_SUMMARY_00.txt"
             async with aiofiles.open(bdinfo_path, "rb") as f:
                 files["bdinfo"] = ("bdinfo.txt", await f.read(), "text/plain")
+        elif meta.is_disc == "DVD":
+            mediainfo = (await self.get_mediainfo(meta))["mediainfo"]
+            files["mediainfo"] = ("mediainfo.txt", mediainfo.encode("utf-8"), "text/plain")
         else:
             mediainfo_path = f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/MEDIAINFO_CLEANPATH.txt"
             async with aiofiles.open(mediainfo_path, "rb") as f:
