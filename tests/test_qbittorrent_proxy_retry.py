@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from src.torrent_clients.qbittorrent import QbittorrentClientMixin, _RetryableProxyResponseError
+from src.torrent_clients.qbittorrent import QbittorrentClientMixin, _ProxyResponseError, _RetryableProxyResponseError
 
 
 class FakeProxySession:
@@ -142,12 +142,121 @@ async def test_direct_add_recovers_if_torrent_already_present_after_failure(monk
 
 
 @pytest.mark.asyncio
+async def test_proxy_add_accepts_409_when_torrent_already_exists():
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(409)],
+        get_responses=[httpx.Response(200, json=[{"hash": "ABC123"}])],
+    )
+
+    await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_proxy_add_raises_on_409_when_torrent_not_present():
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(409)],
+        get_responses=[httpx.Response(200, json=[])],
+    )
+
+    with pytest.raises(_ProxyResponseError, match="HTTP 409"):
+        await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_proxy_add_raises_on_409_when_info_hash_does_not_match():
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(409)],
+        get_responses=[httpx.Response(200, json=[{"hash": "other999"}])],
+    )
+
+    with pytest.raises(_ProxyResponseError, match="HTTP 409"):
+        await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_proxy_add_accepts_200_fails_when_torrent_already_exists():
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(200, text="Fails.")],
+        get_responses=[httpx.Response(200, json=[{"hash": "abc123"}])],
+    )
+
+    await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_proxy_add_raises_on_200_fails_when_torrent_not_present():
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(200, text="Fails.")],
+        get_responses=[httpx.Response(200, json=[])],
+    )
+
+    with pytest.raises(_ProxyResponseError, match="rejected"):
+        await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_proxy_add_retries_transient_error_during_409_verification(monkeypatch):
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(409)],
+        get_responses=[httpx.Response(502), httpx.Response(200, json=[{"hash": "abc123"}])],
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+
+    await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 2  # noqa: S101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("info_response", [httpx.Response(200, text="not-json"), httpx.Response(200, json={"error": "bad"})])
+async def test_proxy_add_rejects_invalid_info_payload_on_409(info_response):
+    client = QbittorrentClientMixin()
+    session = FakeProxySession(
+        post_responses=[httpx.Response(409)],
+        get_responses=[info_response],
+    )
+
+    with pytest.raises(_ProxyResponseError):
+        await client._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {"savepath": "/data"}, {})
+
+    assert session.post_calls == 1  # noqa: S101
+    assert session.get_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
 async def test_direct_add_handles_conflict_409(monkeypatch):
     import qbittorrentapi
 
     client = QbittorrentClientMixin()
     fake_qbt = FakeDirectClient(
         add_side_effects=[qbittorrentapi.Conflict409Error("torrent already exists")],
+        info_responses=[[{"hash": "abc123"}]],
     )
 
     async def no_sleep(_seconds):
@@ -158,3 +267,26 @@ async def test_direct_add_handles_conflict_409(monkeypatch):
     await client._add_torrent_direct(fake_qbt, "abc123", {"save_path": "/data"})
 
     assert fake_qbt.add_calls == 1  # noqa: S101
+    assert fake_qbt.info_calls == 1  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_direct_add_reraises_conflict_409_when_torrent_not_present(monkeypatch):
+    import qbittorrentapi
+
+    client = QbittorrentClientMixin()
+    fake_qbt = FakeDirectClient(
+        add_side_effects=[qbittorrentapi.Conflict409Error("invalid torrent")],
+        info_responses=[[]],
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+
+    with pytest.raises(qbittorrentapi.Conflict409Error):
+        await client._add_torrent_direct(fake_qbt, "abc123", {"save_path": "/data"})
+
+    assert fake_qbt.add_calls == 1  # noqa: S101
+    assert fake_qbt.info_calls == 1  # noqa: S101
