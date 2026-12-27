@@ -1171,20 +1171,26 @@ async def test_legacy_recovery_and_poll_ignore_hashless_and_unrelated_rows(job, 
 
 
 @pytest.mark.asyncio
-async def test_rejected_legacy_add_never_replays_via_webui_fallback(job):
+@pytest.mark.parametrize("response", [httpx.Response(409), httpx.Response(200, text="Fails.")])
+@pytest.mark.parametrize("found", [False, True])
+async def test_rejected_legacy_add_never_replays_via_webui_fallback(job, response, found):
     clients, meta, torrent = job
     config = {"qui_proxy_url": "https://proxy.invalid", "qbit_url": "http://example.invalid", "qbit_port": 8080, "qbit_user": "test"}
     session = AsyncMock()
-    session.post.return_value = httpx.Response(409)
-    session.get.side_effect = [httpx.Response(502), httpx.Response(200, json=[])]
+    session.post.return_value = response
+    rows = [{"hash": torrent.infohash, "state": "stalledUP"}] if found else []
+    session.get.side_effect = [httpx.Response(502), httpx.Response(200, json=[])] + [httpx.Response(200, json=rows)] * 3
     with (
         patch.object(clients, "_open_qbit_access", return_value=QbitAccess(config, config["qui_proxy_url"], session)),
         patch.object(clients, "init_qbittorrent_client") as direct,
+        patch.object(clients, "_qbit_action") as action,
         patch("asyncio.sleep"),
     ):
-        assert await clients.qbittorrent(str(meta.path), torrent, "/films", "/films", config, "", meta.filelist, meta, "TEST") is False
+        assert await clients.qbittorrent(str(meta.path), torrent, "/films", "/films", config, "", meta.filelist, meta, "TEST") is found
     session.post.assert_awaited_once()
-    assert session.get.await_count == 2
+    # On a match, the last two reads confirm the add and report its state.
+    assert session.get.await_count == 5
+    assert action.await_count == int(found)
     direct.assert_not_awaited()
 
 

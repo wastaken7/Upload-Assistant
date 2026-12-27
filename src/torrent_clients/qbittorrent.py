@@ -81,6 +81,10 @@ class _ProxyResponseError(Exception):
 class _ProxyAddError(_ProxyResponseError):
     """The proxy returned an add result. Never replay it through the WebUI."""
 
+    def __init__(self, message: str, *, possible_duplicate: bool = False) -> None:
+        super().__init__(message)
+        self.possible_duplicate = possible_duplicate
+
 
 def _check_action_response(response: requests.Response, **_kwargs: Any) -> None:
     # The library discards action response bodies. Leave HTTP errors to its
@@ -442,8 +446,7 @@ class QbittorrentClientMixin:
             raise _RetryableProxyResponseError(f"proxy returned HTTP {response.status_code}")
         raise _ProxyResponseError(f"proxy returned HTTP {response.status_code}")
 
-    async def _proxy_has_torrent(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str | QbitHashes) -> bool:
-        hashes = qbit_hashes(infohash)
+    async def _proxy_torrent_rows(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, hashes: QbitHashes) -> list[object]:
         info_response = await qbt_session.get(f"{qbt_proxy_url}/api/v2/torrents/info", params={"hashes": hashes.id})
         self._raise_for_proxy_response(info_response)
         try:
@@ -452,36 +455,50 @@ class QbittorrentClientMixin:
             raise _ProxyResponseError("proxy returned invalid JSON for torrent info.") from error
         if not _is_obj_list(rows):
             raise _ProxyResponseError("proxy returned unexpected torrent info payload.")
-        return hashes.in_rows(rows)
+        return rows
+
+    async def _proxy_has_torrent(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str | QbitHashes) -> bool:
+        hashes = qbit_hashes(infohash)
+        return hashes.in_rows(await self._proxy_torrent_rows(qbt_session, qbt_proxy_url, hashes))
 
     async def _add_torrent_via_proxy(self, qbt_session: httpx.AsyncClient, qbt_proxy_url: str, infohash: str | QbitHashes, data: dict[str, str], files: dict[str, Any]) -> None:
         hashes = qbit_hashes(infohash)
         attempted = False
         transient = (TimeoutError, httpx.HTTPError, _RetryableProxyResponseError)
 
-        async def present() -> bool:
-            return await self._proxy_has_torrent(qbt_session, qbt_proxy_url, hashes)
-
         async def add_via_proxy() -> None:
             nonlocal attempted
             # A timeout or 5xx can hide a successful POST. Check before resubmitting.
-            if attempted and await present():
+            if attempted and await self._proxy_has_torrent(qbt_session, qbt_proxy_url, hashes):
                 return
             attempted = True
             response = await qbt_session.post(f"{qbt_proxy_url}/api/v2/torrents/add", data=data, files=files)
             if response.status_code == 409:
-                raise _ProxyAddError("qBittorrent added nothing (HTTP 409).")
+                raise _ProxyAddError("qBittorrent added nothing (HTTP 409).", possible_duplicate=True)
             self._raise_for_proxy_response(response)
             outcome = add_outcome(response.text, hashes)
             if outcome is not AddOutcome.ACCEPTED:
-                raise _ProxyAddError("qBittorrent rejected the torrent." if outcome is AddOutcome.REJECTED else "qBittorrent did not confirm the torrent.")
+                message = "qBittorrent rejected the torrent." if outcome is AddOutcome.REJECTED else "qBittorrent did not confirm the torrent."
+                raise _ProxyAddError(message, possible_duplicate=response.text.strip().lower() == "fails.")
 
         try:
             await self.retry_qbt_operation(add_via_proxy, "Add torrent to qBittorrent via proxy", initial_timeout=14.0, retryable_errors=transient)
         except _ProxyAddError as rejection:
-            # An existing duplicate is harmless. Only the read may be retried now.
+            # qui can briefly list no rows for a torrent qBittorrent has just accepted.
+            # Share the polling budget across transport retries. Never repeat the add.
+            delays = iter((0.25, 0.75, 1.25) if rejection.possible_duplicate else ())
+
+            async def verify() -> bool:
+                rows = await self._proxy_torrent_rows(qbt_session, qbt_proxy_url, hashes)
+                for delay in delays:
+                    if rows:
+                        break
+                    await asyncio.sleep(delay)
+                    rows = await self._proxy_torrent_rows(qbt_session, qbt_proxy_url, hashes)
+                return hashes.in_rows(rows)
+
             try:
-                if await self.retry_qbt_operation(present, "Check existing torrent via proxy", retryable_errors=transient):
+                if await self.retry_qbt_operation(verify, "Check existing torrent via proxy", retryable_errors=transient):
                     return
             except (*transient, _ProxyResponseError) as error:
                 raise rejection from error
