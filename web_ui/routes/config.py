@@ -328,7 +328,7 @@ def config_routing():
         cross = bool(sample.get("cross"))
         name, media = route(config, sample["media"], sample.get("anime", False), path, tracker, cross, sources)
         client = options(config, name, media)
-        category, tags = qbit_labels(client, Meta(), tracker, cross)
+        category, tags = qbit_labels(client, Meta(), tracker, cross, routed=True)
         folder = config.get("TRACKERS", {}).get(tracker, {}).get("link_dir_name") or ""
         destination, placement = _preview_placement(client, path, tracker, folder)
         preview: dict[str, Any] = {"success": True, "client": name, "media": media, "path": destination, "placement": placement, "category": category, "tags": tags}
@@ -359,6 +359,21 @@ def _check_routing_clients(before: dict[str, Any], after: dict[str, Any]) -> Non
             raise RouteHold("A routing destination is missing or is no longer a qBittorrent client. Reload or remove its card.")
 
 
+def _stage_field_updates(source: str, updates: object) -> tuple[str, list[dict[str, Any]]]:
+    """Validate the whole field batch before publishing it with any routing edits."""
+    if not _is_obj_list(updates) or not 1 <= len(updates) <= 1000 or not all(_is_str_dict(update) for update in updates):
+        raise ValueError("Provide between 1 and 1000 configuration updates")
+    example_config = config_store_mod._load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
+    records: list[dict[str, Any]] = []
+    for update in cast(list[dict[str, Any]], updates):
+        source, record = config_store_mod._apply_config_update(source, example_config, update)
+        records.append(record)
+    if any(record["path"][0] == "TRACKERS" and (len(record["path"]) <= 2 or record["path"][2] == "cli_alias") for record in records):
+        # Validate the final batch, so two aliases can be swapped together.
+        tracker_cli_aliases(_parse_config_source(source))
+    return source, records
+
+
 @bp.route("/api/config_routing_save", methods=["POST"])
 @_config_write_route
 def config_routing_save():
@@ -373,17 +388,23 @@ def config_routing_save():
             raise RouteHold("Provide routing status and instance assignments.")
         draft = _routing_draft(data, saved)
         validate_settings(draft)
-        _check_routing_clients(config, dict(config, TORRENT_ROUTING=draft))
-        updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
     except RouteHold as error:
         return jsonify({"success": False, "error": str(error)}), 400
     except OSError, SyntaxError, ValueError, TypeError, AttributeError:
         return jsonify({"success": False, "error": "Invalid configuration or missing data/config.py."}), 400
-    records: list[dict[str, Any]] = [
+    records: list[dict[str, Any]] = []
+    try:
+        if "updates" in data:
+            source, records = _stage_field_updates(source, data["updates"])
+        updated = _replace_config_value_in_source(source, ["TORRENT_ROUTING"], _python_literal(draft))
+        _check_routing_clients(config, _parse_config_source(updated))
+    except (ValueError, TypeError, RouteHold) as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    records.extend(
         {"action": "update", "path": ["TORRENT_ROUTING", key], "prior_value": "<redacted>" if saved.get(key) else None, "value": "<redacted>" if value else None}
         for key, value in draft.items()
         if value != saved.get(key)
-    ]
+    )
     replace_config_source(path, updated, original)
     _audit_config_updates(records, True)
     return jsonify({"success": True, "has_key": bool(draft["api_key"])})
@@ -469,21 +490,13 @@ def config_update():
     data = _request_json_dict()
     is_batch = "updates" in data
     updates = data.get("updates") if is_batch else [data]
-    if not _is_obj_list(updates) or not 1 <= len(updates) <= 1000 or not all(_is_str_dict(update) for update in updates):
-        return jsonify({"success": False, "error": "Provide between 1 and 1000 configuration updates"}), 400
 
     config_path = context_mod.STATE_DIR / "data" / "config.py"
     original_bytes = config_path.read_bytes()
     source = original_bytes.decode("utf-8")
-    example_config = config_store_mod._load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
     records: list[dict[str, Any]] = []
     try:
-        for update in cast(list[dict[str, Any]], updates):
-            source, record = config_store_mod._apply_config_update(source, example_config, update)
-            records.append(record)
-        if any(record["path"][0] == "TRACKERS" and (len(record["path"]) <= 2 or record["path"][2] == "cli_alias") for record in records):
-            # Validate the final batch, so two aliases can be swapped together.
-            tracker_cli_aliases(_parse_config_source(source))
+        source, records = _stage_field_updates(source, updates)
         if any(record["path"][0] == "TORRENT_CLIENTS" for record in records):
             _check_routing_clients(_parse_config_source(original_bytes.decode("utf-8")), _parse_config_source(source))
         # A bad edit anywhere in the batch leaves the original file untouched.

@@ -470,6 +470,24 @@ def test_automatic_routing_editor_keeps_native_credentials_server_side(redaction
     assert save(draft)[1] == 403
 
 
+@pytest.mark.usefixtures("redaction_config")
+def test_routing_preview_distinguishes_cleared_cross_seed_labels_from_inheritance():
+    rule = {}
+    card = {"defaults": {"qbit_cat": "series", "qbit_tag": "tv"}, "types": {"TV": rule}}
+    data = {"action": "preview", "instances": {"qbittorrent": card}, "sample": {"media": "TV", "cross": True}}
+
+    def labels():
+        result, status = _call("/api/config_routing", config_routes.config_routing, data)
+        assert status == 200
+        return result["category"], result["tags"]
+
+    assert labels() == ("series", "tv")
+    rule.update(qbit_cross_cat="", qbit_cross_tag="")
+    assert labels() == (None, None)
+    data["sample"]["cross"] = False
+    assert labels() == ("series", "tv")
+
+
 def test_routing_repair_validation_and_safe_preview(redaction_config):
     def request(**data):
         return _call("/api/config_routing", config_routes.config_routing, data)
@@ -504,6 +522,48 @@ def test_routing_reauth_required(redaction_config, reauth_account):
         result, status = _call(path, view, {"action": action, "url": "https://qui.invalid", "api_key": "fixture"})
         assert status == 403 and not result["success"]
     assert original == redaction_config.read_bytes()
+
+
+def test_routing_and_named_client_edits_publish_one_snapshot(redaction_config, monkeypatch):
+    from web_ui.config_store import _parse_config_source
+
+    writes = []
+    replace = config_routes.replace_config_source
+
+    def record_write(path, source, original):
+        writes.append(_parse_config_source(source))
+        replace(path, source, original)
+
+    monkeypatch.setattr(config_routes, "replace_config_source", record_write)
+    draft = {
+        "enabled": True,
+        "instances": {"qbittorrent": {"types": {"TV": {}}}},
+        "updates": [
+            {"path": ["TORRENT_CLIENTS", "qbittorrent", "qbit_url"], "value": "https://new.invalid"},
+            {"path": ["TORRENT_CLIENTS", "qbittorrent", "qbit_pass"], "value": "new-fixture"},
+        ],
+    }
+    response, status = _call("/api/config_routing_save", config_routes.config_routing_save, draft)
+    assert status == 200 and "new-fixture" not in json.dumps(response)
+    assert writes == [_parse_config_source(redaction_config.read_text(encoding="utf-8"))]
+    assert writes[0]["TORRENT_ROUTING"]["enabled"]
+    assert writes[0]["TORRENT_CLIENTS"]["qbittorrent"]["qbit_url"] == "https://new.invalid"
+    assert writes[0]["TORRENT_CLIENTS"]["qbittorrent"]["qbit_pass"] == draft["updates"][1]["value"]
+
+
+@pytest.mark.parametrize("field,value", [("qbit_pass", REDACTED_PLACEHOLDER), ("torrent_client", "deluge")])
+def test_routing_save_checks_all_staged_fields_before_activation(redaction_config, field, value):
+    before = redaction_config.read_bytes()
+    draft = {
+        "enabled": True,
+        "instances": {"qbittorrent": {"types": {"TV": {}}}},
+        "updates": [
+            {"path": ["TORRENT_CLIENTS", "qbittorrent", "qbit_url"], "value": "https://new.invalid"},
+            {"path": ["TORRENT_CLIENTS", "qbittorrent", field], "value": value},
+        ],
+    }
+    assert _call("/api/config_routing_save", config_routes.config_routing_save, draft)[1] == 400
+    assert redaction_config.read_bytes() == before
 
 
 def test_routing_named_rename_and_delete(redaction_config):

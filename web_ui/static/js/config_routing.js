@@ -139,7 +139,7 @@
         ca_file: url ? ca_file : "",
       };
     }
-    async function save() {
+    async function save(updates = [], appliedRenames = new Map()) {
       if (!edits) return;
       if (url && newServer)
         throw new Error("Refresh instances before saving a new Qui server.");
@@ -147,7 +147,20 @@
         enabled: draft.enabled,
         instances: serialize(instances),
       };
-      const data = await request("save", { ...connection(), ...values });
+      // The rename endpoint has already migrated saved cards. Apply the same
+      // names to this draft without changing it if the combined write fails.
+      for (const [before, after] of appliedRenames) {
+        if (!Object.hasOwn(values.instances, before)) continue;
+        if (Object.hasOwn(values.instances, after))
+          throw new Error("Choose a different routing client name.");
+        values.instances[after] = values.instances[before];
+        delete values.instances[before];
+      }
+      const data = await request("save", {
+        ...connection(),
+        ...values,
+        ...(updates.length && { updates }),
+      });
       setSaved({
         ...values,
         url,

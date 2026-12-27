@@ -1,0 +1,58 @@
+"""Continue a journaled normal upload after tracker submission has succeeded."""
+
+import asyncio
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from torf import TorfError, Torrent
+
+from src.meta import Meta
+from src.temp_paths import release_temp_dir
+from src.torrent_clients.injection import inject
+from src.torrent_clients.qbittorrent import QbittorrentClientMixin
+from src.torrent_clients.qui import RouteHold
+
+
+def _load_release(base_dir: str, path: Path, tracker: str) -> tuple[Meta, Torrent]:
+    folder = release_temp_dir(base_dir, path.name)
+    try:
+        saved: dict[str, Any] = json.loads((folder / "meta.json").read_bytes())
+        if saved.get("uuid") != path.name or Path(saved["path"]) != path:
+            raise RouteHold("The saved release does not match the selected path.")
+        status = saved.get("tracker_status", {}).get(tracker, {})
+        if saved.get("debug") or status.get("upload_success") is not True or status.get("skip_client_injection"):
+            raise RouteHold("No successful upload eligible for client recovery on that tracker.")
+        # Restore only the original routing inputs, never queue or upload options.
+        meta = Meta(
+            base_dir=base_dir,
+            path=str(path),
+            uuid=path.name,
+            category=saved["category"],
+            anime=saved.get("anime", False),
+            is_sports=saved.get("is_sports", False),
+            filelist=saved.get("filelist", []),
+            qbit_cat=saved.get("qbit_cat"),
+            qbit_tag=saved.get("qbit_tag"),
+            tracker_status={tracker: status},
+        )
+        return meta, Torrent.read(folder / f"[{tracker}].torrent")
+    except OSError, TorfError, KeyError, AttributeError, TypeError, ValueError, OverflowError:
+        raise RouteHold("Cannot load the saved release metadata and tracker torrent. Check the original tmp directory.") from None
+
+
+async def retry_injection(args: Meta, clients: QbittorrentClientMixin, trackers: Mapping[str, Any]) -> None:
+    tracker = Meta.canonical_tracker_name((args.retry_injection or "").strip())
+    tracker_class = trackers.get(tracker)
+    if not tracker_class or getattr(tracker_class, "is_usenet", False):
+        raise RouteHold("Specify one torrent tracker for --retry-injection.")
+    if not clients.config.get("TORRENT_ROUTING", {}).get("enabled"):
+        raise RouteHold("Enable routing to recover a pending client add.")
+    requested = args.requested_clients() or []
+    if not args.path or args.debug or args.no_seed or args.client_disabled() or len(requested) > 1:
+        raise RouteHold("Recovery requires one release and at most one enabled client, without debug or --no-seed.")
+    meta, torrent = await asyncio.to_thread(_load_release, args.base_dir, Path(args.path).resolve(), tracker)
+    seeding = await inject(clients, meta, tracker, False, torrent, requested[0] if requested else None, pending_only=True)
+    if seeding and hasattr(tracker_class, "after_client_add"):
+        await tracker_class(config=clients.config).after_client_add(meta)

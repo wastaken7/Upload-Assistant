@@ -510,6 +510,7 @@ class Meta:
     retake: bool = False
     retrieved_aka: str | None = None
     retry_count: int = 0
+    retry_injection: str | None = None
     reuse_torrent_client: str | None = None
     reuse_torrent_infohash: str | None = None
     reuse_torrent_path: str | None = None

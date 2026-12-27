@@ -99,7 +99,7 @@ def _rejected(data: Mapping[str, Any]) -> bool:
         return True
     if any(value for key, value in data.items() if key.startswith("failed")):
         return True
-    return not _positive_count(data, _PENDING_COUNTS) and any(data.get(key) == 0 for key in _COUNTS)
+    return not _positive_count(data, _PENDING_COUNTS) and any(type(data.get(key)) is int and data[key] == 0 for key in _COUNTS)
 
 
 def add_failed(result: object) -> bool:

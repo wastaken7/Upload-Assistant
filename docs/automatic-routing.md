@@ -4,9 +4,9 @@ Routing is optional and off by default. It selects where Upload Assistant adds a
 
 ## Connect Qui
 
-1. In Qui, create a **native API key** with **Instances read** and **Torrents write**. Limit it to the qBittorrent instances UA should see. Torrents write is a broad permission. Keep the key private and use HTTPS.
+1. In Qui, create a **native API key** with **Instances read** and **Torrents write**. Limit it to the qBittorrent instances UA should see. Torrents write is a broad permission. Keep the key private. HTTPS is required except on localhost and loopback IP addresses.
 2. Open **Torrent Clients → Automatic torrent routing** in the WebUI. Enter the server URL, including any base path, without `/api` or a proxy key. Enter the native key and select **Refresh instances**.
-3. Check one or more media types per card. Open **Instance defaults** to set labels and paths. Each selected type has overrides and optional filters. Empty overrides inherit the instance settings.
+3. Check one or more media types per card. Open **Instance defaults** to set labels and paths. Each selected type has overrides and optional filters. Use **Inherit** to use the instance settings or **Clear** to omit a label.
 4. Use **Preview a route** to simulate the rules. Turn on **Enable routing** and select **Save Config**. Drafts survive tab changes. Review any overlap warnings before saving.
 
 Discovery uses `GET /api/instances` and keeps assignments by ID across renames. New instances start unassigned. Refresh shows offline instances and saved IDs that disappeared or are no longer authorized. Use **Remove card** for retired assignments. Switching servers in the editor starts with unassigned native cards because IDs are local to each server. Changing the address or CA file requires entering the key again. For a private CA, supply the absolute PEM path on the UA host under **Advanced connection settings**. Certificate verification stays enabled.
@@ -24,8 +24,16 @@ To use a direct qBittorrent connection or a legacy Qui proxy, configure it as a 
 - In Results, review the hold, choose a verified client next to **Retry**. Leave **Automatic** selected to recheck the same rules. A change to saved routing policy requires an explicit client for that prepared release. If you disable routing after preparation, automatic retries stay on hold. Choose a named client or restore the original routing settings to use Qui. **Retry all failed** offers only clients shared by all failed trackers. From the CLI, retry only the affected trackers with `--trackers TRACKER --client qui:7`. An explicit client bypasses automatic selection. UA checks the selected qBittorrent destination before posting and verifies the payload and placement again at injection.
 - UA checks ownership again at injection because conditions can change after preflight. If injection is held after the tracker accepts the upload, UA reports the hold in the log and WebUI and keeps the tracker marked successful. Avoid resubmitting an already successful tracker upload.
 - For failed trackers, the session retry API accepts a `client` override with one or more comma-separated configured names or Qui IDs. Omitting the field keeps the original selection. Sending `"client": ""` selects **Automatic** and clears any earlier override. This requires routing to be enabled. Switching modes keeps pending submissions for the same client so that a retry cannot submit the same add twice while it is unconfirmed.
-- Each prepared release keeps a policy fingerprint and subsequent decisions in `tmp/<release>/torrent-routing.json`. The policy includes storage mappings and endpoints of other clients that could own the payload. A retry rechecks the policy, payload, target and hash. A stale automatic decision requires explicit selection. Existing complete hashes are left alone. UA records each submission before contacting the client. A lost response triggers a lookup by exact hash. Recovery requires the same endpoint, hash and placement. For an acknowledged add, UA compares qBittorrent's original addition time with its current value. If the time changed or UA never recorded it, check the torrent manually. This comparison tolerates server clock differences, but cannot distinguish two additions of the same hash within the same second. If the client never acknowledged the add and the hash appears, UA cannot tell who added it. UA leaves it alone. Check placement and completion in the client before starting it manually.
+- Each prepared release keeps a policy fingerprint and subsequent decisions in `tmp/<release>/torrent-routing.json`. The policy includes storage mappings and endpoints of other clients that could own the payload. A retry rechecks the policy, payload, target and hash. A stale automatic decision requires explicit selection. Existing complete hashes are left alone.
 - After preflight passes, UA reserves the automatic destination before posting. Concurrent runs of the same prepared release share this reservation, even if a tracker later rejects an upload. A conflicting automatic route holds. After deliberately removing an acknowledged torrent, confirm the hash is absent, wait at least two minutes from submission and retry injection with the same explicit client. UA checks the hash again before replacing the missing add. Avoid repeating a successful tracker upload.
+
+## Resume a pending client add
+
+If a tracker accepted a normal upload and the client add is still pending, run `ua "/media/Film.mkv" --retry-injection TRACKER` with the original release path and the tracker short name. If you selected a client explicitly, add `--client NAME` for that same destination. Run once per pending client. This command skips upload preparation and tracker submission. A tracker with a post-add release hook can still check that the seed is running.
+
+Keep the release's `meta.json`, tracker torrent and routing journal together in the original temporary directory. Recovery requires the saved successful upload and a pending add with the same endpoint, hash and placement. For a deliberately removed add, wait at least two minutes and supply the original client explicitly. If the client response was lost and the torrent appeared, verify it manually.
+
+UA attaches a unique temporary `ua-pending-…` tag to each routed torrent it may start. It checks the tag and qBittorrent's addition time before starting the torrent, then removes the temporary tag. Leave the tag in place while recovery is pending. A missing tag, changed addition time or unconfirmed submission requires manual review. If cleanup fails after verification, remove the temporary tag in the client.
 
 ## Storage and cross-seeds
 
@@ -41,7 +49,9 @@ The Qui proxy can return cached file progress while qBittorrent reports the torr
 
 If a library manager imports completed downloads by category, choose a separate category for uploads to avoid importing the same files again. Check the cross-seed category too.
 
-Cross-seeds inherit normal tags and category unless overridden. Disable them by instance or media type if desired. Renamed cross-seeds need explicit linking. UA matches names and sizes, holds ambiguous renames and checks the pieces before creating links. An external torrent needs matching piece hashes from a verified source or a local piece check. UA does not invoke Qui's cross-seed automation.
+Cross-seeds inherit normal tags and category unless overridden. In a routing card, **Clear** saves an empty string and omits that label on cross-seeds. **Inherit** removes the override. Blank cross-seed fields in the underlying named client still inherit normal labels.
+
+Disable cross-seeding by instance or media type if desired. Renamed cross-seeds need explicit linking. UA matches names and sizes, holds ambiguous renames and checks the pieces before creating links. An external torrent needs matching piece hashes from a verified source or a local piece check. UA does not invoke Qui's cross-seed automation.
 
 ### Start verified cross-seeds
 

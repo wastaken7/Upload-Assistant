@@ -11887,15 +11887,8 @@ function ConfigApp() {
       "info",
     );
     let clientsChanged = false;
+    let routingPending = routing.dirty;
     try {
-      // Save against existing names before the rename endpoint migrates cards.
-      if (routing.dirty) {
-        await routing.save();
-        if (pendingChangeCount === 1) {
-          setStatusWithClear("Saved", "success", 1500);
-          return;
-        }
-      }
       for (const [oldName, newName] of pendingRenamedTorrentClients) {
         const response = await apiFetch(
           `${API_BASE}/config_rename_torrent_client`,
@@ -11965,7 +11958,7 @@ function ConfigApp() {
 
       // Stage subsection creation and field edits together. One Save Config
       // action uses one update request, regardless of the number of fields.
-      await window.UAConfigSave.saveUpdates(apiFetch, API_BASE, [
+      const updates = [
         ...toCreate.map((path) => ({ path, value: "{}" })),
         ...pending.map(({ path, value, removeKey }) => {
           // A pending edit must not put an old client name back after rename.
@@ -11976,7 +11969,18 @@ function ConfigApp() {
           }
           return { path, value, remove: Boolean(removeKey) };
         }),
-      ]);
+      ];
+      if (routingPending) {
+        // Activate a policy only with the client endpoints and paths it uses.
+        await routing.save(updates, pendingRenamedTorrentClients);
+        routingPending = false;
+        if (pendingChangeCount === 1) {
+          setStatusWithClear("Saved", "success", 1500);
+          return;
+        }
+      } else {
+        await window.UAConfigSave.saveUpdates(apiFetch, API_BASE, updates);
+      }
       clientsChanged ||= pending.some(
         (change) => change.path[0] === "TORRENT_CLIENTS",
       );
@@ -12022,7 +12026,7 @@ function ConfigApp() {
       setStatusWithClear(error.message || "Failed to save", "error");
     } finally {
       // A client may have changed even when a later field update failed.
-      if (clientsChanged) routing.invalidate();
+      if (clientsChanged && !routingPending) routing.invalidate();
       setIsSaving(false);
     }
   };

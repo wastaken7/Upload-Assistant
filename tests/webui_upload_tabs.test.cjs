@@ -395,23 +395,32 @@ test("a held upload retries only the chosen trackers with an optional explicit c
     async followSession() {},
     async finishTabSession() {},
   });
-  const node = declarations.get("renderRunGuiRetryButton");
-  const render = vm.runInContext(
-    babel.transformSync("(" + source.slice(node.start, node.end) + ")", {
-      presets: [
-        require.resolve("../web_ui/static/js/node_modules/@babel/preset-react"),
-      ],
-    }).code,
-    context,
-  );
-  const form = render(1, ["A"], "Retry", "Retry A", ["qui:7", "qui:8"]);
-  const select = form.props.children[0];
-  assert.equal(select.props.name, "client");
-  assert.deepEqual(
-    context.React.Children.toArray(select.props.children).map(
+  context.runGuiRetryError = null;
+  for (const name of ["renderRunGuiRetryButton", "renderRunGuiRetryAll"]) {
+    const node = declarations.get(name);
+    context[name] = vm.runInContext(
+      babel.transformSync("(" + source.slice(node.start, node.end) + ")", {
+        presets: [
+          require.resolve("../web_ui/static/js/node_modules/@babel/preset-react"),
+        ],
+      }).code,
+      context,
+    );
+  }
+  const options = (form) => {
+    const select = form.props.children[0];
+    assert.equal(select.props.name, "client");
+    return context.React.Children.toArray(select.props.children).map(
       (option) => option.props.value,
-    ),
-    ["", "qui:7", "qui:8"],
+    );
+  };
+  const render = context.renderRunGuiRetryButton;
+  const clients = ["qui:7", "qui:8"];
+  const form = render(1, ["A"], "Retry", "Retry A", clients, true);
+  assert.deepEqual(options(form), ["", ...clients]);
+  assert.deepEqual(
+    options(render(1, ["A"], "Retry", "Retry A", clients, false)),
+    clients,
   );
   for (const client of ["qui:7", ""]) {
     await form.props.onSubmit({
@@ -420,14 +429,35 @@ test("a held upload retries only the chosen trackers with an optional explicit c
     });
   }
   const plain = render(1, ["A"], "Retry", "Retry A", []);
+  assert.ok(!plain.props.children[0]);
   await plain.props.onSubmit({
     preventDefault() {},
     currentTarget: { client: null },
   });
+  const rows = ["A", "B"].map((tracker, i) => ({
+    item: 1,
+    tracker,
+    status: "failed",
+    retryAutomatic: true,
+    retryClients: [clients[i]],
+  }));
+  const retryAll = () =>
+    context.renderRunGuiRetryAll(rows, { trackers: rows, finished: true }).props
+      .children[0];
+  const automatic = retryAll();
+  const choices = options(automatic);
+  assert.deepEqual(choices, [""]);
+  await automatic.props.onSubmit({
+    preventDefault() {},
+    currentTarget: { client: choices[0] },
+  });
+  rows[1].retryAutomatic = false;
+  assert.ok(!retryAll().props.children[0]);
   const base = { session_id: "held", item: 1, trackers: ["A"] };
   assert.deepEqual(requests, [
     ["/api/session_retry", { ...base, client: "qui:7" }],
     ["/api/session_retry", { ...base, client: "" }],
     ["/api/session_retry", base],
+    ["/api/session_retry", { ...base, trackers: ["A", "B"], client: "" }],
   ]);
 });

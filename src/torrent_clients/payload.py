@@ -240,38 +240,59 @@ async def verify_add(
     next_probe = None
     # Allow slow disks on large remuxes, but bound missing/failed submissions.
     loop = asyncio.get_running_loop()
-    started = loop.time()
-    deadline = window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
+    now = loop.time()
+    window = min(6 * 3600, 120 + torrent.size // (8 * 1024 * 1024))
+    deadline = now + window
+    poll_until = missing_until = now + 60
+    pending = "Verification is still pending. Check the stopped torrent in the client."
     delay = 1
-    elapsed = 0
     saw_checking = False
-    while elapsed < deadline:
-        rows = await target.inventory(hashes)
-        elapsed = max(elapsed, int(loop.time() - started))
-        if elapsed >= deadline:
-            break
+
+    async def bounded[T](request: Awaitable[T], until: float | None = None) -> T:
+        nonlocal now
+        limit = deadline if until is None else until
+        try:
+            async with asyncio.timeout_at(limit):
+                result = await request
+        except TimeoutError:
+            raise RouteHold(pending) from None
+        now = max(now, loop.time())
+        if now >= limit:
+            raise RouteHold(pending)
+        return result
+
+    async def queue_idle() -> bool:
+        try:
+            return not await target.has_active_checks()
+        except RouteHold, OSError:
+            # An unavailable queue probe cannot establish that the disk is idle.
+            return False
+
+    while now < poll_until:
+        rows = await bounded(target.inventory(hashes), poll_until)
         if rows:
             row = rows[0]
             if check_add:
-                await check_add(row)
+                await bounded(check_add(row))
             state = row["state"]
             if state in _PROBLEM_ADD_STATES or not manual_placement(row, save):
                 raise RouteHold("Client reported a different save path, automatic management or missing data.")
             if state in _TRANSIENT_ADD_STATES or state == "unknown":
                 if state in {"checkingUP", "checkingDL"} and not saw_checking:
                     saw_checking = True
-                    deadline = elapsed + window
+                    deadline = now + window
             elif complete(row):
-                if not matches_manifest(torrent, layout, await target.files(hashes.id, expected_pieces=torrent.pieces)):
+                files = await bounded(target.files(hashes.id, expected_pieces=torrent.pieces))
+                if not matches_manifest(torrent, layout, files):
                     raise RouteHold("Actual client layout differs from the verified payload.")
-                latest = await target.inventory(hashes)
+                latest = await bounded(target.inventory(hashes))
                 if not latest or not manual_placement(latest[0], save) or not complete(latest[0]):
                     raise RouteHold("Client placement or completion changed during verification.")
                 if check_add:
-                    await check_add(latest[0])
+                    await bounded(check_add(latest[0]))
                 stopped = {"stoppedUP", "pausedUP"}
                 if (not cross or start_cross_seeds) and not existing and state in stopped and latest[0]["state"] in stopped:
-                    await target.action(hashes.id, recheck=False)
+                    await bounded(target.action(hashes.id, recheck=False))
                     return True
                 return latest[0]["state"] in {"uploading", "stalledUP", "forcedUP"}
             elif existing:
@@ -281,21 +302,23 @@ async def verify_add(
                     raise RouteHold("Client verification failed. Check the stopped torrent and payload.")
                 if next_probe is None:
                     if not verified and not saw_checking:
-                        await target.action(hashes.id, recheck=True)
-                        deadline = elapsed + 15 * 60
+                        await bounded(target.action(hashes.id, recheck=True))
+                        deadline = now + 15 * 60
                     # Allow Qui to catch up. A skipped check has no queue to wait for.
-                    next_probe = elapsed + 45
-                elif elapsed >= next_probe:
-                    if verified or not await target.has_active_checks():
+                    next_probe = now + 45
+                elif now >= next_probe:
+                    if verified or await bounded(queue_idle()):
                         break
                     # Keep waiting behind other HDD checks without polling the
                     # whole queue on every exact-hash refresh.
-                    next_probe = elapsed + 60
+                    next_probe = now + 60
             else:
                 raise RouteHold("Unexpected client state for an incomplete torrent. Check the torrent in the client.")
-        elif elapsed >= 60:
+        poll_until = deadline if rows else missing_until
+        if now >= poll_until:
             break
-        await asyncio.sleep(delay)
-        elapsed += delay
+        pause = min(delay, poll_until - now)
+        await asyncio.sleep(pause)
+        now = max(now + pause, loop.time())
         delay = min(delay + 1, 10)
-    raise RouteHold("Verification is still pending. Check the stopped torrent in the client.")
+    raise RouteHold(pending)

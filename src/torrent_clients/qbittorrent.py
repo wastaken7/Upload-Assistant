@@ -145,19 +145,18 @@ class QbitAdd:
         return ("torrent.torrent", self.content, "application/x-bittorrent")
 
 
-def qbit_labels(client: dict[str, Any], meta: Meta, tracker: str, cross: bool) -> tuple[str | None, str | None]:
-    qbt_category = client["qbit_cross_cat"] if cross and client.get("qbit_cross_cat") else client.get("qbit_cat") if not meta.qbit_cat else meta.qbit_cat
-    tag: str | None = None
-    if cross and client.get("qbit_cross_tag"):
-        tag = str(client["qbit_cross_tag"])
-    else:
-        if meta.qbit_tag:
-            tag = str(meta.qbit_tag)
-        elif client.get("use_tracker_as_tag", False) and tracker:
-            tag = str(tracker)
-        elif client.get("qbit_tag"):
-            tag = str(client["qbit_tag"])
-    return qbt_category, tag
+def qbit_labels(client: dict[str, Any], meta: Meta, tracker: str, cross: bool, *, routed: bool = False) -> tuple[str | None, str | None]:
+    def overridden(key: str) -> bool:
+        # routing.options removes empty legacy fields before applying the card.
+        return cross and (key in client if routed else bool(client.get(key)))
+
+    category = meta.qbit_cat or client.get("qbit_cat")
+    tag = meta.qbit_tag or (tracker if client.get("use_tracker_as_tag") and tracker else client.get("qbit_tag"))
+    if overridden("qbit_cross_cat"):
+        category = client["qbit_cross_cat"] or None
+    if overridden("qbit_cross_tag"):
+        tag = client["qbit_cross_tag"]
+    return category, str(tag) if tag else None
 
 
 def has_direct_qbit_auth(client: dict[str, Any]) -> bool:

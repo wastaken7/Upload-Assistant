@@ -521,6 +521,23 @@ def test_retry_replace_client_still_requires_failed_tracker(harness, monkeypatch
     assert launches[-1][0][3:] == [release, "--debug", "--client", selection, "--trackers", "FAKE", "--trackers-pass", "1"]
 
 
+def test_retry_configured_clients_must_have_displayable_names(harness, monkeypatch):
+    valid = "a" * 80
+    hidden = [valid + "a", "path/client"]
+    monkeypatch.setattr("web_ui.config_store.configured_client_names", lambda: [valid, *hidden])
+    monkeypatch.setattr("web_ui.config_store._load_config_from_file", lambda _: {})
+    release, launches, finished_run = harness
+    finished_run("labels", "--debug", ("FAKE", "failed"))
+    app = server.app.test_client()
+    data = {"session_id": "labels", "trackers": ["FAKE"]}
+    for client in hidden:
+        response = app.post("/api/session_retry", json={**data, "client": client})
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "Invalid retry client"
+    assert app.post("/api/session_retry", json={**data, "client": valid}).status_code == 200
+    assert launches[-1][0][3:] == [release, "--debug", "--client", valid, "--trackers", "FAKE", "--trackers-pass", "1"]
+
+
 @pytest.mark.parametrize("automatic", [False, True])
 def test_retry_automatic_clears_prior_client_only_when_selected(harness, monkeypatch, automatic):
     release, launches, finished_run = harness

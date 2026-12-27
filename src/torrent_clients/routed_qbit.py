@@ -9,8 +9,8 @@ import httpx
 import requests
 from torf import Torrent
 
-from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_outcome, qbit_dump, qbit_hashes
-from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin
+from src.torrent_clients.qbit_protocol import AddOutcome, QbitHashes, add_failed, add_outcome, qbit_dump, qbit_hashes
+from src.torrent_clients.qbittorrent import QbitAccess, QbitAdd, QbittorrentClientMixin, _check_action_response
 from src.torrent_clients.qui import AmbiguousAdd, Qui, RouteHold, torrent_endpoint
 
 
@@ -157,6 +157,23 @@ class Target:
             raise RouteHold("qBittorrent did not accept the stopped torrent.")
         if outcome is not AddOutcome.ACCEPTED:
             raise AmbiguousAdd("Client did not confirm the stopped add. Verify the torrent by hash.")
+
+    async def clear_submission_tag(self, tag: str) -> None:
+        # This operation also removes the tag from the client's global tag list.
+        # Never pass configured labels or arbitrary journal contents to deleteTags.
+        if not re.fullmatch(r"ua-pending-[0-9a-f]{32}", tag):
+            raise RouteHold("Unexpected submission tag.")
+        if self.native:
+            await self.native.delete_tag(self.root, tag)
+        elif self.access and self.access.session:
+            result = await self.access.session.post(self.access.proxy_url + "/api/v2/torrents/deleteTags", data={"tags": tag}, follow_redirects=False)
+            if result.status_code not in (200, 204) or add_failed(result.text):
+                raise RouteHold("The proxy did not confirm temporary tag cleanup.")
+        elif self.access and self.access.qbt_client:
+            options: dict[str, Any] = {"allow_redirects": False, "hooks": {"response": _check_action_response}}
+            await asyncio.to_thread(self.access.qbt_client.torrents_delete_tags, tags=tag, requests_args=options)
+        else:
+            raise RouteHold("Destination unavailable.")
 
     async def action(self, infohash: str, *, recheck: bool = False, super_seed: bool = False) -> None:
         if self.native:

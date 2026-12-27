@@ -11366,7 +11366,7 @@ function AudionutsUAGUI() {
         return retryFailedTrackers(item, trackers, client ?? undefined);
       }}
     >
-      {clients?.length > 0 && (
+      {(automatic || clients?.length > 0) && (
         <select
           name="client"
           aria-label={`Retry client for ${trackers.join(", ")}`}
@@ -11374,7 +11374,7 @@ function AudionutsUAGUI() {
           className="ua-run-gui-choice rounded-md border px-2 py-0.5 text-xs"
         >
           {automatic && <option value="">Automatic</option>}
-          {clients.map((name) => (
+          {clients?.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>

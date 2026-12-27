@@ -3320,6 +3320,24 @@ async def do_the_thing(base_dir: str) -> None:
         else:
             meta, _help, _before_args = cast(tuple[Meta, Any, Any], parser.parse(sys.argv[1:], meta))
 
+        # Keep a client-only retry out of queue processing, preparation and tracker submission.
+        if meta.retry_injection is not None:
+            from src.torrent_clients.qui import RouteHold
+            from src.torrent_clients.recovery import retry_injection
+
+            try:
+                _ensure_globals("client", "tracker_class_map")
+                if webui_roots is not None:
+                    meta.path = validate_subprocess_path(meta.path or "")
+                await retry_injection(meta, client, tracker_class_map)
+            except RouteHold as error:
+                logger.error(f"[yellow]Client recovery held: {escape(str(error))}")
+                raise SystemExit(1) from None
+            except Exception as error:
+                logger.error(f"[yellow]Client recovery failed ({type(error).__name__}). Check the client before retrying.")
+                raise SystemExit(1) from None
+            return
+
         # Dynamically set logging level to DEBUG if debug argument is passed or enabled in config
         if meta.debug or bool(config["DEFAULT"].get("debug", False)):
             meta.debug = True

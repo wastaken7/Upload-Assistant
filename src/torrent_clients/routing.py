@@ -107,6 +107,11 @@ def options(config: dict[str, Any], name: str, media: str) -> dict[str, Any]:
     # Only validated routing rules may opt into starting a cross-seed.
     client = base.copy()
     client.pop("start_cross_seeds", None)
+    # Blank legacy cross-seed labels inherit. A blank supplied by the card
+    # below is an explicit clear, distinct from an absent override.
+    for key in ("qbit_cross_cat", "qbit_cross_tag"):
+        if not client.get(key):
+            client.pop(key, None)
     client.update(card.get("defaults", {}))
     client.update(card.get("types", {}).get(media, {}))
     return client

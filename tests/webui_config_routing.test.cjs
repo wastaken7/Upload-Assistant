@@ -352,18 +352,29 @@ test("empty category and tags can override defaults or return to inheritance", a
     },
   });
   const rule = expand(root, "TV shows overrides");
-  for (const label of ["Category", "Tags"]) {
+  for (const label of [
+    "Category",
+    "Tags",
+    "Cross-seed category",
+    "Cross-seed tags",
+  ]) {
     change(control(rule, label), "custom");
     change(control(rule, label), "");
+    assert.equal(control(rule, label).props.placeholder, "None");
   }
   await act(async () => model().save());
   const values = () => calls.at(-1).instances.direct.types.TV;
   assert.equal(values().qbit_cat, "");
   assert.equal(values().qbit_tag, "");
+  assert.equal(values().qbit_cross_cat, "");
+  assert.equal(values().qbit_cross_tag, "");
   await click(control(rule, "Category").parent.parent, "Inherit");
+  await click(control(rule, "Cross-seed tags").parent.parent, "Inherit");
   await act(async () => model().save());
   assert.equal(values().qbit_cat, undefined);
   assert.equal(values().qbit_tag, "");
+  assert.equal(values().qbit_cross_cat, "");
+  assert.equal(values().qbit_cross_tag, undefined);
 });
 
 // Exercise the actual top-bar callbacks independently of unrelated settings.
@@ -431,6 +442,73 @@ test("Save Config owns the routing draft across tab changes, retry and discard",
     calls.map((c) => c.action),
     ["load", "save", "save"],
   );
+});
+
+test("Save Config activates routing and updates its client through a single write request", async () => {
+  const { root, model, calls } = await render({ enabled: false });
+  change(control(root, "Enable routing"), true);
+  const path = ["TORRENT_CLIENTS", "direct", "qbit_url"];
+  const value = "https://new.invalid";
+  const requests = [];
+  const messages = [];
+  const page = callbacks(model(), {
+    pendingChanges: new Map([[path.join("/"), { path, value }]]),
+    pendingFieldChangeCount: 1,
+    sections: [],
+    API_BASE: "/api",
+    setStatusWithClear: (m) => messages.push(m),
+    loadConfigOptions: async () => {},
+    apiFetch: async (url) => requests.push(url),
+  });
+  await act(async () => page.save());
+  assert.equal(messages.at(-1), "Saved");
+  assert.deepEqual(requests, []);
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ["load", "save", "load"],
+  );
+  assert.equal(calls[1].enabled, true);
+  assert.deepEqual(calls[1].updates, [{ path, value, remove: false }]);
+  assert.equal(model().dirty, false);
+});
+
+test("Save Config sends routing and renamed client edits together and retains a failed draft", async () => {
+  const replies = {
+    save: Response.json({ success: false, error: "bad path" }),
+  };
+  const { root, model, calls, update } = await render(
+    { enabled: false },
+    replies,
+  );
+  const renamed = new Map([["direct", "films"]]);
+  await update({ renamed });
+  change(control(root, "Enable routing"), true);
+  const path = ["TORRENT_CLIENTS", "films", "qbit_url"];
+  const value = "https://new.invalid";
+  const requests = [];
+  const messages = [];
+  const page = callbacks(model(), {
+    pendingRenamedTorrentClients: renamed,
+    pendingChanges: new Map([[path.join("/"), { path, value }]]),
+    pendingFieldChangeCount: 1,
+    sections: [],
+    API_BASE: "/api",
+    setStatusWithClear: (m) => messages.push(m),
+    apiFetch: async (url) => {
+      requests.push(url);
+      return Response.json({ success: true });
+    },
+  });
+  await act(async () => page.save());
+  assert.equal(messages.at(-1), "bad path");
+  assert.deepEqual(requests, ["/api/config_rename_torrent_client"]);
+  assert.equal(calls.at(-1).enabled, true);
+  assert.deepEqual(calls.at(-1).updates, [{ path, value, remove: false }]);
+  assert.deepEqual(calls.at(-1).instances.films, settings.instances.direct);
+  assert.equal(calls.at(-1).instances.direct, undefined);
+  assert.ok(model().dirty);
+  assert.ok(model().instances.direct);
+  assert.equal(control(root, "Enable routing").props.checked, true);
 });
 
 test("saving a new client reloads only local settings without discovery", async () => {

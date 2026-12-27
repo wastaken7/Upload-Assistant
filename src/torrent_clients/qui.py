@@ -131,13 +131,13 @@ class Qui:
         except httpx.InvalidURL, ValueError, OSError:
             raise RouteHold("Check the Qui server address, native API key and CA file.") from None
 
-    async def request(self, path: str, **kwargs: Any) -> httpx.Response:
+    async def request(self, path: str, *, method: str | None = None, **kwargs: Any) -> httpx.Response:
         adding = "files" in kwargs
         if adding:
             # Qui allows up to 60 seconds to process an upload. Never replay the POST.
             kwargs["timeout"] = httpx.Timeout(75, connect=12)
         try:
-            response = await self.http.request("POST" if kwargs else "GET", path, **kwargs)
+            response = await self.http.request(method or ("POST" if kwargs else "GET"), path, **kwargs)
         except httpx.HTTPError, ValueError:
             if adding:
                 raise AmbiguousAdd("Lost the Qui add response. Verify the torrent by hash.") from None
@@ -291,6 +291,12 @@ class Qui:
             or add_outcome(body, hashes) is not AddOutcome.ACCEPTED
         ):
             raise AmbiguousAdd("Qui did not confirm the stopped add. Verify the torrent by hash.")
+
+    async def delete_tag(self, root: str, tag: str) -> None:
+        result = await self.request(root.removesuffix("/torrents") + "/tags", method="DELETE", json={"tags": [tag]})
+        body = _json(result)
+        if not isinstance(body, dict) or body.get("message") != "Tags deleted successfully":
+            raise RouteHold("Qui did not confirm temporary tag cleanup.")
 
     async def action(self, root: str, infohash: str, action: str) -> None:
         result = await self.request(root + "/bulk-action", json={"hashes": [infohash], "action": action})

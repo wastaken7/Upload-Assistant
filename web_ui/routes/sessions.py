@@ -17,7 +17,7 @@ from typing import cast
 
 from src.meta import Meta
 from src.torrent_clients.qui import RouteHold, torrent_endpoint
-from src.torrent_clients.routing import retry_clients
+from src.torrent_clients.routing import client_label, retry_clients
 from src.webui_events import GUI_ITEM_POSITION_ENV, GUI_RETRY_TRACKERS_ENV
 from src.webui_paths import MAX_UPLOAD_PATHS, QUEUE_ENV, QUEUE_HASH_ENV, ROOTS_ENV, InspectedDirectories
 from web_ui import config_store
@@ -748,7 +748,7 @@ def retry_session_trackers():
     if client is not None:
         names = (Meta(client=client).requested_clients() or []) if isinstance(client, str) else []
         try:
-            if (not names and client != "") or any(n.startswith("-") or not n.isprintable() for n in names):
+            if (not names and client != "") or any(n.startswith("-") or n != client_label(n) for n in names):
                 raise ValueError
             named = {n for n in names if not n.startswith("qui:")}
             config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
