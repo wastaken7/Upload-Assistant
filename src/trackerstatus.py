@@ -84,15 +84,20 @@ class TrackerStatusManager:
             return True
 
         if is_interactive(meta) and not sys.stdin.closed:
+            reviews = meta.get("LST_rule_reviews") if tracker_name == "LST" else None
+            question = (
+                "LST: Have you verified all the conditions listed above?"
+                if reviews
+                else f"{tracker_name}: one or more upload checks failed. Do you want to proceed with the upload anyway?"
+            )
             try:
                 with webui_events.prompt_context(
                     tracker=tracker_name,
                     check_messages=messages or ["The tracker did not report a specific reason for this failed check."],
                 ):
-                    if await helper.prompt_yes_no(
-                        f"{tracker_name}: one or more upload checks failed. Do you want to proceed with the upload anyway?",
-                        default=False,
-                    ):
+                    if await helper.prompt_yes_no(question, default=False):
+                        if reviews:
+                            meta["LST_reviewed"] = reviews
                         return True
             except EOFError:
                 pass
@@ -105,7 +110,7 @@ class TrackerStatusManager:
         """Let an attended user continue when a tracker's duplicate search fails."""
         message = f"Error searching for duplicates on {tracker_name}: {error}"
         logger.info(f"[bold red]{message}[/bold red]")
-        if meta.get("unattended", False):
+        if meta.get("unattended", False) or (tracker_name == "LST" and meta.category in ("MOVIE", "TV")):
             return False
         try:
             with webui_events.prompt_context(kind="tracker_checks", tracker=tracker_name, check_messages=[message]):
@@ -218,6 +223,8 @@ class TrackerStatusManager:
                 if not local_tracker_status["skipped"]:
                     result = await tracker_setup.check_banned_group(tracker_class.tracker, tracker_class.banned_groups, local_meta)
                     local_tracker_status["banned"] = bool(result)
+                    if result and tracker_name == "LST" and local_meta.category in ("MOVIE", "TV"):
+                        local_tracker_status["status_message"] = local_meta.tracker_status[tracker_name].get("status_message") or "Banned release group"
 
                 if local_meta["tracker_status"][tracker_name].get("skip_upload"):
                     local_tracker_status["skipped"] = True
@@ -333,6 +340,11 @@ class TrackerStatusManager:
                             meta.initial_dupes = {}
                         meta.initial_dupes[tracker_name] = copy.deepcopy(dupes)
                         title_releases = local_meta.get(f"{tracker_name}_title_releases")
+                        if tracker_name == "LST" and local_meta.category in ("MOVIE", "TV"):
+                            # Do not reuse a report or a prior run's whole-title evidence.
+                            meta.trump_plans.pop(tracker_name, None)
+                            meta.pop("LST_title_releases", None)
+                            meta.initial_title_releases.pop(tracker_name, None)
                         if isinstance(title_releases, list):
                             meta.initial_title_releases[tracker_name] = copy.deepcopy(title_releases)
 
@@ -346,6 +358,8 @@ class TrackerStatusManager:
                         if is_dupe:
                             local_tracker_status["dupe"] = True
                             local_tracker_status["dupe_count"] = len(dupes)
+                            if tracker_name == "LST" and local_meta.category in ("MOVIE", "TV") and (message := local_meta.tracker_status[tracker_name].get("status_message")):
+                                local_tracker_status["status_message"] = message
 
                         cross_seed_key = f"{tracker_name}_cross_seed"
                         cross_seed_value = local_meta.get(cross_seed_key) if cross_seed_key in local_meta else None
@@ -353,6 +367,8 @@ class TrackerStatusManager:
 
                         # Only shared-state writes go under the lock
                         async with meta_lock:
+                            if tracker_name == "LST" and local_meta.category in ("MOVIE", "TV"):
+                                meta["LST_reviewed"] = local_meta.get("LST_reviewed", [])
                             if cross_seed_key in local_meta and cross_seed_value:
                                 meta[cross_seed_key] = cross_seed_value
                             if trump_plan and not is_dupe:

@@ -47,6 +47,9 @@ class UNIT3D:
     # gets only the upload's type and resolution; slot rules get the whole title
     # through ``meta["<TRACKER>_title_releases"]``.
     search_whole_title: bool = False
+    # Some trackers return structured slot evidence that is missing from release names.
+    slot_search_fields: tuple[str, ...] = ()
+    require_complete_video_search = False
     # UNIT3D stores descriptions in a MySQL TEXT column, which holds 65,535 bytes.
     # None for sites that widened the column.
     max_description_bytes: int | None = 65535
@@ -81,8 +84,13 @@ class UNIT3D:
             urls.append((self.pending_url, request_params, True))
         return urls
 
+    def needs_whole_title(self, meta: Meta) -> bool:
+        return self.search_whole_title and meta.category in ("MOVIE", "TV")
+
     async def search_existing(self, meta: Meta) -> list[dict[str, Any]]:
         dupes: list[dict[str, Any]] = []
+        whole_title = self.needs_whole_title(meta)
+        strict_search = self.require_complete_video_search and meta.category in ("MOVIE", "TV")
         params_list: ParamsList | None = None
         category = meta.category
         # Slot rules must only see a title list produced by this search.
@@ -114,7 +122,7 @@ class UNIT3D:
             if self.tracker not in ["OLDTOONSWORLD"]:
                 resolutions = await self.get_resolution_id(meta)
                 resolution_id = resolutions["resolution_id"]
-                if self.search_whole_title:
+                if whole_title:
                     local_resolution_ids = {"3", "4"} if resolution_id in ["3", "4"] else {resolution_id}
                 elif resolution_id in ["3", "4"]:
                     # Convert params to list of tuples to support duplicate keys
@@ -126,7 +134,7 @@ class UNIT3D:
 
             if self.tracker not in ["SEEDPOOL", "SKIPTHECOMMERCIALS"]:
                 type_id = (await self.get_type_id(meta))["type_id"]
-                if self.search_whole_title:
+                if whole_title:
                     local_type_id = type_id
                 elif params_list is not None:
                     params_list.append(("types[]", type_id))
@@ -164,9 +172,27 @@ class UNIT3D:
                 response = await client.get(url=url, headers=headers, params=params)
                 response.raise_for_status()
 
+                if strict_search and response.status_code != 200:
+                    raise ValueError(f"{self.tracker} did not return search results.")
                 if response.status_code == 200:
                     data = response.json()
                     self.observe_api_key_expiry(meta, response, data)
+                    if strict_search:
+                        if not isinstance(data.get("data"), list):
+                            raise ValueError(f"{self.tracker} returned an invalid results list.")
+                        # Use the original endpoint and filters for later pages.
+                        # A truncated search cannot establish whether a slot is free.
+                        page = int(str(dict(params).get("page", 1)))
+                        pagination: dict[str, Any] = data.get("meta") or {}
+                        links: dict[str, Any] = data.get("links") or {}
+                        if int(pagination.get("current_page", page)) != page:
+                            raise ValueError(f"{self.tracker} returned an unexpected results page.")
+                        if page < int(pagination.get("last_page", page)) or links.get("next"):
+                            if not data["data"] or "current_page" not in pagination:
+                                raise ValueError(f"{self.tracker} returned incomplete search results.")
+                            next_params = [(key, value) for key, value in params if key != "page"]
+                            next_params.append(("page", page + 1))
+                            urls_to_check.append((url, next_params, check_pending))
                     # Read the actual query to honor subclass overrides that remove or change filters.
                     detail_resolutions = {str(value) for key, value in params if key == "resolutions[]"}
                     detail_types = {str(value) for key, value in params if key == "types[]"}
@@ -180,6 +206,8 @@ class UNIT3D:
                         torrent_id = each.get("id", None)
                         attributes = each if check_pending else each.get("attributes", {})
                         name = attributes.get("name", "")
+                        if strict_search and not str(name or "").strip():
+                            raise ValueError(f"{self.tracker} returned a release without a name.")
                         size = attributes.get("size", 0)
                         result: dict[str, Any]
                         if not meta.is_disc:
@@ -214,6 +242,8 @@ class UNIT3D:
                                 "bd_info": attributes.get("bd_info", ""),
                                 "description": attributes.get("description", ""),
                             }
+                        if self.slot_search_fields and category in ("MOVIE", "TV"):
+                            result.update({key: attributes[key] for key in self.slot_search_fields if key in attributes})
                         title_releases.append(result)
                         if self._matches_local_filter(attributes, local_resolution_ids, local_type_id):
                             dupes.append(result)
@@ -239,7 +269,7 @@ class UNIT3D:
                 missing_details.sort(key=lambda entry: entry.get("res") != meta.resolution)
                 await self._fill_torrent_details(client, headers, missing_details)
 
-        if self.search_whole_title and category in ("MOVIE", "TV"):
+        if whole_title:
             meta[f"{self.tracker}_title_releases"] = title_releases
         return dupes
 
@@ -376,8 +406,11 @@ class UNIT3D:
             logger.warning(f"{self.tracker}: [yellow]Description is {size} bytes, above the {limit}-byte limit; the upload may be rejected.[/yellow]")
         return description
 
+    def uses_bdinfo(self, meta: Meta) -> bool:
+        return bool(meta.bdinfo)
+
     async def get_mediainfo(self, meta: Meta) -> dict[str, str]:
-        if meta.bdinfo or (meta.category in ["GAME", "BOOK"] and not meta.audiobook):
+        if self.uses_bdinfo(meta) or (meta.category in ["GAME", "BOOK"] and not meta.audiobook):
             mediainfo = ""
         else:
             async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/MEDIAINFO_CLEANPATH.txt", encoding="utf-8") as f:
@@ -385,7 +418,7 @@ class UNIT3D:
         return {"mediainfo": mediainfo}
 
     async def get_bdinfo(self, meta: Meta) -> dict[str, str]:
-        if meta.bdinfo:
+        if self.uses_bdinfo(meta):
             async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/BD_SUMMARY_00.txt", encoding="utf-8") as f:
                 bdinfo = await f.read()
         else:
@@ -556,12 +589,11 @@ class UNIT3D:
         personal_release = "1" if meta.personalrelease else "0"
         return {"personal_release": personal_release}
 
-    async def get_internal(self, meta: Meta) -> Any:
-        internal = "0"
-        if self.tracker_config.get("internal", False) is True and meta.tag and (meta.tag[1:] in self.tracker_config.get("internal_groups", [])):
-            internal = "1"
+    def is_internal_release(self, meta: Meta) -> bool:
+        return self.tracker_config.get("internal", False) is True and bool(meta.tag and meta.tag[1:] in self.tracker_config.get("internal_groups", []))
 
-        return {"internal": internal}
+    async def get_internal(self, meta: Meta) -> dict[str, str]:
+        return {"internal": "1" if self.is_internal_release(meta) else "0"}
 
     async def get_season_number(self, meta: Meta) -> dict[str, str]:
         data = {}
@@ -709,7 +741,7 @@ class UNIT3D:
         """The upload form as it is known before screenshots, for the Web UI to show and edit."""
         data = await self.get_data(meta, preview=True)
         deferred = {"description": payload_preview.DESCRIPTION_NOTE}
-        if meta.bdinfo:
+        if self.uses_bdinfo(meta):
             deferred["bdinfo"] = "Read from the BDInfo report at upload time"
         elif not (meta.category in ["GAME", "BOOK"] and not meta.audiobook):
             deferred["mediainfo"] = "Read from the MediaInfo report at upload time"
@@ -783,14 +815,23 @@ class UNIT3D:
         """Build form fields and file parts, allowing trackers to repeat multipart names."""
         return await self.get_data(meta), list((await self.get_additional_files(meta)).items())
 
+    def validate_upload_payload(self, meta: Meta, data: dict[str, str], torrent_bytes: bytes) -> str | None:
+        _ = meta, data, torrent_bytes
+        return None
+
     async def upload(self, meta: Meta) -> bool:
         fields, attachments = await self.get_upload_payload(meta)
         data = payload_preview.apply_payload_edits(meta, self.tracker, fields)
-        torrent_file_path = await self.common.get_base_torrent_path(meta, self.tracker, self.tracker_config)
+        torrent_config = self.tracker_config if getattr(self, "allows_external_subtitles", True) else {}
+        torrent_file_path = await self.common.get_base_torrent_path(meta, self.tracker, torrent_config)
         if torrent_file_path is None:
             raise FileNotFoundError("No selected base torrent is available")
         async with aiofiles.open(torrent_file_path, "rb") as f:
             torrent_bytes = await f.read()
+        if reason := self.validate_upload_payload(meta, data, torrent_bytes):
+            meta.tracker_status.setdefault(self.tracker, {})["status_message"] = reason
+            logger.warning(f"{self.tracker}: {reason}", extra={"markup": False})
+            return False
         files = [("torrent", ("torrent.torrent", torrent_bytes, "application/x-bittorrent")), *attachments]
         headers = {
             "User-Agent": f"{meta.ua_name} {meta.current_version} ({platform.system()} {platform.release()})",

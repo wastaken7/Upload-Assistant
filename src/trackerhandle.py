@@ -56,9 +56,17 @@ async def recheck_dupes_after_wait(meta: Meta, config: dict[str, Any], tracker_n
         status["status_message"] = f"Skipped: Error redoing dupe check after {reason} wait: {e}"
         return False
 
+    lst_video = tracker_name == "LST" and meta.category in ("MOVIE", "TV")
+    if lst_video:
+        # A scoped search normally has no separate title list. Keep its latest
+        # evidence too, so a stale report cannot target a newly protected release.
+        meta.setdefault(title_key, new_dupes)
+
     def is_known(dupe: Any, known: Sequence[Any]) -> bool:
         for known_dupe in known:
             if _is_str_dict(dupe) and _is_str_dict(known_dupe):
+                if lst_video and any(dupe.get(key) != known_dupe.get(key) for key in ("id", "internal", "trumpable")):
+                    continue
                 if dupe.get("name") == known_dupe.get("name") and dupe.get("size") == known_dupe.get("size"):
                     return True
             elif isinstance(dupe, str) and isinstance(known_dupe, str) and dupe == known_dupe:
@@ -85,6 +93,10 @@ async def recheck_dupes_after_wait(meta: Meta, config: dict[str, Any], tracker_n
         return True
     if slot_decision is not None and slot_decision.verdict is Verdict.BLOCK:
         logger.info(f"[red]{tracker_name}: a release that fills this slot appeared during the wait. Automatically skipping upload.[/red]")
+        return False
+    if lst_video and slot_decision is not None and not slot_decision.advisory_only:
+        meta.tracker_status.setdefault(tracker_name, {})["status_message"] = "The updated LST results require a fresh slot review."
+        logger.info("[red]LST: A new release requires a fresh slot review. Skipping upload.[/red]")
         return False
     if not real_new_dupes:
         # The first check asks about a REVIEW conflict in interactive runs and keeps

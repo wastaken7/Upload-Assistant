@@ -138,8 +138,8 @@ class TestLst:
     def test_held_encode_needs_review(self) -> None:
         assert verdict(self.rules, prof(f"{T}.1080p.BluRay.DD5.1.x264-NOGRPA"), prof(f"{T}.1080p.BluRay.DTS.x264-NOGRPB")) is REVIEW
 
-    def test_720p_x265_is_not_listed(self) -> None:
-        assert verdict(self.rules, prof(f"{T}.720p.BluRay.DD5.1.x265-NOGRPA")) is REVIEW
+    def test_720p_x265_is_prohibited(self) -> None:
+        assert verdict(self.rules, prof(f"{T}.720p.BluRay.DD5.1.x265-NOGRPA")) is BLOCK
 
     def test_internal_holder_needs_review(self) -> None:
         # Only a directly superior release may be uploaded beside an internal; the user has to judge that.

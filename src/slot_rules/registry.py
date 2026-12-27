@@ -2,6 +2,7 @@
 """Entry point that turns a tracker's search results into a slot recommendation."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, cast
 
 from src.console import logger
@@ -10,7 +11,7 @@ from src.meta import Meta
 from src.region import get_service
 from src.slot_rules.base import SlotRules
 from src.slot_rules.models import SlotDecision, Verdict
-from src.slot_rules.profile import DISC, ReleaseProfile, group_from_name, profile_from_entry, profile_from_meta
+from src.slot_rules.profile import DISC, XVID, ReleaseProfile, group_from_name, kind_from_type_label, profile_from_entry, profile_from_meta
 from src.slot_rules.trackers.aither import AitherSlotRules
 from src.slot_rules.trackers.anthelion import AnthelionSlotRules
 from src.slot_rules.trackers.avistaz import AvistaZSlotRules, CinemaZSlotRules, PrivateHDSlotRules
@@ -105,7 +106,8 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
         stored = meta.get(SITE_SLOT_DECISIONS[tracker])
         return stored if slot_rules_apply(meta, config) and isinstance(stored, SlotDecision) else None
     rules_cls = SLOT_RULES.get(tracker)
-    if rules_cls is None or not slot_rules_apply(meta, config):
+    lst = tracker == "LST" and meta.category in SLOT_CATEGORIES
+    if rules_cls is None or (not lst and not slot_rules_apply(meta, config)):
         return None
     # Trackers that search the whole title keep the full list for slot rules.
     title_releases = meta.get(f"{tracker}_title_releases")
@@ -113,8 +115,26 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
         dupes = cast(list[DupeInput], title_releases)
     try:
         upload = profile_from_meta(meta)
-        if upload.kind == DISC:
+        if upload.kind == DISC and not lst:
             return None
+        providers: dict[str, str] = {}
+        if lst:
+            from src.trackers.UNIT3D.lst import LST
+            from src.trackers.UNIT3D.lst_media import is_legacy_video
+
+            tracker_config = dict(config)
+            tracker_config.setdefault("TRACKERS", {})
+            aliases = await get_service(get_services_only=True)
+            if isinstance(aliases, dict):
+                providers = {name.casefold(): code for name, code in aliases.items()}
+            upload = replace(
+                upload,
+                internal=LST(tracker_config).is_internal_release(meta),
+                kind=upload.kind or kind_from_type_label(meta.type),
+                codec=XVID if is_legacy_video(meta) else upload.codec,
+                hybrid=upload.hybrid or meta.webdv,
+            )
+            upload = LstSlotRules.normalize(upload, providers)
 
         existing: list[ReleaseProfile] = []
         season_packs: list[ReleaseProfile] = []
@@ -131,8 +151,13 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
                 if is_season_pack and meta.episode and not meta.tv_pack:
                     season_packs.append(profile_from_entry(entry))
                     continue
+            if lst and entry.get("size") in (0, "0"):
+                # Missing sizes from a whole-title search are not exact matches.
+                entry["size"] = None
             exact = await DupeChecker.is_exact_match(entry, meta) or name.strip().lower() == (meta.name or "").strip().lower()
-            existing.append(profile_from_entry(entry, provider=await _provider(name), exact=exact))
+            provider = entry.get("provider") if lst else None
+            profile = profile_from_entry(entry, provider=provider if isinstance(provider, str) and provider.strip() else await _provider(name), exact=exact)
+            existing.append(LstSlotRules.normalize(profile, providers) if lst else profile)
 
         rules = rules_cls(meta)
         if season_packs and rules.PACK_CLOSES_EPISODES:
@@ -142,11 +167,18 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
         if season_packs and (decision is None or decision.verdict is not Verdict.BLOCK):
             conflicts = [*season_packs, *(profile for profile in existing if decision and profile.entry in decision.conflicts)]
             decision = rules.decision(Verdict.REVIEW, "A season pack that contains this episode is already on the site.", conflicts)
+            if lst:
+                decision = replace(decision, advisory_only=True)
+        if lst and decision and decision.advisory_only and not slot_rules_enabled(config):
+            return None
         if meta.debug:
             logger.debug(f"[slot rules] {tracker}: upload={upload}")
             logger.debug(f"[slot rules] {tracker}: decision={decision}")
         return decision
     except Exception as e:
-        # A rules bug must never block an upload decision; fall back to the basic check.
+        if lst:
+            logger.warning(f"LST: slot rules could not be evaluated ({e}).")
+            return LstSlotRules(meta).decision(Verdict.BLOCK, "LST slot eligibility could not be verified. Check the search results and retry.")
+        # Other trackers fall back to the basic check.
         logger.warning(f"{tracker}: slot rules could not be evaluated ({e}); using the basic dupe check.", extra={"markup": False})
         return None

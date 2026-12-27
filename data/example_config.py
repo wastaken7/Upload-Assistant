@@ -2144,13 +2144,16 @@ config: dict[str, Any] = {
         },
         "LST": {
             "cli_alias": "LST",
+            # Movie and TV checks are described in docs/lst-upload-rules.md.
+            # Leave empty unless LST confirms a distinct 1440p ID missing from its bundled catalog.
+            "resolution_id_1440p": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
             "use_for_search": False,
             "api_key": "",
             "anon": True,
-            # Send uploads to the moderation queue for staff review and approval
+            # Qualifying non-MKV video exceptions always go to moderation.
             "modq": False,
             # Send uploads to LST drafts
             "draft": False,

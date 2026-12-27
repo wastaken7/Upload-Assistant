@@ -370,6 +370,11 @@ class UploadHelper:
                     if prepared_tracker is None:
                         prepared_tracker = cast(Callable[..., Any], self.tracker_class_map[tracker_name])(config=self.config)
                     needs_review = trump_reports.support(prepared_tracker) is not None and bool(trump_reports.find_candidates(meta, tracker_name, [], slot_decision))
+            if tracker_name == "LST" and meta.category in ("MOVIE", "TV") and slot_decision is not None and not slot_decision.advisory_only:
+                if slot_decision.verdict is Verdict.BLOCK:
+                    needs_review = False
+                elif slot_decision.verdict is Verdict.REVIEW:
+                    needs_review = True
             webui_events.dupe_review_ready(tracker_name, needs_review=bool(interactive and needs_review))
         async with prompt_session():
             with webui_events.prompt_context(kind="dupes", tracker=tracker_name):
@@ -527,6 +532,12 @@ class UploadHelper:
         meta.trump_plans.pop(tracker_name, None)
         slot_verdict = slot_decision.verdict if slot_decision is not None else None
         interactive = (not meta.unattended or (meta.unattended and meta.unattended_confirm)) and not meta.ask_dupe
+        lst_video = tracker_name == "LST" and meta.category in ("MOVIE", "TV") and slot_decision is not None and not slot_decision.advisory_only
+        required_review = lst_video and slot_verdict is Verdict.REVIEW
+        slot_blocked = lst_video and (slot_verdict is Verdict.BLOCK or (required_review and not interactive))
+        if slot_blocked and slot_decision is not None:
+            meta.tracker_status.setdefault(tracker_name, {})["status_message"] = slot_decision.why or slot_decision.reason
+        question = "LST: Have you verified this release qualifies for the slot described above?" if required_review else f"Upload to {tracker_name} anyway?"
 
         def get_tracker() -> Any:
             nonlocal tracker_class
@@ -544,11 +555,13 @@ class UploadHelper:
             return candidates if meta.dupe is False else [candidate for candidate in candidates if candidate.reason == trump_reports.EXACT_MATCH]
 
         if not dupes_list:
-            needs_answer = slot_verdict is Verdict.BLOCK or (slot_verdict is Verdict.REVIEW and bool(slot_decision and slot_decision.conflicts))
+            needs_answer = required_review or slot_verdict is Verdict.BLOCK or (slot_verdict is Verdict.REVIEW and bool(slot_decision and slot_decision.conflicts))
             if slot_decision is not None and needs_answer:
                 # The basic check found nothing, but the slot rules see a conflict.
                 self._show_slot_decision(slot_decision, meta)
-                if meta.dupe is not False:
+                if slot_blocked:
+                    return True, meta
+                if meta.dupe is not False and not required_review:
                     return False, meta
                 if not interactive:
                     if slot_verdict is Verdict.REVIEW:
@@ -557,7 +570,7 @@ class UploadHelper:
                     logger.info(f"[bold red]{tracker_name}: skipping upload, slot rules recommend against it.[/bold red]", extra={"ua_gui": False})
                     return True, meta
                 try:
-                    upload = await self.prompt_yes_no(f"Upload to {tracker_name} anyway?", default=False)
+                    upload = await self.prompt_yes_no(question, default=False)
                     meta.we_asked = True
                 except EOFError:
                     logger.info("\n[red]Exiting on user request (Ctrl+C)[/red]")
@@ -600,7 +613,9 @@ class UploadHelper:
         else:
             self._show_slot_fallback(meta, tracker_name)
 
-        if interactive:
+        if slot_blocked:
+            upload = False
+        elif interactive:
             dupe_text = _format_dupes_list(dupes_list)
             candidates = trump_candidates(dupes_list)
             trump_outcome = ReviewOutcome.DECLINED
@@ -656,11 +671,11 @@ class UploadHelper:
                         logger.info("")
                         logger.info(f"[bold cyan]{dupe_text}[/bold cyan]", extra={"highlighter": None})
                         webui_events.dupes(tracker_name, dupes_list, source_size=meta.source_size)
-                    if meta.dupe is False:
+                    if meta.dupe is False or required_review:
                         try:
                             if meta.is_disc == "BDMV":
                                 await self.ask_bdinfo_comparison(meta, dupes_list, tracker_name)
-                            upload = await self.prompt_yes_no(f"Upload to {tracker_name} anyway?", default=slot_verdict is Verdict.ALLOW)
+                            upload = await self.prompt_yes_no(question, default=slot_verdict is Verdict.ALLOW)
                             meta.we_asked = True
                         except EOFError:
                             logger.info("\n[red]Exiting on user request (Ctrl+C)[/red]")

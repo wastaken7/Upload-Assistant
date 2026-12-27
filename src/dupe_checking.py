@@ -40,6 +40,7 @@ class DupeEntry(TypedDict, total=False):
     id: int | str | None
     type: str | None
     res: str | None
+    seeders: int | str | None
     internal: int | bool
     bd_info: str | None
     description: str | None
@@ -129,6 +130,10 @@ class DupeChecker:
                     "bd_info": d.get("bd_info", ""),
                     "description": d.get("description", ""),
                 }
+                if tracker_name == "LST" and meta.category in ("MOVIE", "TV"):
+                    entry["trumpable"] = str(d.get("trumpable")).strip().casefold() in {"1", "true"}
+                    entry["internal"] = str(d.get("internal")).strip().casefold() in {"1", "true"}
+                    entry["seeders"] = d.get("seeders")
 
                 # Case 3: Dict with files and file_count
                 if "files" in d:
@@ -572,10 +577,11 @@ class DupeChecker:
                 logger.debug(f"[cyan]Book duplicate matched: {each}")
                 return False
 
-            # No internal check: if the site marks it trumpable, it is trumpable.
+            # LST internals can only be replaced through a verified same-group slot trump.
             # Only trackers that accept trump reports offer it (src.trump_reports).
             # It does not remember the match: the matched download link is for cross-seeding.
-            if entry.get("trumpable", False) and res_id and target_resolution == res_id:
+            protected = tracker_name == "LST" and meta.category in ("MOVIE", "TV") and entry.get("internal")
+            if not protected and entry.get("trumpable", False) and res_id and target_resolution == res_id:
                 entry["trump_target"] = True
 
             if not meta.is_disc:
@@ -753,6 +759,9 @@ class DupeChecker:
                 # Season pack upload: episodes of the same season are trump targets.
                 # season_episode_match is False only for episodes here (an existing season pack matches).
                 if is_tv_pack and is_season and not season_episode_match and tracker_name in ["AITHER", "LST"]:
+                    if tracker_name == "LST" and entry.get("internal"):
+                        # Only a newer release in the same slot can replace an internal.
+                        return True
                     # Null-safe normalization for comparisons
                     target_source_lower = (target_source or "").lower()
                     type_id_lower = (type_id or "").lower()

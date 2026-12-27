@@ -210,12 +210,76 @@ def test_season_pack_trump_targets_are_episodes_only() -> None:
     assert {entry["id"] for entry in result} == {21, 22}
 
 
-def test_season_pack_internal_episodes_follow_the_trackers_own_settings() -> None:
+def test_lst_pack_keeps_normal_episode_targets_but_cannot_replace_an_internal_in_another_slot() -> None:
     config = {"DEFAULT": {}, "TRACKERS": {"AITHER": {"internal": False}, "LST": {"internal": True, "internal_groups": ["newgrp"]}}}
 
-    _result, meta = season_pack_dupes("LST", config, name="Fictional Show S01E02 1080p WEB-DL H.264-NEWGRP", internal=1)
+    result, meta = season_pack_dupes("LST", config, name="Fictional Show S01E02 1080p WEB-DL H.264-NEWGRP", internal=1)
 
+    assert [entry["id"] for entry in result] == [22]
+    assert not meta.get("LST_matched_episode_ids")
+    result, meta = season_pack_dupes("LST", config)
     assert [entry["id"] for entry in meta["LST_matched_episode_ids"]] == [21]
+    (target,) = trump_reports.find_candidates(meta, "LST", result, None)
+    assert (target.torrent_id, target.reason) == ("21", trump_reports.SEASON_PACK)
+
+
+def lst_movie(**fields: Any) -> Meta:
+    return Meta(
+        {
+            "category": "MOVIE",
+            "name": "Fictional Feature 2020 1080p AMZN WEB-DL H.264-NEWGRP",
+            "tag": "-NEWGRP",
+            "source": "WEB",
+            "type": "WEBDL",
+            "resolution": "1080p",
+            "video_encode": "H.264",
+            "service": "AMZN",
+            **fields,
+        }
+    )
+
+
+def test_lst_internal_trumpable_cannot_be_targeted_via_filename_tag_or_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    meta = exact_meta(category="MOVIE", name="Fictional Feature 2020 1080p WEB-DL H.264-NEWGRP", tag="-NEWGRP", resolution="1080p", type="WEBDL")
+    old = {**OLD, "internal": True, "trumpable": True, "res": "1080p"}
+    (dupe,) = asyncio.run(DupeChecker(CONFIG).filter_dupes([old], meta, "LST"))
+    assert not dupe.get("trump_target")
+    assert not trump_reports.find_candidates(meta, "LST", [dupe, {"id": 22, "trump_target": True}], None)
+    meta.filename_match = ""
+    slot = SlotDecision(Verdict.ALLOW, "Replace", "LST", date(2026, 12, 22), conflicts=[old], trump=True)
+    assert not trump_reports.find_candidates(meta, "LST", [{**old, "trump_target": True}], slot)
+    asked = answers(monkeypatch, yes_no=[True])
+    assert review(meta, LST(CONFIG), [candidate(internal=True)], "LST") is ReviewOutcome.DECLINED
+    assert not asked and not meta.trump_plans
+
+
+def test_lst_tagged_internal_cannot_be_reported_by_another_group_during_duplicate_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.slot_rules.registry import evaluate_slots
+
+    meta = lst_movie()
+    old = {**OLD, "name": "Fictional Feature 2020 1080p AMZN WEB-DL H.264-OLDGRP", "res": "1080p", "internal": "1", "trumpable": True, "seeders": 0}
+    matches = asyncio.run(DupeChecker(CONFIG).filter_dupes([old], meta, "LST"))
+    decision = asyncio.run(evaluate_slots([old], meta, "LST", CONFIG))
+    asked = answers(monkeypatch, yes_no=[True])
+    asyncio.run(UploadHelper(CONFIG).dupe_check(matches, meta, "LST", decision))
+    assert all("trump" not in prompt.lower() for prompt in asked)
+    assert not meta.trump_plans
+
+
+@pytest.mark.parametrize(("authorized", "repack", "expected"), [(False, "REPACK", False), (True, "", False), (True, "REPACK", True)])
+def test_lst_internal_report_requires_same_group_authorized_newer_slot(monkeypatch: pytest.MonkeyPatch, authorized: bool, repack: str, expected: bool) -> None:
+    from src.slot_rules.registry import evaluate_slots
+
+    config = {"DEFAULT": {}, "TRACKERS": {"LST": {"internal": authorized, "internal_groups": ["NEWGRP"]}}}
+    meta = lst_movie(name=f"Fictional Feature 2020 1080p AMZN WEB-DL H.264 {repack}-NEWGRP", repack=repack)
+    item = {**OLD, "name": "Fictional Feature 2020 1080p AMZN WEB-DL H.264-NEWGRP", "internal": True, "trumpable": True}
+    slot = asyncio.run(evaluate_slots([item], meta, "LST", config))
+    candidates = trump_reports.find_candidates(meta, "LST", [{**item, "trump_target": True}], slot)
+    assert bool(candidates) is expected
+    asked = answers(monkeypatch, yes_no=[True], strings=["Fixed release"])
+    outcome = review(meta, LST(config), [TrumpCandidate(item, trump_reports.SLOT_RULES)], "LST")
+    assert (outcome is ReviewOutcome.PLANNED) is expected
+    assert bool(asked) is expected
 
 
 # --- review -----------------------------------------------------------------
@@ -456,6 +520,45 @@ def submitted(meta: Meta) -> dict[str, bool]:
     return asyncio.run(trump_reports.submit_reports(meta, CONFIG, {"AITHER": Aither, "LST": LST}))
 
 
+def test_lst_saved_internal_slot_report_rechecks_group_authorization(fake_http: type[FakeClient]) -> None:
+    entry = {**OLD, "name": "Fictional Feature 2020 1080p AMZN WEB-DL H.264-NEWGRP", "internal": True}
+    meta = lst_movie(name="Fictional Feature 2020 1080p AMZN WEB-DL H.264 REPACK-NEWGRP", repack="REPACK")
+    meta.initial_title_releases["LST"] = [entry]
+    meta.tracker_status = {"LST": {"upload": True, "torrent_id": 50}}
+    meta.trump_plans["LST"] = TrumpPlan("LST", "11", entry["name"], trump_reports.SLOT_RULES).to_dict()
+    assert submitted(meta) == {"LST": False}
+    assert not fake_http.posts
+    config = {"DEFAULT": {}, "TRACKERS": {"LST": {"internal": True, "internal_groups": ["NEWGRP"]}}}
+    assert asyncio.run(trump_reports.submit_reports(meta, config, {"LST": LST})) == {"LST": True}
+    assert len(fake_http.posts) == 1
+
+
+@pytest.mark.parametrize(("flags", "reason"), [({"seeders": 0}, trump_reports.DEAD), ({"trumpable": True}, trump_reports.TRUMPABLE)])
+def test_lst_replacement_needs_confirmation_and_cannot_survive_a_new_internal_flag(
+    monkeypatch: pytest.MonkeyPatch, fake_http: type[FakeClient], flags: dict[str, Any], reason: str
+) -> None:
+    from src.slot_rules.registry import evaluate_slots
+
+    meta = lst_movie()
+    entry = {**OLD, "name": "Fictional Feature 2020 1080p AMZN WEB-DL H.264-OLDGRP", "res": "1080p", "type": "WEB-DL", **flags}
+    meta.initial_dupes["LST"] = [entry]
+    matches = asyncio.run(DupeChecker(CONFIG).filter_dupes([entry], meta, "LST"))
+    decision = asyncio.run(evaluate_slots([entry], meta, "LST", CONFIG))
+    candidates = trump_reports.find_candidates(meta, "LST", matches, decision)
+    assert [(candidate.torrent_id, candidate.reason) for candidate in candidates] == [("11", reason)]
+    answers(monkeypatch, yes_no=[True, False])
+    assert review(meta, LST(CONFIG), candidates, "LST") is ReviewOutcome.DECLINED
+    answers(monkeypatch, yes_no=[True, True], strings=["An equivalent replacement"])
+    assert review(meta, LST(CONFIG), candidates, "LST") is ReviewOutcome.PLANNED
+    meta.tracker_status = {"LST": {"upload": True, "torrent_id": 50}}
+    meta["LST_title_releases"] = [{**entry, "internal": True}]
+    assert submitted(meta) == {"LST": False}
+    assert not fake_http.posts
+    meta["LST_title_releases"] = [entry]
+    assert submitted(meta) == {"LST": True}
+    assert len(fake_http.posts) == 1
+
+
 def planned_meta(**overrides: Any) -> Meta:
     aither = TrumpPlan(
         "AITHER",
@@ -521,7 +624,7 @@ def test_a_refused_report_shows_the_sites_message(fake_http: type[FakeClient], m
     meta = Meta({"trump_plans": {"ULCX": plan.to_dict()}, "tracker_status": {"ULCX": {"upload": True, "torrent_id": 701}}})
 
     assert asyncio.run(trump_reports.submit_reports(meta, CONFIG, {"ULCX": ULCX})) == {"ULCX": False}
-    assert any("You already have an open report \[on] this torrent." in line for line in logged)
+    assert any(r"You already have an open report \[on] this torrent." in line for line in logged)
 
 
 def test_lst_refuses_a_non_numeric_torrent_id(fake_http: type[FakeClient]) -> None:

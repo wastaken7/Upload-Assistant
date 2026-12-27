@@ -31,3 +31,5 @@ class SlotDecision:
     rules_url: str = ""
     # The upload replaces the releases in ``conflicts`` (a trump), rather than sitting beside them.
     trump: bool = False
+    # Keep an existing recommendation informational even for trackers with strict slot checks.
+    advisory_only: bool = False

@@ -1,14 +1,18 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import re
+from pathlib import Path
 from typing import Any, TypeIs
 
-from src import payload_preview
+import aiofiles
+
+from src import payload_preview, unit3d_catalogs
 from src.console import logger
+from src.exceptions import TrackerRuleError
 from src.meta import Meta
 from src.music.sources import DiscogsEnricher
 from src.trackers.common import Common
 from src.trackers.naming import BLU_NAME_RULES, add_incomplete_pack_marker, build_video_name
-from src.trackers.UNIT3D import UNIT3D
+from src.trackers.UNIT3D import UNIT3D, lst_rules
 from src.trump_reports import TrumpPlan, TrumpSupport, is_exact_trump
 
 Config = dict[str, Any]
@@ -22,7 +26,23 @@ def _is_obj_list(val: object) -> TypeIs[list[object]]:
     return isinstance(val, list)
 
 
-# The LST templates have no Edition slot, not even for full discs.
+# Slot identity and eligibility must survive preview edits and saved retries.
+VIDEO_FIELDS = {
+    "category_id",
+    "type_id",
+    "resolution_id",
+    "tmdb",
+    "season_number",
+    "episode_number",
+    "internal",
+    "personal_release",
+    "provider",
+    "hdr_dv",
+    "edition_id",
+    "region_id",
+    "mediainfo",
+    "bdinfo",
+}
 
 LST_HDR_DV = (
     "HDR10",
@@ -39,25 +59,12 @@ LST_HDR_DV = (
 )
 
 
-def _dv_profile(meta: Meta) -> int | None:
-    """Return the Dolby Vision profile from the video track's MediaInfo, if known."""
-    media = meta.mediainfo.get("media") if _is_str_dict(meta.mediainfo) else None
-    tracks = media.get("track") if _is_str_dict(media) else None
-    if not _is_obj_list(tracks):
-        return None
-    video = next((t for t in tracks if _is_str_dict(t) and t.get("@type") == "Video"), None)
-    if not _is_str_dict(video):
-        return None
-    match = re.search(r"\b(?:dvhe|dvh1|dvav|dva1|dav1)\.(\d{2})", str(video.get("HDR_Format_Profile") or ""), re.IGNORECASE)
-    return int(match.group(1)) if match else None
-
-
 def lst_hdr_dv(meta: Meta) -> str:
     """Map the detected HDR format to an LST value, or "" when it does not fit one exactly."""
     words = str(meta.hdr or "").split()
     hdr10 = "HDR10+" if "HDR10+" in words else "HDR" if "HDR" in words else ""
     if "DV" in words:
-        profile = _dv_profile(meta)
+        profile = lst_rules.dv_profile(meta)
         if profile == 5 and not hdr10:
             return "DV P5"
         value = f"DV P{profile} {hdr10}" if profile in (7, 8, 10) and hdr10 else ""
@@ -75,6 +82,10 @@ class LST(UNIT3D):
 
     tracker = "LST"
     display_name = "LST"
+    require_complete_video_search = True
+    search_whole_title = True
+    slot_search_fields = ("provider", "hdr_dv", "edition", "is_3d", "seeders", "region")
+    allows_external_subtitles = False
     allows_bloated_audio = True
     base_url = "https://lst.gg"
     banned_groups = ()
@@ -94,21 +105,90 @@ class LST(UNIT3D):
         self.config: Config = config
         self.common = Common(config)
 
+    def needs_whole_title(self, meta: Meta) -> bool:
+        # The sole-source preservation exception and SD availability depend on
+        # other formats. Keep normal WEBRip/WEB-DL coexistence searches scoped.
+        return super().needs_whole_title(meta) and (lst_rules.is_legacy_video(meta) or (lst_rules.is_sd(meta) and meta.type != "WEBRIP"))
+
+    def _resolution_1440p(self) -> str:
+        # Never silently submit 1440p as 1080p. Use a confirmed site ID if the
+        # bundled catalog has not yet been refreshed.
+        override = str(self.tracker_config.get("resolution_id_1440p") or "").strip()
+        resolutions = dict(unit3d_catalogs.classification_choices("LST", "resolutions"))
+        if override.isdecimal() and int(override) > 0 and str(int(override)) not in resolutions:
+            return str(int(override))
+        return next((key for key, label in resolutions.items() if "1440p" in label.lower()), "")
+
+    async def get_resolution_id(self, meta: Meta, resolution: str = "", reverse: bool = False, mapping_only: bool = False) -> dict[str, str]:
+        if meta.category not in ("MOVIE", "TV"):
+            return await super().get_resolution_id(meta, resolution, reverse, mapping_only)
+        if not (mapping_only or reverse) and (resolution or meta.resolution) != "1440p":
+            return await super().get_resolution_id(meta, resolution)
+        mapping = await super().get_resolution_id(meta, mapping_only=True)
+        mapping.pop("1440p", None)
+        if value := self._resolution_1440p():
+            mapping["1440p"] = value
+        if mapping_only:
+            return mapping
+        if reverse:
+            return {v: k for k, v in mapping.items()}
+        return {"resolution_id": value}
+
     async def get_additional_checks(self, meta: Meta) -> bool:
+        meta.pop("LST_rule_reviews", None)
+        meta.pop("LST_reviewed", None)
         if meta.category not in ("MOVIE", "TV"):
             return True
 
-        should_continue = True
-        if not meta.valid_mi_settings:
-            logger.info(f"{self.tracker}: [bold red]No encoding settings in mediainfo, skipping {self.tracker} upload.[/bold red]")
+        result = lst_rules.assess(meta)
+        if meta.resolution == "1440p" and not self._resolution_1440p():
+            result.errors.append("No verified 1440p resolution ID. Set LST resolution_id_1440p to the site-confirmed value.")
+        if meta.is_disc in {"HDDVD", "ISO"} and not (await self.get_bdinfo(meta))["bdinfo"]:
+            tool = "hddvdinfo" if meta.is_disc == "HDDVD" else "BDInfo"
+            result.errors.append(f"Supply the {tool} QUICK SUMMARY as BD_SUMMARY_00.txt in this release's job directory.")
+        for warning in result.warnings:
+            logger.info(f"LST: [yellow]{warning}[/yellow]")
+        if result.errors:
+            raise TrackerRuleError(" ".join(result.errors))
+        if result.reviews:
+            meta["LST_rule_reviews"] = result.reviews
+            for condition in result.reviews:
+                logger.info(f"LST: [yellow]Review required. {condition}[/yellow]")
             return False
+        return True
 
-        if meta.is_disc not in ["BDMV", "DVD"] and not await self.common.check_language_requirements(
-            meta, self.tracker, languages_to_check=["english"], check_audio=True, check_subtitle=True, original_language=True
-        ):
-            return False
+    def uses_bdinfo(self, meta: Meta) -> bool:
+        return super().uses_bdinfo(meta) or (meta.category in ("MOVIE", "TV") and meta.is_disc in {"HDDVD", "ISO"})
 
-        return should_continue
+    async def get_bdinfo(self, meta: Meta) -> dict[str, str]:
+        if meta.category not in ("MOVIE", "TV") or meta.is_disc not in {"HDDVD", "ISO"}:
+            return await super().get_bdinfo(meta)
+        path = Path(meta.base_dir) / "tmp" / meta.uuid / "BD_SUMMARY_00.txt"
+        try:
+            async with aiofiles.open(path, encoding="utf-8-sig") as report:
+                summary = (await report.read()).strip()
+        except OSError, UnicodeError:
+            return {"bdinfo": ""}
+        if not lst_rules.quick_summary(summary):
+            return {"bdinfo": ""}
+        return {"bdinfo": summary}
+
+    async def get_description(self, meta: Meta) -> dict[str, str]:
+        data = await super().get_description(meta)
+        if meta.category in ("MOVIE", "TV") and not meta.is_disc:
+            notes = lst_rules.assess(meta).generated_notes
+            if notes:
+                data["description"] = "\n".join([*notes, "", data["description"]])
+        return data
+
+    def validate_upload_payload(self, meta: Meta, data: dict[str, str], torrent_bytes: bytes) -> str | None:
+        if meta.category not in ("MOVIE", "TV"):
+            return None
+        if meta.resolution == "1440p" and (not self._resolution_1440p() or data.get("resolution_id") != self._resolution_1440p()):
+            return "A verified LST 1440p resolution ID is required."
+        if VIDEO_FIELDS.intersection(meta.payload_edits.get("LST", {})):
+            return "The saved LST form changes affect the release checked for upload. Clear those edits and recheck the release."
+        return lst_rules.payload_error(meta, data, torrent_bytes)
 
     async def get_category_id(self, meta: Meta, category: str | None = None, reverse: bool = False, mapping_only: bool = False) -> dict[str, str]:
         category_id = {
@@ -135,6 +215,7 @@ class LST(UNIT3D):
             "WEBDL": "4",
             "WEBRIP": "5",
             "HDTV": "6",
+            "UHDTV": "6",
             "SDTV": "16",
             "FLAC": "7",
             "ALAC": "8",
@@ -177,6 +258,8 @@ class LST(UNIT3D):
             data["edition_id"] = edition_id
 
         if meta.category in ("MOVIE", "TV"):
+            if lst_rules.exception_note(meta, lst_rules.containers(meta)):
+                data["mod_queue_opt_in"] = "1"
             if meta.service:
                 data["provider"] = meta.service
             hdr_dv = lst_hdr_dv(meta)
@@ -220,6 +303,11 @@ class LST(UNIT3D):
         specs["provider"] = payload_preview.text("Provider")
         specs["hdr_dv"] = payload_preview.choice("HDR/DV", LST_HDR_DV)
         specs["dual_audio"] = payload_preview.flag("Dual-Audio")
+        if meta.category in ("MOVIE", "TV"):
+            for key in VIDEO_FIELDS.intersection(specs):
+                specs[key] = payload_preview.readonly(specs[key].label)
+            if lst_rules.exception_note(meta, lst_rules.containers(meta)):
+                specs["mod_queue_opt_in"] = payload_preview.readonly("Moderation queue (required)")
         return specs
 
     async def get_edition(self, meta: Meta) -> int | None:

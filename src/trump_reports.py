@@ -28,24 +28,28 @@ from src.console import logger, prompt_in_thread
 from src.manual_input import prompt_session
 from src.meta import Meta
 from src.slot_rules.models import SlotDecision, Verdict
+from src.slot_rules.profile import group_from_name, kind_from_meta, kind_from_name, kind_from_type_label
 
 # Why the upload replaces the torrent, from the most to the least certain.
 EXACT_MATCH = "exact_match"
 TRUMPABLE = "trumpable"
 SLOT_RULES = "slot_rules"
 SEASON_PACK = "season_pack"
+DEAD = "dead"
 
 REASON_LABELS = {
     EXACT_MATCH: "same files as your upload",
     TRUMPABLE: "marked trumpable on the site",
     SLOT_RULES: "your upload takes its slot",
     SEASON_PACK: "episode contained in your season pack",
+    DEAD: "no seeders, requires an equivalent or better replacement",
 }
 REPORT_MESSAGES = {
     EXACT_MATCH: "exact filename trump",
     TRUMPABLE: "trumpable release trump",
     SLOT_RULES: "slot trump",
     SEASON_PACK: "season pack trump",
+    DEAD: "dead release trump",
 }
 
 
@@ -137,11 +141,62 @@ def slot_trumps(decision: SlotDecision | None) -> bool:
     return decision is not None and decision.verdict is Verdict.ALLOW and decision.trump and bool(decision.conflicts)
 
 
+def _lst_video(meta: Meta, tracker: str) -> bool:
+    return tracker == "LST" and meta.category in ("MOVIE", "TV")
+
+
+def _lst_target(meta: Meta, entry: Mapping[str, Any], reason: str) -> bool:
+    """Neither a Trumpable tag nor matching files waive LST's internal protection."""
+    name = str(entry.get("name") or "")
+    if str(entry.get("internal") or "").strip().casefold() in {"1", "true"}:
+        return reason == SLOT_RULES and bool(meta.tag) and group_from_name(name) == meta.tag.lstrip("-").casefold()
+    if reason in (SLOT_RULES, SEASON_PACK):
+        return True
+    if (kind_from_type_label(entry.get("type")) or kind_from_name(name)) != kind_from_meta(meta):
+        return False
+    tagged = str(entry.get("trumpable", entry.get("trump_target"))).casefold() in {"1", "true"}
+    dead = str(entry.get("seeders")) == "0"
+    if reason == EXACT_MATCH:
+        return (tagged or dead) and _same_files(meta, entry)
+    return (reason == TRUMPABLE and tagged) or (reason == DEAD and dead)
+
+
+async def _lst_confirm_target(meta: Meta, tracker_instance: Any, entry: dict[str, Any], reason: str) -> bool:
+    """Check the current evidence before offering a report and again before sending it."""
+    if not _lst_target(meta, entry, reason):
+        return False
+    if reason == SLOT_RULES:
+        from src.slot_rules.registry import evaluate_slots
+
+        # A saved plan must still be a valid replacement, including same-group
+        # authorization and a newer repack in the same slot for internal releases.
+        decision = await evaluate_slots([entry], meta.copy(), "LST", tracker_instance.config)
+        return bool(decision and slot_trumps(decision) and any(str(item.get("id")) == str(entry.get("id")) for item in decision.conflicts))
+    return True
+
+
+async def _lst_plan_valid(meta: Meta, tracker_instance: Any, plan: TrumpPlan) -> bool:
+    # A repeat search after a wait may have changed or removed the target.
+    releases = meta.get("LST_title_releases")
+    if releases is None:
+        releases = meta.initial_title_releases.get("LST", meta.initial_dupes.get("LST"))
+    if not isinstance(releases, list):
+        return False
+    for item in cast(list[Any], releases):
+        if isinstance(item, dict):
+            entry = cast(dict[str, Any], item)
+            if str(entry.get("id")) == plan.reported_id and entry.get("name") == plan.reported_name:
+                return await _lst_confirm_target(meta, tracker_instance, entry, plan.reason)
+    return False
+
+
 def _season_pack_episode(meta: Meta, tracker: str) -> dict[str, Any] | None:
     """One episode the season pack replaces, preferring the upload's own group."""
     matched = cast(list[Any], meta.get(f"{tracker}_matched_episode_ids") or [])
     episodes: list[dict[str, Any]] = [cast(dict[str, Any], entry) for entry in matched if isinstance(entry, dict)]
     episodes = [entry for entry in episodes if entry.get("id")]
+    if _lst_video(meta, tracker):
+        episodes = [entry for entry in episodes if _lst_target(meta, entry, SEASON_PACK)]
     if not episodes:
         return None
     tag = (meta.tag or "").lstrip("-").lower()
@@ -169,26 +224,39 @@ def find_candidates(meta: Meta, tracker: str, dupes: Sequence[Any], slot_decisio
     """Torrents on ``tracker`` the upload may replace, each listed once with its strongest reason."""
     found: list[TrumpCandidate] = []
     seen: set[str] = set()
+    lst = _lst_video(meta, tracker)
+    if lst and slot_decision and slot_decision.verdict is Verdict.BLOCK:
+        return []
 
     def add(entry: Mapping[str, Any], reason: str, *, detail: str = "", rules_url: str = "") -> None:
         torrent_id = str(entry.get("id") or "")
         # A report names the torrent by its ID; without one nothing can be reported.
         if not torrent_id or torrent_id in seen:
             return
+        if lst:
+            if not _lst_target(meta, entry, reason):
+                return
+            # The basic filter can retain releases in unrelated slots.
+            if reason in (EXACT_MATCH, TRUMPABLE, DEAD) and slot_decision and not any(str(item.get("id")) == torrent_id for item in slot_decision.conflicts):
+                return
         seen.add(torrent_id)
         found.append(TrumpCandidate(dict(entry), reason, detail, rules_url))
 
     entries = [cast(dict[str, Any], entry) for entry in dupes if isinstance(entry, dict)]
+    exact = False
     if meta.filename_match and meta.file_count_match:
         for entry in entries:
             if f"{entry.get('name')} = {entry.get('link', None)}" == meta.filename_match and _same_files(meta, entry):
+                exact = True
                 add(entry, EXACT_MATCH)
-    if found:
+    if found or (lst and exact):
         # Uploading the same files again is only allowed as the trump of that torrent.
         return found
     for entry in entries:
         if entry.get("trump_target"):
             add(entry, TRUMPABLE)
+        elif lst and str(entry.get("seeders")) == "0" and entry.get("res") == meta.resolution:
+            add(entry, DEAD)
     if slot_decision is not None and slot_trumps(slot_decision):
         for entry in slot_decision.conflicts:
             add(entry, SLOT_RULES, detail=slot_decision.why, rules_url=slot_decision.rules_url)
@@ -333,6 +401,8 @@ async def review(
     """
     meta.trump_plans.pop(tracker, None)
     tracker_support = support(tracker_instance)
+    if _lst_video(meta, tracker):
+        candidates = [candidate for candidate in candidates if await _lst_confirm_target(meta, tracker_instance, candidate.entry, candidate.reason)]
     if tracker_support is None or not candidates:
         return ReviewOutcome.DECLINED
 
@@ -347,6 +417,10 @@ async def review(
     candidate = await _choose(candidates, tracker, describe)
     if candidate is None:
         return ReviewOutcome.DECLINED
+    if _lst_video(meta, tracker) and candidate.reason in (TRUMPABLE, EXACT_MATCH, DEAD):
+        requirement = "correct the issue identified by LST" if candidate.entry.get("trumpable") else "provide an equivalent or better replacement for the dead torrent"
+        if not await _ask_yes_no(f"Does your release {requirement}?", default=False):
+            return ReviewOutcome.DECLINED
 
     if tracker_support.searchable and not await _proceed_despite_reports(tracker_instance, tracker, candidate, meta):
         logger.info(f"[bold red]{tracker}: not uploading, as chosen at the trump report question.[/bold red]")
@@ -390,6 +464,10 @@ async def submit_reports(meta: Meta, config: dict[str, Any], tracker_class_map: 
             continue
         tracker_instance = tracker_cls(config=config)
         if support(tracker_instance) is None:
+            continue
+        if _lst_video(meta, tracker) and not await _lst_plan_valid(meta, tracker_instance, plan):
+            logger.warning("LST: could not verify that the planned trump is still allowed. No report was sent.")
+            results[tracker] = False
             continue
         trumping_id = status.get("torrent_id")
         if not trumping_id and not meta.debug:
