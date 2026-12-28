@@ -86,6 +86,7 @@ def anime_response(mal=123, title="Astral Journey"):
                 "Page": {
                     "media": [
                         {
+                            "id": 101,
                             "idMal": mal,
                             "title": {"romaji": title, "english": title},
                             "episodes": 12,
@@ -106,6 +107,7 @@ def test_arm_enriches_using_exact_mal_query(tmp_path):
     ):
         result = asyncio.run(get_romaji("Astral Journey", 0, meta))
     assert result[:5] == ("Astral Journey", 123, "Astral Journey", "2025", 12)
+    assert meta.anilist_media == {"id": 101, "mal_id": 123, "season": 2, "year": 2025}
     arm.assert_awaited_once_with(meta, 2)
     assert post.call_args.kwargs["json"]["variables"] == {"search": 123}
 
@@ -152,6 +154,14 @@ def test_season_number_does_not_promote_another_series(tmp_path, alternative):
     meta = Meta(base_dir=str(tmp_path), category="TV", season_int=2)
     with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
         assert asyncio.run(get_romaji("Cobalt Raft", 0, meta))[1] == 2
+        assert not meta.anilist_media
+
+
+def test_explicit_mal_does_not_prove_season(tmp_path):
+    response = anime_response(mal=1, title="Example Season 1")
+    meta = Meta(base_dir=str(tmp_path), category="TV", season="S02")
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
+        assert asyncio.run(get_romaji("Example", 1, meta))[1] == 1
         assert not meta.anilist_media
 
 

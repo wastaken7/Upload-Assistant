@@ -1533,6 +1533,26 @@ async def test_unverifiable_listing_stops_before_draft(native_job, native_tracke
 
 
 @pytest.mark.asyncio
+async def test_unattended_disjoint_inferred_pack(job, native_job, native_tracker, native_catalog, animez_transport):
+    native_job.tv_pack, native_job.episode, native_job.unattended = True, "", True
+    pack(job, 14, 26)
+    native_catalog["torrents"] = [{"id": 7, "anime_id": 42, "name": "Example - 01-13", "episode_start": 1, "episode_end": 13, "collection_type": "Batch"}]
+    animez_transport[2]["/search"] = httpx.Response(200, json=native_catalog)
+    rows = await native_tracker.search_existing(native_job)
+    assert rows and not await DupeChecker({"DEFAULT": {}}).filter_dupes(rows, native_job, "ANIMEZ")
+
+
+@pytest.mark.asyncio
+async def test_confirmed_unattended_duplicate_recheck(native_job, native_tracker, native_catalog, animez_transport):
+    native_job.unattended = native_job.unattended_confirm = True
+    native_job.episode = "E03"
+    animez_transport[2]["/search"] = httpx.Response(200, json=native_catalog)
+    native_job.initial_dupes["ANIMEZ"] = await native_tracker.search_existing(native_job)
+    async with native_tracker._session(httpx.Cookies().jar) as session:
+        assert (await native_tracker._selection(AnimeZ(session), native_job))["anime_id"] == 42
+
+
+@pytest.mark.asyncio
 async def test_animez_new_conflict_after_interactive_review_blocks_draft(native_job, native_tracker, native_catalog, animez_transport):
     _, requests, replies, _ = animez_transport
     native_job.episode = "E03"
@@ -2026,6 +2046,41 @@ def test_announce_userinfo_stops_at_query_and_fragment():
     assert redact_announces("https://tracker.example?key=account@marker/announce") == "https://tracker.example?key=[REDACTED]"
     assert redact_announces("https://tracker.example#tag@marker/announce") == "https://tracker.example#tag@marker/announce"
     assert redact_announces("https://account@tracker.example/announce") == "https://tracker.example/[REDACTED]"
+
+
+def test_special_title_keeps_supplemental_folder(job):
+    update(job, title="Special A", season="S01", episode="", tv_pack=True)
+    info = {key: value for key, value in INFO.items() if key != b"length"}
+    paths = [[b"Special.A.S01E01.mkv"], [b"Special.A.S01E02.mkv"], [b"Specials", b"Special.A.03.mkv"]]
+    info[b"files"] = [{b"path": path, b"length": 6} for path in paths]
+    write(job / "BASE.torrent", info)
+    with pytest.raises(ValueError, match="declared specials"):
+        prepare(job, episodes="01-02", **RECORD)
+
+
+def test_encoded_announce_and_apostrophes():
+    origin = "https://tracker.example"
+    for endpoint in ("announce%2ephp", "%61nnounce.%70hp", "announce"):
+        assert redact_announces(f"{origin}/marker/{endpoint}") == origin + "/[REDACTED]"
+    assert redact_announces("https://" + "user:it's@tracker.example/marker/announce") == origin + "/[REDACTED]"
+    for value in ("'marker", "private'marker"):
+        assert redact_announces(f"'{origin}/details?token={value}'") == f"'{origin}/details?token=[REDACTED]'"
+
+
+@pytest.mark.parametrize("title,label,kind", [("Special A", "Special.A.S01E01", "TV"), ("Example", "Example.S00E01", "SPECIAL"), ("Example", "Example.SP01", "OVA")])
+def test_primary_episode_markers(job, title, label, kind):
+    update(job, season="S01", episode="E01", title=title)
+    write(job / "BASE.torrent", {**INFO, b"name": f"{label}.mkv".encode()})
+    review = prepare(job, **{**RECORD, "title": title, "format_name": kind})
+    assert review["files"]["episodes"] == [f"{label}.mkv"]
+
+
+@pytest.mark.parametrize("label", ["S01E01-E02", "S01E01E02"])
+def test_single_episode_rejects_compound_label(job, label):
+    update(job, season="S01", episode="E01")
+    write(job / "BASE.torrent", {**INFO, b"name": f"Example.{label}.mkv".encode()})
+    with pytest.raises(ValueError, match="multi-episode"):
+        prepare(job, **RECORD)
 
 
 def test_single_episode_rejects_conflicting_season(job):

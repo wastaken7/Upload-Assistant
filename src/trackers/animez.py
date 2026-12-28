@@ -610,18 +610,38 @@ def half_episode(filename: str) -> str | None:
     return match[2] if match else None
 
 
-def classify_video(filename: str, *, in_pack: bool = True) -> tuple[str, int | None, int | None]:
+_SPECIAL_MARKER = re.compile(r"(?:^|[\W_])(?:specials?|S00E\d+|SP\d+)(?=$|[\W_])", re.I)
+_EXTRA_MARKER = re.compile(r"(?:^|[\W_])(?:extras?|bonus|NCOP\d*|NCED\d*|creditless|trailers?)(?=$|[\W_])", re.I)
+
+
+def _without_series_title(filename: str, *titles: str) -> str:
+    folder, separator, name = filename.rpartition("/")
+    for title in titles:
+        words = re.findall(r"[^\W_]+", title or "")
+        if words and (_SPECIAL_MARKER.search(title) or _EXTRA_MARKER.search(title)):
+            pattern = r"[\W_]+".join(map(re.escape, words))
+            masked = re.sub(rf"(?<![^\W_]){pattern}(?=[\W_]|$)", "series", name, count=1, flags=re.I)
+            if masked != name:
+                return folder + separator + masked
+    return filename
+
+
+def classify_video(filename: str, *, in_pack: bool = True, format_name: str = "") -> tuple[str, int | None, int | None]:
     """Classify a relative path consistently for pack inference and torrent review."""
-    if re.search(r"(?:^|[\W_])(?:specials?|S00E\d+|SP\d+)(?=$|[\W_])", filename, re.I):
+    if not in_pack and format_name in {"SPECIAL", "OVA"}:
+        primary = re.search(r"(?:^|[\W_])(?:S00E|SP)(\d+)(?=$|[\W_])", Path(filename).stem, re.I)
+        if primary and not half_episode(filename):
+            return "episodes", None, int(primary[1])
+    if _SPECIAL_MARKER.search(filename):
         return "specials", None, None
-    if re.search(r"(?:^|[\W_])(?:extras?|bonus|NCOP\d*|NCED\d*|creditless|trailers?)(?=$|[\W_])", filename, re.I):
+    if _EXTRA_MARKER.search(filename):
         return "extras", None, None
     stem = unicodedata.normalize("NFKC", Path(filename).stem)
     # Detect E10.5 before treating the dot after E10 as a filename separator.
     if half := _HALF_EPISODE.search(stem):
         return "specials", int(half[1]) if half[1] else None, None
-    if re.search(rf"{_EPISODE_PREFIX}\d+(?:v\d+)?(?:-E?\d|E\d)", stem, re.I):
-        return "episodes", None, None
+    if compound := re.search(rf"{_EPISODE_PREFIX}\d+(?:v\d+)?(?:-E?\d|E\d)", stem, re.I):
+        return "multi", int(compound[1]) if compound[1] else None, None
     match = re.search(r"(?:S(\d+)E|(?<![a-z0-9])E|\s-\s+|^(?=\d+(?:v\d+)?$))(\d{1,6})(?:v\d+)?(?=$|[\s\[\]()_\.])", stem, re.I)
     if match:
         return "episodes", int(match[1]) if match[1] else None, int(match[2])
@@ -636,9 +656,9 @@ def classify_video(filename: str, *, in_pack: bool = True) -> tuple[str, int | N
     return "episodes", int(season) if re.fullmatch(r"\d{1,3}", season) else None, int(episode) if re.fullmatch(r"\d{1,6}", episode) else None
 
 
-def count_specials(names: Sequence[str]) -> int:
+def count_specials(names: Sequence[str], meta: Meta, title: str = "") -> int:
     # Special markers are recognized before regular episode number parsing.
-    return sum(classify_video(name, in_pack=False)[0] == "specials" for name in names)
+    return sum(classify_video(_without_series_title(name, meta.title, title), in_pack=False)[0] == "specials" for name in names)
 
 
 def _base_torrent(job: Path) -> Path:
@@ -681,7 +701,9 @@ def _pack_span(meta: Meta, names: Sequence[str]) -> tuple[int, int] | None:
     numbers: set[int] = set()
     seasons: set[int] = set()
     for name in names:
-        kind, season, number = classify_video(name)
+        kind, season, number = classify_video(_without_series_title(name, meta.title))
+        if kind == "multi":
+            return None
         if kind != "episodes":
             continue
         if season is not None:
@@ -708,12 +730,18 @@ def pack_coverage(meta: Meta, names: Sequence[str], answer: str = "") -> str:
     return f"{span[0]:02d}-{span[1]:02d}" if span else ""
 
 
-def _classify_files(info: dict[bytes, Any], names: Sequence[str], review: AnimeZTitle, specials: bool, extras: bool, meta: Meta) -> dict[str, list[str]]:
+def _classify_files(
+    info: dict[bytes, Any], names: Sequence[str], review: AnimeZTitle, specials: bool, extras: bool, meta: Meta, title: str, format_name: str
+) -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {"episodes": [], "specials": [], "extras": []}
     numbers: list[int] = []
     seasons: set[int] = set()
     for filename in names:
-        kind, season, number = classify_video(filename, in_pack=meta.tv_pack)
+        kind, season, number = classify_video(_without_series_title(filename, meta.title, title), in_pack=meta.tv_pack, format_name=format_name)
+        if kind == "multi":
+            if not meta.tv_pack:
+                raise ValueError("A multi-episode filename conflicts with a single episode")
+            kind = "episodes"
         groups[kind].append(filename)
         if number is not None:
             numbers.append(number)
@@ -879,7 +907,7 @@ def prepare(
         episodes=episodes,
         complete=complete,
         airing=airing,
-        special_count=count_specials(names) if specials else 0,
+        special_count=count_specials(names, meta, title) if specials else 0,
         extras=extras,
         require_report=not preview or report.is_file(),
     )
@@ -901,7 +929,7 @@ def prepare(
         reminders.append("Confirm the pack includes all available episodes and respects release ownership.")
     files: dict[str, list[str]] = {}
     if info is not None:
-        files = _classify_files(info, names, review, specials, extras, meta)
+        files = _classify_files(info, names, review, specials, extras, meta, title, format_name)
         if len(files["episodes"]) == 1 and b"files" in info and not specials and not extras:
             reminders.append("Confirm the single-file folder carries essential information.")
         extensions = {Path(name).suffix.lower() for group in files.values() for name in group}

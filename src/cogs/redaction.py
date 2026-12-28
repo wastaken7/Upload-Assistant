@@ -44,18 +44,25 @@ class PathAwareEncoder(json.JSONEncoder):
 # leading slash and a second segment in that case. Query-only relative
 # requests are handled by _PRIVATE_QUERY so their parameter names survive.
 _PATH_SEGMENT = r"""[^/\s"'<>?#\[\]`|]+"""
-_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp)://(?:[^/\s"'<>?#\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
+_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp)://(?:[^/\s"<>?#\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
 _RELATIVE = r"""(?:^|(?<=[\s"'<>(){}\[\],;:=`|*]))""" rf"(?=/{_PATH_SEGMENT}/)"
 # A period or Markdown emphasis can close a sentence or wrapper, but
 # cannot split a filename or identifier such as announce.py or announce_url.
 _SENTENCE_PUNCTUATION = ".!:\u2026\u3002\u3001\uff01\uff1f\uff0c\uff1a\uff1b\u2019\u201d"
 _ENDPOINT_END = rf"""(?=[/?#]|(?:[{_SENTENCE_PUNCTUATION}]+|__?|~~)?(?:[\s"'<>()\]}},;`|*]|\[[a-z#/@][^\[\]\n]*\]|$))"""
+
+
+def _encoded_literal(value: str) -> str:
+    # Match escapes only in the endpoint, without decoding URL boundaries or log text.
+    return "".join(f"(?:{char}|%{ord(char):02x}|%{ord(char.upper()):02x})" for char in value)
+
+
 _ANNOUNCE_PATH = re.compile(
-    rf"""(?:{_ORIGIN}|{_RELATIVE})/(?:{_PATH_SEGMENT}/)*announce(?:\.php)?{_ENDPOINT_END}"""
+    rf"""(?:{_ORIGIN}|{_RELATIVE})/(?:{_PATH_SEGMENT}/)*{_encoded_literal("announce")}(?:(?:\.|%2e){_encoded_literal("php")})?{_ENDPOINT_END}"""
     r"""(?:[/?#][^\s"'<>\[\]`|]*)?""",
     re.I,
 )
-_PRIVATE_QUERY = re.compile(r"""([?&](?:passkey|key|token|api_key|auth|info_hash|torrent_pass)=)[^&\s"'<>\[\]`|]+""", re.I)
+_PRIVATE_QUERY = re.compile(r"""([?&](?:passkey|key|token|api_key|auth|info_hash|torrent_pass)=)[^&\s"<>\[\]`|]+""", re.I)
 # Any Rich style can include a URL. Only split brackets with a path or
 # query marker so a bracketed IPv6 host stays attached to its URL.
 _RICH_TAG = re.compile(r"(\[(?=[^\[\]\r\n]*[/?&])[^\[\]\r\n]*\])")
@@ -78,11 +85,18 @@ def _redact_urls(text: str, placeholder: str) -> str:
         trailing = path[len(path.rstrip(")]},;*_~" + _SENTENCE_PUNCTUATION)) :]
         return origin + "/" + placeholder + trailing
 
-    if "announce" in text.lower():
+    if "announce" in text.lower() or "%" in text:
         text = _ANNOUNCE_PATH.sub(replace, text)
     # A named query parameter is explicit even when only a relative URL was logged.
     if "?" in text or "&" in text:
-        text = _PRIVATE_QUERY.sub(rf"\1{placeholder}", text)
+
+        def replace_query(match: re.Match[str]) -> str:
+            # Apostrophes inside the value are data, not closing quotes.
+            value = match[0]
+            trailing = value[len(value.rstrip("')},;*_~" + _SENTENCE_PUNCTUATION)) :]
+            return match[1] + placeholder + trailing
+
+        text = _PRIVATE_QUERY.sub(replace_query, text)
     return text
 
 

@@ -1565,7 +1565,7 @@ def _anilist_series_names(titles: dict[str, Any]) -> set[str]:
     return names
 
 
-async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, int, str, str, int, str]:
+async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta, *, arm_season: int | None = None) -> tuple[str, int, str, str, int, str]:
     media: list[dict[str, Any]] = []
     demographic = "Mina"  # Default to Mina if no tags are found
     expected_season = _expected_anime_season(meta)
@@ -1574,7 +1574,7 @@ async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, 
     if arm_mal:
         # Reuse the existing exact MAL query and metadata cache. If enrichment
         # fails, leave the original title search available as a fallback.
-        mapped = await get_romaji(tmdb_name, arm_mal, meta)
+        mapped = await get_romaji(tmdb_name, arm_mal, meta, arm_season=expected_season)
         if mapped[0]:
             return mapped
 
@@ -1739,7 +1739,7 @@ async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, 
         # Some seasons have an AniDB mapping only via AniList. Keep the two IDs
         # from the same result, separate from the series premiere year.
         anilist_id = result.get("id")
-        matched_season = mal == mal_id if mal else result is best_match_with_season
+        matched_season = (result is best_match_with_season or arm_season == expected_season) and (not mal or mal == mal_id)
         if meta.category == "TV" and matched_season and expected_season and type(anilist_id) is int and anilist_id > 0 and mal_id > 0:
             meta.anilist_media = {
                 "id": anilist_id,

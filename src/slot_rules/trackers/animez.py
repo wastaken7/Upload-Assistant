@@ -146,7 +146,8 @@ def merge_evidence(prior: AnimeZEntry, entry: AnimeZEntry) -> AnimeZEntry:
 def conflicts(dupes: Sequence[DupeInput], meta: Meta) -> list[DupeEntry]:
     selection = meta.animez_review.get("selection", {})
     selected = _number(selection.get("anime_id") or meta.answers.get("animez.entry") or meta.manual_answers.get("animez.entry"))
-    coverage = selection.get("episodes") or meta.answers.get("animez.episodes") or meta.manual_answers.get("animez.episodes") or meta.episode
+    inferred = meta.tracker_status.get("ANIMEZ", {}).get("pack_coverage") if meta.tv_pack else None
+    coverage = selection.get("episodes") or inferred or meta.answers.get("animez.episodes") or meta.manual_answers.get("animez.episodes") or meta.episode
     match = re.fullmatch(r"E?(\d+)(?:-E?(\d+))?", coverage or "", re.I)
     start = int(match[1]) if match else meta.episode_int or None
     end = int(match[2]) if match and match[2] else start if not meta.tv_pack else None

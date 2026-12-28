@@ -856,7 +856,7 @@ def _local_title(meta: Meta, files: list[str]) -> str:
         format_name=format_name,
         episodes=coverage or None,
         complete=format_name == "MOVIE",
-        special_count=count_specials(files),
+        special_count=count_specials(files, meta, base),
         extras=extras,
     )
     return formatted
@@ -879,7 +879,7 @@ def _selection_for(meta: Meta, record: AnimeZRecord, title: str, coverage: str, 
         "episodes": coverage or None,
         "airing": record.airing,
         "complete": complete,
-        "specials": _flag(meta, "animez.specials") or count_specials(files) > 0,
+        "specials": _flag(meta, "animez.specials") or count_specials(files, meta, title) > 0,
         "extras": _flag(meta, "animez.extras"),
     }
 
@@ -1079,6 +1079,9 @@ class AnimeZTracker:
             if status.get("checked_catalog") and any(record not in status["checked_catalog"] for record in checked):
                 raise AnimeZUploadError("AnimeZ catalog changed since the duplicate check")
             status["checked_catalog"] = checked
+            status["pack_coverage"] = ""
+            if meta.tv_pack and len(records) == 1 and not meta.animez_review:
+                status["pack_coverage"] = _resolved_coverage(meta, records[0].format_name, await _pack_files(meta))
             return await self._existing(client, meta, records, payload)
 
     async def _existing(self, client: AnimeZ, meta: Meta, records: list[AnimeZRecord], payload: dict[str, Any], selection: AnimeZSelection | None = None) -> list[DupeEntry]:
@@ -1235,7 +1238,7 @@ class AnimeZTracker:
             episodes=selection.get("episodes"),
             airing=record.airing,
             complete=selection.get("complete", False),
-            special_count=count_specials(files),
+            special_count=count_specials(files, meta, title),
             extras=selection.get("extras", False),
         )
         return formatted, error
@@ -1447,7 +1450,7 @@ class AnimeZTracker:
         matches = conflicts(current, meta)
         if duplicate := matching_complete(matches):
             raise AnimeZUploadError(f"AnimeZ duplicate coverage. A matching complete release already exists. {duplicate.get('link') or ''}")
-        if matches and meta.unattended:
+        if matches and not is_interactive(meta):
             raise AnimeZUploadError("AnimeZ duplicate coverage requires review before upload")
         if matches and checked:
             initial = conflicts(meta.initial_dupes.get(self.tracker, []), meta)

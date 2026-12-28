@@ -282,6 +282,7 @@ class TrackerStatusManager:
                                 dupes: list[Any] = cast(list[Any], await tracker_class.search_existing(local_meta))
                                 if tracker_name == "ANIMEZ":
                                     local_tracker_status["checked_catalog"] = local_meta.tracker_status[tracker_name].get("checked_catalog")
+                                    local_tracker_status["pack_coverage"] = local_meta.tracker_status[tracker_name].get("pack_coverage")
                                 await record_event_async(
                                     "api", service=tracker_name, operation="search", outcome="success", duration_ms=(time.monotonic() - search_started) * 1000
                                 )
