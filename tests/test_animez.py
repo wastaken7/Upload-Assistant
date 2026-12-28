@@ -1442,6 +1442,36 @@ def _listing_row(torrent_id, *, group="Group", resolution="1080p", rip="BDRip", 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rip, exact", [("BDRip", True), ("BluRay", False), ("", False), ("WEB-DL", False)])
+async def test_saved_rip_id_requires_known_matching_listing(job, native_job, native_tracker, native_catalog, animez_transport, rip, exact):
+    _, _, replies, _ = animez_transport
+    native_job.tv_pack, native_job.episode, native_job.season = True, "", "S02"
+    native_job.manual_answers["animez.rip_type"] = "8"
+    pack(job, 1, 13)
+    native_catalog["animes"][0].update(status="finished", episode_count=13, torrents_count=1)
+    native_catalog["torrents"] = []
+    replies["/search"] = httpx.Response(200, json=native_catalog)
+    replies["/torrents"] = httpx.Response(200, text=f"<table>{_listing_row(7, rip=rip)}</table>")
+    replies["/upload"] = httpx.Response(
+        200,
+        text='<form action="/torrents"><input name="_token" value="token"><input type="file" name="torrent">'
+        '<select name="rip_type"><option value="8">BDRip</option></select></form>',
+    )
+    entries = await native_tracker.search_existing(native_job)
+    assert entries[0]["complete_match"] is exact
+
+
+def test_reviewed_listing_normalizes_display_and_defaults():
+    from src.trackers.AVISTAZ.animez import _same_conflict
+
+    listing = {"id": 7, "anime_id": 42, "size": "12.34 GB", "group": "Group", "episode_start": 1, "episode_end": 3, "res": "1080p"}
+    reviewed = dict(listing, id="7", size=13249974108, coverage_uncertain=False)
+    assert _same_conflict(listing, reviewed)
+    for change in ({"id": 8}, {"group": "Other"}, {"episode_end": 4}, {"size": "12.35 GB"}, {"res": "720p"}, {"coverage_uncertain": True}):
+        assert not _same_conflict({**listing, **change}, reviewed)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("attended", [True, False])
 async def test_complete_pack_outside_quick_search_is_blocked(job, native_job, native_tracker, native_catalog, animez_transport, monkeypatch, attended):
     _, requests, replies, _ = animez_transport
@@ -1985,6 +2015,26 @@ async def test_animez_subtitle_overrides_and_unknowns_never_prompt(native_job, m
         await _language_ids(native_job, form, subtitle=True)
 
 
+def test_changed_dimensions_require_new_screenshots(job, native_job):
+    previous = prepare(job, **RECORD, meta=native_job)
+    native_job.video_width, native_job.video_height = 64, 32
+    with pytest.raises(ValueError, match="six distinct full-size screenshots"):
+        prepare(job, **RECORD, meta=native_job, previous=previous)
+
+
+def test_announce_userinfo_stops_at_query_and_fragment():
+    assert redact_announces("https://tracker.example?key=account@marker/announce") == "https://tracker.example?key=[REDACTED]"
+    assert redact_announces("https://tracker.example#tag@marker/announce") == "https://tracker.example#tag@marker/announce"
+    assert redact_announces("https://account@tracker.example/announce") == "https://tracker.example/[REDACTED]"
+
+
+def test_single_episode_rejects_conflicting_season(job):
+    update(job, season="S01", episode="E03")
+    write(job / "BASE.torrent", {**INFO, b"name": b"Example.S02E03.mkv"})
+    with pytest.raises(ValueError, match="claimed season"):
+        prepare(job, **RECORD)
+
+
 def test_animez_subtitle_change_invalidates_review(job, native_job):
     native_job.subtitle_languages = []
     track = {"@type": "Text", "Language": "fr-FR"}
@@ -2280,11 +2330,12 @@ def test_workflow_event_prevents_retry_even_after_interruption():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("force", [False, True])
-async def test_local_attachment_captures_ignore_host_and_imported_images(monkeypatch, tmp_path, force):
+@pytest.mark.parametrize("targets", [["ANIMEZ"], ["ANIMEZ", "PEERGARDEN"]])
+async def test_local_attachment_captures_ignore_host_and_imported_images(monkeypatch, tmp_path, force, targets):
     job = tmp_path / "tmp" / "animez"
     job.mkdir(parents=True)
     (job / "MediaInfo.json").write_text(json.dumps({"media": {"track": [{}, {"Duration": 600, "Width": 32, "Height": 16}]}}), encoding="utf-8")
-    meta = Meta(category="TV", base_dir=str(tmp_path), uuid=job.name, trackers=["ANIMEZ"], screens=1, image_list=[{"img_url": "https://example.invalid/1"}])
+    meta = Meta(category="TV", base_dir=str(tmp_path), uuid=job.name, trackers=targets, screens=1, image_list=[{"img_url": "https://example.invalid/1"}])
 
     async def capture(args):
         index, _, _, output, *_ = args

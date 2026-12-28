@@ -155,6 +155,16 @@ def test_season_number_does_not_promote_another_series(tmp_path, alternative):
         assert not meta.anilist_media
 
 
+def test_long_ova_title_does_not_override_exact_series(tmp_path):
+    title = "The Remarkable Adventures of the Clockwork Alchemist"
+    media = [{"id": 101, "idMal": 1, "title": {"english": f"{title} 2nd Season OVA"}}, {"id": 102, "idMal": 2, "title": {"english": title}}]
+    response = httpx.Response(200, json={"data": {"Page": {"media": media}}})
+    meta = Meta(base_dir=str(tmp_path), category="TV", season_int=2)
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
+        assert asyncio.run(get_romaji(title, 0, meta))[1] == 2
+        assert not meta.anilist_media
+
+
 def test_tied_season_entries_do_not_default_to_the_series(tmp_path):
     media = [
         {"id": 101, "idMal": 1, "title": {"english": "Example"}},

@@ -725,10 +725,10 @@ def _classify_files(info: dict[bytes, Any], names: Sequence[str], review: AnimeZ
         raise ValueError("The declared specials or extras do not match the torrent files")
     if len(groups["episodes"]) != review.expected_files:
         raise ValueError(f"Episode coverage conflicts with the torrent: found {len(groups['episodes'])} regular videos for {review.expected_files} expected")
+    labels: set[int | None] = set()
     if meta.tv_pack:
         # Some releases use bare episode numbers inside season folders.
         folders = {info[b"name"].decode()}
-        labels: set[int | None] = set()
         for path in groups["episodes"]:
             *parents, filename = path.split("/")
             folders.update(parents)
@@ -736,11 +736,11 @@ def _classify_files(info: dict[bytes, Any], names: Sequence[str], review: AnimeZ
         for folder in folders:
             labels.update(season_labels(folder, filename=False))
         seasons.update(value for value in labels if value is not None)
-        claimed = re.fullmatch(r"S?(\d+)", str(meta.season or meta.season_int or "").strip(), re.I)
-        if seasons and ((claimed and seasons != {int(claimed[1])}) or (meta.season_int and seasons != {int(meta.season_int)})):
-            raise ValueError("The torrent season conflicts with the claimed season")
-        if None in labels or (seasons and not claimed):
-            review.unresolved.append("Confirm that the torrent matches the claimed season.")
+    claimed = re.fullmatch(r"S?(\d+)", str(meta.season or meta.season_int or "").strip(), re.I)
+    if seasons and ((claimed and seasons != {int(claimed[1])}) or (meta.season_int and seasons != {int(meta.season_int)})):
+        raise ValueError("The torrent season conflicts with the claimed season")
+    if None in labels or (seasons and not claimed):
+        review.unresolved.append("Confirm that the torrent matches the claimed season.")
     if review.coverage:
         start, *ends = map(int, review.coverage.split("-"))
         end = ends[0] if ends else start
@@ -757,7 +757,7 @@ class MissingScreenshotsError(ValueError):
         self.missing = missing
 
 
-def _files_stamp(job: Path, torrent: Path, report: Path, screenshots: Sequence[str]) -> str:
+def _files_stamp(job: Path, torrent: Path, report: Path, screenshots: Sequence[str], meta: Meta) -> str:
     """Stamp only the files AnimeZ will actually submit so unrelated manifest writes do not invalidate a review."""
     paths = [torrent, report, *(job / "screenshots" / name for name in screenshots)]
     stamps = []
@@ -767,7 +767,7 @@ def _files_stamp(job: Path, torrent: Path, report: Path, screenshots: Sequence[s
         except FileNotFoundError:
             return ""
         stamps.append((str(path.resolve()), stat.st_mtime_ns, stat.st_size, stat.st_ino))
-    return hashlib.sha256(json.dumps(stamps).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([meta.video_width, meta.video_height, stamps]).encode()).hexdigest()
 
 
 def _input_stamp(job: Path, meta: Meta, torrent: Path, report: Path) -> str:
@@ -914,12 +914,12 @@ def prepare(
         if previous
         and (preview or len(previous["screenshots"]) >= 6)
         and previous.get("files_stamp")
-        and _files_stamp(job, torrent, report, previous["screenshots"]) == previous["files_stamp"]
+        and _files_stamp(job, torrent, report, previous["screenshots"], meta) == previous["files_stamp"]
         else select_screenshots(job, meta)
     )
     if not preview and len(screenshots) < 6:
         raise MissingScreenshotsError(6 - len(screenshots))
-    files_stamp = _files_stamp(job, torrent, report, screenshots) if report.is_file() and torrent.is_file() else ""
+    files_stamp = _files_stamp(job, torrent, report, screenshots, meta) if report.is_file() and torrent.is_file() else ""
     return {
         "selection": selection,
         "input_stamp": stamp,

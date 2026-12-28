@@ -44,7 +44,7 @@ class PathAwareEncoder(json.JSONEncoder):
 # leading slash and a second segment in that case. Query-only relative
 # requests are handled by _PRIVATE_QUERY so their parameter names survive.
 _PATH_SEGMENT = r"""[^/\s"'<>?#\[\]`|]+"""
-_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp)://(?:[^/\s"'<>\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
+_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp)://(?:[^/\s"'<>?#\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
 _RELATIVE = r"""(?:^|(?<=[\s"'<>(){}\[\],;:=`|*]))""" rf"(?=/{_PATH_SEGMENT}/)"
 # A period or Markdown emphasis can close a sentence or wrapper, but
 # cannot split a filename or identifier such as announce.py or announce_url.

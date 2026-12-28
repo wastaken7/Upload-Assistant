@@ -64,6 +64,7 @@ def _get_data_config() -> dict[str, Any]:
 
 
 default_config: dict[str, Any] = {}
+host_config: dict[str, Any] = {"TRACKERS": {}}
 task_limit = 1
 cutoff = 1
 ffmpeg_limit = False
@@ -621,10 +622,11 @@ desat = 10.0
 
 
 def _apply_config(config: Mapping[str, Any]) -> None:
-    global default_config, task_limit, cutoff
+    global default_config, host_config, task_limit, cutoff
     global ffmpeg_limit, ffmpeg_is_good, use_libplacebo
     global tone_map, ffmpeg_compression, algorithm, desat
 
+    host_config = {"TRACKERS": {}, **config}
     default_section = config.get("DEFAULT", {})
     default_config = cast(dict[str, Any], default_section) if isinstance(default_section, Mapping) else {}
 
@@ -2368,10 +2370,10 @@ async def screenshots(
             return []
         return await generate_ebook_screenshots(path, filename, folder_id, base_dir, meta, num_screens if num_screens > 0 else meta.screens)
 
-    from src.trackersetup import tracker_class_map
+    from src.trackersetup import needs_shared_image_host
 
     targets = [meta.trackers] if isinstance(meta.trackers, str) else meta.trackers
-    local_only = bool(targets) and all(getattr(tracker_class_map.get(target.upper()), "local_screenshot_attachments", False) for target in targets)
+    local_only = bool(targets) and not any(needs_shared_image_host(target, host_config) for target in targets)
     img_host = None if local_only else await get_image_host(meta)
     screens = meta.screens
     # A Web UI review can remove frames while the run waits for confirmation.

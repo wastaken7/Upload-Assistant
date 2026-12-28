@@ -1710,9 +1710,6 @@ async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, 
                     )
                     diff = SequenceMatcher(None, title_clean, search_name).ratio()
 
-                    if matches_season:
-                        season_similarity = max(season_similarity, diff)
-
                     # Keep track of best overall match
                     if diff > difference:
                         result = anime

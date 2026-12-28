@@ -603,6 +603,33 @@ def _normalized(value: str) -> str:
     return re.sub(r"[\W_]+", "", value.casefold())
 
 
+def _same_size(left: object, right: object) -> bool:
+    if left == right:
+        return True
+    # Autocomplete returns bytes; the listing rounds binary units for display.
+    for raw, display in ((left, right), (right, left)):
+        match = re.fullmatch(r"([0-9]+)(?:\.([0-9]+))?\s*([KMGT]?)I?B", str(display).upper().replace(",", ""))
+        if match and (size := _number(raw)) > 0:
+            precision = len(match[2] or "")
+            unit = 1024 ** " KMGT".index(match[3] or " ")
+            return round(size / unit, precision) == float(match[1] + "." + (match[2] or "0"))
+    return False
+
+
+def _same_conflict(current: DupeEntry, previous: DupeEntry) -> bool:
+    def evidence_key(row: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            _number(row.get("id")),
+            _number(row.get("anime_id")),
+            row.get("episode_start"),
+            row.get("episode_end"),
+            *(str(row.get(key) or "").strip().casefold() for key in ("collection", "group", "res", "type")),
+            *(bool(row.get(key)) for key in ("coverage_uncertain", "group_uncertain", "resolution_uncertain", "complete_match", "needs_review")),
+        )
+
+    return bool(_number(current.get("id"))) and evidence_key(dict(current)) == evidence_key(dict(previous)) and _same_size(current.get("size"), previous.get("size"))
+
+
 def _rip_type(meta: Meta) -> str:
     if meta.is_disc:
         return ""
@@ -1113,9 +1140,13 @@ class AnimeZTracker:
                 files = await _pack_files(meta)
                 coverage = _resolved_coverage(meta, record.format_name, files)
                 selection = _selection_for(meta, record, record.title, coverage, files)
-            rip = _answer(meta, "animez.rip_type") or _rip_type(meta)
+            rip = _rip_type(meta)
+            if (saved := _answer(meta, "animez.rip_type")) is not None:
+                value = str(saved).strip()
+                options = (await client.upload_form()).options.get("rip_type", {})
+                rip = options.get(value, "" if options else value)
             for entry in complete:
-                entry["complete_match"] = bool(selection.get("complete") and entry.get("anime_id") == record.id and (not entry.get("type") or entry["type"] == rip))
+                entry["complete_match"] = bool(selection.get("complete") and entry.get("anime_id") == record.id and rip in LISTING_RIPS and entry.get("type") == rip)
         return list(results.values())
 
     async def _lookup_anidb_main_title(self, meta: Meta, record: AnimeZRecord) -> tuple[int, str]:
@@ -1420,7 +1451,7 @@ class AnimeZTracker:
             raise AnimeZUploadError("AnimeZ duplicate coverage requires review before upload")
         if matches and checked:
             initial = conflicts(meta.initial_dupes.get(self.tracker, []), meta)
-            if any(not entry.get("id") or entry not in initial for entry in matches):
+            if any(not any(_same_conflict(entry, prior) for prior in initial) for entry in matches):
                 raise AnimeZUploadError("AnimeZ duplicate coverage changed. Review the new matches before uploading")
         return selection
 
