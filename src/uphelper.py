@@ -304,7 +304,7 @@ class UploadHelper:
             return await prompt_in_thread(cli_ui.ask_yes_no, question, default=default)
 
     @staticmethod
-    async def _payload_preview(tracker_class: Any, tracker_name: str, meta: Meta) -> payload_preview.TrackerPreview | None:
+    async def _payload_preview(tracker_class: Any, tracker_name: str, meta: Meta, *, blocked: set[str] | None = None) -> payload_preview.TrackerPreview | None:
         """Build a tracker's upload form preview; a failure only hides it from the prompt."""
         build = getattr(tracker_class, "get_payload_preview", None)
         if build is None:
@@ -318,6 +318,8 @@ class UploadHelper:
             with prompts_blocked():
                 preview = await build(meta)
         except (Exception, PromptBlockedError) as e:
+            if isinstance(e, PromptBlockedError) and blocked is not None:
+                blocked.add(tracker_name)
             logger.debug(f"{tracker_name}: upload data preview unavailable: {e!r}")
             return None
         finally:
@@ -352,6 +354,12 @@ class UploadHelper:
 
     async def dupe_check(self, dupes: list[DupeEntry | str], meta: Meta, tracker_name: str, slot_decision: SlotDecision | None = None) -> tuple[bool, Meta]:
         """Show duplicate results and their confirmation as one atomic console interaction."""
+        if tracker_name == "ANIMEZ" and dupes:
+            if (meta.unattended and not meta.unattended_confirm) or meta.ask_dupe:
+                logger.info("ANIMEZ: matching releases require duplicate and ownership review.")
+                return True, meta
+            # A generic force flag cannot attest episode coverage or ownership.
+            meta.dupe = False
         prepared_tracker: Any = None
         if webui_events.enabled():
             # Register queued reviews before waiting for another tracker's prompt.
@@ -1064,6 +1072,7 @@ class UploadHelper:
         modq_enabled_in_config_trackers: list[str] = []
         payload_previews: dict[str, payload_preview.TrackerPreview] = {}
         unavailable_previews: list[str] = []
+        blocked: set[str] = set()
         for tracker_name in meta.trackers:
             if tracker_name in ("MANUAL", "USENET"):
                 continue
@@ -1074,7 +1083,7 @@ class UploadHelper:
                 tracker_class = tracker_class_factory(config=self.config)
                 # The GUI shows each tracker's upload form; it includes the name, so
                 # get_name (which may ask a question) is not run a second time.
-                preview = await self._payload_preview(tracker_class, tracker_name, meta) if webui_events.enabled() else None
+                preview = await self._payload_preview(tracker_class, tracker_name, meta, blocked=blocked) if webui_events.enabled() else None
                 if preview is not None:
                     payload_previews[tracker_name] = preview
                 elif webui_events.enabled() and hasattr(tracker_class, "get_payload_preview"):
@@ -1086,6 +1095,15 @@ class UploadHelper:
                 except Exception as e:
                     logger.error(f"Error: {e}")
                     tracker_rename = None
+
+                if preview is None and tracker_name in blocked and tracker_rename:
+                    refreshed = await self._payload_preview(tracker_class, tracker_name, meta)
+                    if refreshed is not None:
+                        preview = refreshed
+                        payload_previews[tracker_name] = refreshed
+                        unavailable_previews.remove(tracker_name)
+                        if refreshed.name:
+                            tracker_rename = refreshed.name
 
                 display_name = None
                 if tracker_rename is not None:
@@ -1108,14 +1126,17 @@ class UploadHelper:
             logger.info(f"[green]Will be sent to the moderation queue:[/green] {', '.join(modq_enabled_in_config_trackers)}\n")
 
         if tracker_release_names:
-            logger.info(f"[bold]Base Name:[/bold] {meta.name}\n", extra={"highlighter": None})
+            logger.info(f"[bold]Base Name:[/bold] {escape(meta.name)}\n", extra={"highlighter": None})
             max_t_len = max(len(t) for t in tracker_release_names)
             for t_name, d_name in sorted(tracker_release_names.items()):
                 prefix = f"{t_name}:".ljust(max_t_len + 1)
-                logger.info(f"{prefix} {d_name}", extra={"highlighter": None})
+                logger.info(f"{prefix} {d_name}", extra={"highlighter": None, "markup": False})
+                if t_name == "ANIMEZ":
+                    for check in meta.animez_review.get("manual_checks", []):
+                        logger.info(f"  {check}", extra={"markup": False})
             logger.info("")
         else:
-            logger.info(f"[bold]Base Name:[/bold] {meta.name}\n", extra={"highlighter": None})
+            logger.info(f"[bold]Base Name:[/bold] {escape(meta.name)}\n", extra={"highlighter": None})
 
         run_options = confirm_options.available(meta, self.config) if webui_events.enabled() else []
         payloads, payload_choices, payload_notice = payload_preview.gui_payloads(payload_previews.values())

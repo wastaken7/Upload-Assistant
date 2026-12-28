@@ -1045,18 +1045,8 @@ async def process_trackers_and_torrent(
 
     meta.skip_trackers = False
 
-    if meta.trackers:
-        trackers = meta.trackers
-    else:
-        default_trackers = prep_instance.config["TRACKERS"].get("default_trackers", "")
-        trackers = [tracker.strip() for tracker in default_trackers.split(",")]
-
-    if isinstance(trackers, str):
-        trackers = [t.strip().upper() for t in trackers.split(",")] if "," in trackers else [trackers.strip().upper()]
-    else:
-        trackers = [t.strip().upper() for t in trackers]
-    meta.trackers = cast(list[str], trackers)
-    meta.requested_trackers = cast(list[str], trackers)
+    meta.trackers = meta.trackers_for_prep(prep_instance.config)
+    meta.requested_trackers = meta.trackers.copy()
 
     # Find one reusable torrent while all local files (including external
     # subtitles) are known. Its path is cached for the upload stage, which
@@ -1135,9 +1125,7 @@ def _apply_derived_imdb_id(meta: Meta, filename: str, imdb_id: int, info: dict[s
 def _should_add_bluray_link(meta: Meta, config: dict[str, Any]) -> bool:
     default = parse_bool(config.get("DEFAULT", {}).get("add_bluray_link", False))
     trackers_config = config.get("TRACKERS", {})
-    trackers = meta.trackers or [tracker.strip().upper() for tracker in trackers_config.get("default_trackers", "").split(",") if tracker.strip()]
-    if isinstance(trackers, str):
-        trackers = [tracker.strip().upper() for tracker in trackers.split(",") if tracker.strip()]
+    trackers = meta.trackers_for_prep(config)
     if not trackers:
         return default
     for tracker in trackers:

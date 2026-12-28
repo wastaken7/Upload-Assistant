@@ -314,6 +314,7 @@ uv tool install --force git+https://github.com/wastaken7/Upload-Assistant.git
 | <img src="web_ui/static/img/trackers/alpharatio.png" alt="" width="16" height="16" />         | AlphaRatio             | ALPHARATIO             | MOVIE, TV                         |
 | <img src="web_ui/static/img/trackers/amigosshare.png" alt="" width="16" height="16" />        | Amigos Share Club      | AMIGOSSHARE            | MOVIE, TV, BOOK, GAME, XXX        |
 | <img src="web_ui/static/img/trackers/animecove.png" width="16" height="16" />                 | AnimeCove              | ANIMECOVE              | MOVIE, TV (Anime only)            |
+|                                                                                               | [AnimeZ](docs/animez.md) | ANIMEZ                 | MOVIE, TV (Anime only)            |
 | <img src="web_ui/static/img/trackers/anthelion.png" width="16" height="16" />                 | Anthelion              | ANTHELION              | MOVIE                             |
 | <img src="web_ui/static/img/trackers/asiancinema.png" width="16" height="16" />               | AsianCinema            | ASIANCINEMA            | MOVIE, TV, MUSIC                  |
 | <img src="web_ui/static/img/trackers/avistaz.png" width="16" height="16" />                   | AvistaZ                | AVISTAZ                | MOVIE, TV                         |

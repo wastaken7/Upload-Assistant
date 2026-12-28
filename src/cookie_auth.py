@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import traceback
+import warnings
 from pathlib import Path
 from typing import Any, cast
 
@@ -264,6 +265,20 @@ def find_cookie_file(base_dir: str, tracker: str, config: dict[str, Any] | None 
     return str((cookies_dir / f"{tracker}.txt").resolve())
 
 
+def _load_cookie_file(jar: http.cookiejar.MozillaCookieJar, tracker: str) -> http.cookiejar.CookieJar | None:
+    # Both the stdlib warning and LoadError may include the entire cookie line.
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r"http\.cookiejar bug!", category=UserWarning)
+            jar.load(ignore_discard=True, ignore_expires=True)
+    except FileNotFoundError:
+        raise
+    except OSError, ValueError:
+        logger.info(f"{tracker}: Failed to load the cookie file. Please check the Netscape format.")
+        return None
+    return jar
+
+
 class CookieValidator:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
@@ -274,11 +289,7 @@ class CookieValidator:
         cookie_jar = http.cookiejar.MozillaCookieJar(cookie_file)
 
         try:
-            cookie_jar.load(ignore_discard=True, ignore_expires=True)
-        except http.cookiejar.LoadError as e:
-            logger.info(f"{tracker}: Failed to load the cookie file: {e}")
-            logger.info(f"{tracker}: Please ensure the cookie file is in the correct format (Netscape).")
-            return None
+            return _load_cookie_file(cookie_jar, tracker)
         except FileNotFoundError:
             tracker_config = self.config.get("TRACKERS", {}).get(tracker, {})
             if isinstance(tracker_config, dict):
@@ -293,10 +304,9 @@ class CookieValidator:
                 if await self.ar_login(meta, tracker, cookie_file):
                     # Try loading the newly created cookie file
                     try:
-                        cookie_jar.load(ignore_discard=True, ignore_expires=True)
-                        return cookie_jar
-                    except Exception as e:
-                        logger.info(f"{tracker}: Failed to load cookies after login: {e}")
+                        return _load_cookie_file(cookie_jar, tracker)
+                    except FileNotFoundError:
+                        logger.info(f"{tracker}: Cookie file is still missing after login.")
                         return None
                 else:
                     logger.info(f"{tracker}: Automatic login failed.")
@@ -308,8 +318,6 @@ class CookieValidator:
                 f'{tracker}: Cookies can be exported using browser extensions like "cookies.txt" (Firefox) or "Get cookies.txt LOCALLY" (Chrome).'
             )
             return None
-
-        return cookie_jar
 
     async def save_session_cookies(self, tracker: str, cookie_jar: http.cookiejar.CookieJar | None) -> None:
         """Save updated cookies after a successful validation."""

@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import base64
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -234,3 +235,100 @@ def test_add_to_client_injects_into_every_client_named_by_cli(tmp_path: Path) ->
     assert any(folders["first"].iterdir())
     assert any(folders["second"].iterdir())
     assert not any(folders["unused"].iterdir())
+
+
+@pytest.fixture
+def handoff(tmp_path):
+    from torf import Torrent
+
+    video = tmp_path / "example.mkv"
+    video.write_bytes(b"fictional")
+    meta = Meta(base_dir=str(tmp_path), uuid="example", path=str(video), filelist=[str(video)])
+    folder = tmp_path / "tmp" / meta.uuid
+    folder.mkdir(parents=True)
+    torrent = Torrent(path=video)
+    torrent.generate()
+    torrent.write(folder / "BASE.torrent")
+    torrent.trackers = ["https://tracker.example/announce"]
+    torrent.write(folder / "[ANIMEZ].torrent")
+    return meta, torrent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["transmission", "deluge"])
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        ("connection", "error"),
+        ("exception", "error"),
+        ("no_ack", "error"),
+        ("false", "error"),
+        ("wrong_hash", "error"),
+        ("existing", "existing"),
+        ("accepted", "added"),
+    ],
+)
+async def test_animez_requires_acknowledged_client_handoff(handoff, kind, case, expected):
+    from types import SimpleNamespace
+
+    meta, torrent = handoff
+    config = {
+        "DEFAULT": {"default_torrent_client": "local"},
+        "TRACKERS": {"ANIMEZ": {}},
+        "TORRENT_CLIENTS": {
+            "local": {
+                "torrent_client": kind,
+                "transmission_protocol": "http",
+                "transmission_host": "example.invalid",
+                "transmission_port": 9091,
+                "transmission_username": "",
+                "transmission_password": "",
+                "deluge_url": "example.invalid",
+                "deluge_port": 58846,
+                "deluge_user": "",
+                "deluge_pass": "",
+            }
+        },
+    }
+    expected_hash = torrent.infohash
+    returned = "0" * 40 if case == "wrong_hash" else expected_hash
+    failures = {"exception": ConnectionError(), "no_ack": None, "false": False}
+    with (
+        patch("src.torrent_clients.transmission.transmission_rpc.Client") as transmission,
+        patch("src.torrent_clients.deluge.DelugeRPCClient") as deluge,
+        patch("src.clients.record_event_async", new_callable=AsyncMock) as events,
+    ):
+        if case == "connection":
+            transmission.side_effect = ConnectionError()
+        transmission.return_value.get_torrents.return_value = [SimpleNamespace(hash_string=expected_hash)] if case == "existing" else []
+        transmission.return_value.add_torrent.side_effect = [failures.get(case, SimpleNamespace(hash_string=returned))]
+        deluge.return_value.connected = case != "connection"
+        deluge.return_value.call.side_effect = [{expected_hash.encode(): {}} if case == "existing" else {}, failures.get(case, returned.encode())]
+        await Clients(config).add_to_client(meta, "ANIMEZ")
+        if case == "existing":
+            transmission.return_value.add_torrent.assert_not_called()
+            assert all(call.args[0] != "core.add_torrent_file" for call in deluge.return_value.call.call_args_list)
+        elif case == "accepted":
+            if kind == "transmission":
+                assert transmission.return_value.add_torrent.call_args.kwargs["torrent"] == torrent.dump()
+            else:
+                assert base64.b64decode(deluge.return_value.call.call_args.args[2]) == torrent.dump()
+    assert meta.tracker_status["ANIMEZ"]["client_status"] == expected
+    assert events.await_args.kwargs["outcome"] == ("error" if expected == "error" else "success")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, expected", [("watch", "watch_folder"), ("unknown", "error"), ("rtorrent", "error"), ("qbit", "existing")])
+async def test_client_delivery_is_not_assumed_added(tmp_path, handoff, kind, expected):
+    meta, torrent = handoff
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    config = {"DEFAULT": {"default_torrent_client": "local"}, "TRACKERS": {"ANIMEZ": {}}, "TORRENT_CLIENTS": {"local": {"torrent_client": kind, "watch_folder": str(watch)}}}
+    clients = Clients(config)
+    with patch.object(clients, "rtorrent", return_value=None), patch.object(clients, "qbittorrent", new=AsyncMock(return_value="existing")) as qbit:
+        await clients.add_to_client(meta, "ANIMEZ")
+    assert meta.tracker_status["ANIMEZ"]["client_status"] == expected
+    if kind == "watch":
+        assert (watch / "[ANIMEZ].torrent").read_bytes() == torrent.dump()
+    elif kind == "qbit":
+        assert qbit.await_args.args[1].dump() == torrent.dump()

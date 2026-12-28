@@ -2368,7 +2368,11 @@ async def screenshots(
             return []
         return await generate_ebook_screenshots(path, filename, folder_id, base_dir, meta, num_screens if num_screens > 0 else meta.screens)
 
-    img_host = await get_image_host(meta)
+    from src.trackersetup import tracker_class_map
+
+    targets = [meta.trackers] if isinstance(meta.trackers, str) else meta.trackers
+    local_only = bool(targets) and all(getattr(tracker_class_map.get(target.upper()), "local_screenshot_attachments", False) for target in targets)
+    img_host = None if local_only else await get_image_host(meta)
     screens = meta.screens
     # A Web UI review can remove frames while the run waits for confirmation.
     # Respect that persisted target when this later, normal capture pass runs.
@@ -2382,10 +2386,10 @@ async def screenshots(
         meta.image_list = []
 
     group = capture_group or "main"
-    image_list_entries = meta.image_list if group == "main" else []
+    image_list_entries = meta.image_list if group == "main" and not local_only else []
     existing_images: list[dict[str, Any]] = [img for img in image_list_entries if str(img.get("img_url", "")).startswith("http")]
 
-    if len(existing_images) >= cutoff and not force_screenshots:
+    if not local_only and len(existing_images) >= cutoff and not force_screenshots:
         logger.info(f"[yellow]There are already at least {cutoff} images in the image list. Skipping additional screenshots.")
         return None
 
@@ -2665,7 +2669,8 @@ async def screenshots(
         if manual_frames and img_host == "lostimg" and not is_valid_lostimg_image_size(image_size):
             logger.info(f"[red]Image {image_path} with size {image_size} bytes: does not meet size requirements for {img_host}, skipping.[/red]")
             continue
-        if not manual_frames:
+        # Local attachments are validated against the tracker's own image rules.
+        if not manual_frames and not local_only:
             if image_size <= 75000:
                 logger.info(f"[yellow]Image {image_path} is incredibly small, retaking.")
                 retake = True

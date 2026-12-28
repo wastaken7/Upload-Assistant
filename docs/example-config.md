@@ -453,6 +453,7 @@ If the tracker configuration in `example_config.py` mentions cookies, they must 
 
 > [!NOTE]
 >
+> - **AnimeZ:** Save `ANIMEZ.txt` in the `cookies` folder beside `config.py` and set `TRACKERS.ANIMEZ.announce_url` to your personal announce URL. See the [AnimeZ guide](animez.md).
 > - **BJ-Share:** Two-factor authentication (2FA) must be enabled in your profile settings; otherwise, your session cookies will expire fairly quickly.
 > - **HDTorrents:** Keep in mind that changing the site domain requires exporting the cookies again from the new domain.
 

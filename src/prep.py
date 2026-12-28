@@ -95,10 +95,7 @@ async def populate_hdr_for_early_capture(meta: Meta, mi: dict[str, Any] | None, 
 
 def _selected_tracker_names(meta: Meta, config: dict[str, Any]) -> set[str]:
     """Trackers chosen for this run, or the configured default trackers."""
-    selected = meta.trackers or config.get("TRACKERS", {}).get("default_trackers", "")
-    if isinstance(selected, str):
-        return {tracker.strip().upper() for tracker in selected.split(",") if tracker.strip()}
-    return {str(tracker).strip().upper() for tracker in selected if str(tracker).strip()}
+    return set(meta.trackers_for_prep(config))
 
 
 def _frame_overlay_requires_late_capture(meta: Meta, config: dict[str, Any]) -> bool:

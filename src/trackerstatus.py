@@ -202,6 +202,10 @@ class TrackerStatusManager:
             display_name = None
             tracker_class = None
 
+            if status_map[tracker_name].get("credentials_failed"):
+                local_tracker_status.update(skipped=True, skip_reason="credentials")
+                return tracker_name, local_tracker_status, None, None
+
             if local_meta["name"].endswith("DUPE?"):
                 local_meta["name"] = local_meta["name"].replace(" DUPE?", "")
 
@@ -273,6 +277,8 @@ class TrackerStatusManager:
                             search_started = time.monotonic()
                             try:
                                 dupes: list[Any] = cast(list[Any], await tracker_class.search_existing(local_meta))
+                                if tracker_name == "ANIMEZ":
+                                    local_tracker_status["checked_catalog"] = local_meta.tracker_status[tracker_name].get("checked_catalog")
                                 await record_event_async(
                                     "api", service=tracker_name, operation="search", outcome="success", duration_ms=(time.monotonic() - search_started) * 1000
                                 )
@@ -374,6 +380,9 @@ class TrackerStatusManager:
                         elif isinstance(tracker_rename, str):
                             display_name = tracker_rename
 
+            if tracker_name == "ANIMEZ" and not meta.animez_review and local_meta.animez_review:
+                meta.animez_review = local_meta.animez_review
+                meta.manual_answers.update({key: value for key, value in local_meta.manual_answers.items() if key.startswith("animez.")})
             return tracker_name, local_tracker_status, display_name, tracker_class
 
         searching_trackers: list[str] = [name for name in meta.trackers if name in tracker_class_map]

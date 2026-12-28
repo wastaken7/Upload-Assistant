@@ -230,9 +230,22 @@ def progress_display(*columns: Any, **kwargs: Any) -> Generator[Progress]:
             progress.stop()
 
 
+def _protect_announce_paths(record: logging.LogRecord) -> bool:
+    # Apply before dispatch so Rich, the WebUI and per-release logs agree.
+    from src.cogs.redaction import redact_announces
+
+    if isinstance(record.msg, str):
+        message = record.getMessage()
+        safe = redact_announces(message)
+        if safe != message:
+            record.msg, record.args = safe, ()
+    return True
+
+
 # Configure logger integrated with Rich console
 logger = logging.getLogger("UploadAssistant")
 logger.setLevel(logging.INFO)
+logger.addFilter(_protect_announce_paths)
 
 # Load configuration settings for the RichHandler
 config: Mapping[str, Any] = {}
@@ -348,10 +361,13 @@ class LogFileFormatter(logging.Formatter):
         formatted = self.ansi_escape.sub("", formatted)
 
         # Strip Rich markup using Console
-        with contextlib.suppress(Exception):
-            formatted = self.console.render_str(formatted).plain
+        if getattr(record, "markup", True):
+            with contextlib.suppress(Exception):
+                formatted = self.console.render_str(formatted).plain
 
-        return formatted
+        from src.cogs.redaction import redact_announces
+
+        return redact_announces(formatted)
 
 
 class DynamicFileHandler(logging.Handler):

@@ -1,6 +1,5 @@
 # Upload Assistant © 2025 Audionut & wastaken7 — Licensed under UAPL v1.0
 import asyncio
-import json
 import re
 import shutil
 import tarfile
@@ -15,6 +14,7 @@ from torf import Torrent
 
 from src.console import logger
 from src.meta import Meta
+from src.meta_file import write_meta_file
 from src.temp_paths import artwork_dir
 from src.torrent_manifest import TorrentManifest
 from src.uploadscreens import UploadScreensManager
@@ -28,12 +28,13 @@ def _is_shareable(relative: Path, shareable_torrents: set[str]) -> bool:
     from earlier runs may still contain them. They stay in the release folder
     for the client and manual use, but are never shared.
     """
-    if ".client" in relative.parts:
+    name = relative.name.casefold()
+    # Also exclude atomic snapshots in flight, backups and rotated logs.
+    if ".client" in relative.parts or name == "animez-workflow.json" or name.startswith(("meta.json", ".meta-")) or re.search(r"\.log(?:\.|$)", name):
         return False
     if len(relative.parts) == 1:
         # Match the name, not Path.suffix: an archive for a title with no
         # ASCII characters is named ".tar", which has no suffix.
-        name = relative.name.casefold()
         if name.endswith(".tar"):
             return False
         if name.endswith(".torrent") and not relative.name.startswith(("BASE", "[RAND")) and relative.name not in shareable_torrents:
@@ -53,7 +54,8 @@ def _write_archive(archive_path: str, release_dir: Path, shareable_torrents: set
 
 def _stage_share(share_dir: Path, release_dir: Path, shareable_torrents: set[str], archive_path: str) -> None:
     """Copy the shareable files and the archive to the folder a Filebrowser link opens."""
-    shutil.rmtree(share_dir, ignore_errors=True)
+    if share_dir.exists():
+        shutil.rmtree(share_dir)  # Fail closed if an older share cannot be cleared.
     for source in release_dir.rglob("*"):
         relative = source.relative_to(release_dir)
         if source.is_file() and _is_shareable(relative, shareable_torrents):
@@ -108,9 +110,7 @@ class ManualPackageManager:
                             poster = poster[0]
                             await generic.write(f"TMDB Cover: {poster.get('raw_url', poster.get('img_url'))}\n")
                             meta.rehosted_artwork_url = poster.get("raw_url", poster.get("img_url"))
-                        meta_text = json.dumps(meta.to_dict(), indent=4)
-                        async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/meta.json", "w") as metafile:
-                            await metafile.write(meta_text)
+                        await write_meta_file(meta)
                     else:
                         logger.info("[bold yellow]Cover could not be retrieved")
             elif Path(poster_img).exists() and meta.rehosted_artwork_url is not None:

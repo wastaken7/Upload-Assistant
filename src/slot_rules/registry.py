@@ -67,7 +67,7 @@ def slot_rules_enabled(config: Mapping[str, Any]) -> bool:
 
 
 def has_slot_rules(tracker: str) -> bool:
-    return tracker.upper() in SLOT_RULES
+    return tracker.upper() == "ANIMEZ" or tracker.upper() in SLOT_RULES
 
 
 def slot_rules_apply(meta: Meta, config: Mapping[str, Any]) -> bool:
@@ -97,6 +97,10 @@ async def evaluate_slots(dupes: Sequence[DupeInput], meta: Meta, tracker: str, c
     releases that matter for slots (other HDR layers, codecs and so on).
     """
     tracker = tracker.upper()
+    if tracker == "ANIMEZ" and slot_rules_apply(meta, config):
+        from src.slot_rules.trackers.animez import decision
+
+        return decision(dupes, meta)
     if tracker in MUSIC_SLOT_RULES:
         # The music tracker evaluates its own release group during the search.
         stored = meta.get(MUSIC_SLOT_RULES[tracker])

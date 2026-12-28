@@ -165,6 +165,18 @@ def _unlock(lock_file: BinaryIO) -> None:
         lock_file.close()
 
 
+@contextlib.asynccontextmanager
+async def exclusive_file_lock(path: Path, *, wait_seconds: float) -> AsyncGenerator[None]:
+    """Serialize independent cache refreshes, including tasks in the same process."""
+    async with asyncio.timeout(wait_seconds):
+        while (handle := _try_lock(path)) is None:  # noqa: ASYNC110 - another process holds the OS lock
+            await asyncio.sleep(0.1)
+    try:
+        yield
+    finally:
+        _unlock(handle)
+
+
 def _join_existing_hold(name: str) -> bool:
     with _state_lock:
         hold = _holds.get(name)

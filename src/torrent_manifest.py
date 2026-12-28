@@ -294,7 +294,7 @@ class TorrentManifest:
             return None
         return path if path.is_file() else None
 
-    def default_path(self, layout: TorrentLayout = "base") -> Path | None:
+    def default_path(self, layout: TorrentLayout = "base", *, promote: bool = True) -> Path | None:
         manifest = self._load()
         entry_id = cast(dict[str, Any], manifest["defaults"]).get(layout)
         if not isinstance(entry_id, str):
@@ -303,6 +303,8 @@ class TorrentManifest:
         if not _is_str_dict(value):
             return None
         if self._is_oversized(value):
+            if not promote:
+                return None
             # Left by a run from before the piece-size bound: every step that
             # copies the default, such as randomized torrents, must get a
             # variant a client can load, or none at all.

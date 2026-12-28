@@ -365,6 +365,12 @@ class AvistaZNetworkRouter:
                 trackers.append(destination)
             source_status.update({"upload": False, "skipped": True, "redirected_to": destination, "status_message": f"Redirected to {destination}: {decision.reason}"})
             destination_status = meta.tracker_status.setdefault(destination, {})
+            if destination_status.get("credentials_failed"):
+                destination_status["credentials_failed"] = False
+                if destination_status.get("skip_reason") in (None, "credentials"):
+                    destination_status["skipped"] = False
+                    destination_status.pop("skip_reason", None)
+                    destination_status.pop("status_message", None)
             destination_status.setdefault("redirected_from", []).append(source)
             logger.info(f"{source}: [green]Redirected to {destination}: {decision.reason}.[/green]")
 
