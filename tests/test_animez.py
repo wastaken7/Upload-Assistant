@@ -19,6 +19,7 @@ import httpx
 import pytest
 from PIL import Image
 from rich.markup import render
+from rich.text import Text
 
 from src import screenshot_manifest, takescreens, trackerstatus, webui_events
 from src.anidb_titles import ANIDB_TITLES_URL, ARM_IDS_URL, clear_anidb_title_cache, parse_anidb_main_titles, resolve_anidb_identity, resolve_anidb_main_title
@@ -2211,7 +2212,7 @@ async def test_cli_literal_tags_and_review_warnings(job, native_job, native_trac
     helper.tracker_class_map = {"ANIMEZ": lambda **_kwargs: native_tracker}
     monkeypatch.setattr(helper, "prompt_yes_no", AsyncMock(return_value=True))
     assert await helper.get_confirmation(native_job)
-    output = " ".join(capsys.readouterr().out.split())
+    output = " ".join(Text.from_ansi(capsys.readouterr().out).plain.split())
     assert f"ANIMEZ: {expected_title}" in output
     assert "Verify the AniDB main title" not in output
     assert "Review credits" not in output
