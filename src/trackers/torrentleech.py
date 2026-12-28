@@ -60,12 +60,11 @@ class TorrentLeech:
 
         self.session.cookies = cast(Any, cookie_jar)
         try:
-            if force:
-                response = await self.session.get(f"{self.base_url}/torrents/browse/index", timeout=10)
-                logged_in = response.status_code == 301 and "torrents/browse" in str(response.url)
-            else:
-                response = await self.session.get(self.http_upload_url, timeout=10)
-                logged_in = response.status_code == 200 and "torrents/upload" in str(response.url)
+            # Without the trailing slash, the web server redirects before checking the session.
+            url = f"{self.base_url}/torrents/browse/index/" if force else self.http_upload_url
+            response = await self.session.get(url, timeout=10)
+            # Logged-out requests can get the login page with status 200 instead of a redirect.
+            logged_in = response.status_code == 200 and "<title>Login ::" not in response.text
 
             if logged_in:
                 logger.debug(f"{self.tracker}: [bold green]Logged in to '{self.tracker}' with cookies.[/bold green]")
