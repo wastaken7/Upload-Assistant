@@ -16,6 +16,8 @@ class AnimeZEntry(DupeEntry, total=False):
     title: str
     group_uncertain: bool
     group_inferred: bool
+    resolution_uncertain: bool
+    complete_match: bool
 
 
 def _number(value: object) -> int | None:
@@ -99,6 +101,8 @@ def evidence(row: dict[str, Any]) -> AnimeZEntry:
         "episode_start": start,
         "episode_end": end,
     }
+    if row.get("resolution_uncertain"):
+        result.update(res=None, resolution_uncertain=True)
     result.update(_ownership(row, name))
     if uncertain:
         result["coverage_uncertain"] = True
@@ -118,6 +122,10 @@ def merge_evidence(prior: AnimeZEntry, entry: AnimeZEntry) -> AnimeZEntry:
     ends = [end for item in (prior, entry) if (end := item.get("episode_end")) is not None]
     merged = cast(AnimeZEntry, {**entry, **{k: v for k, v in prior.items() if v is not None and v != ""}})
     merged.update(episode_start=min(starts, default=None), episode_end=max(ends, default=None), coverage_uncertain=bool(uncertain))
+
+    resolutions = {item["res"] for item in (prior, entry) if item.get("res")}
+    if len(resolutions) > 1 or prior.get("resolution_uncertain") or entry.get("resolution_uncertain"):
+        merged.update(res=None, resolution_uncertain=True)
 
     # Compare like sources. A consistent API group outranks any tags,
     # including conflicting ones, but conflicting API groups stay unknown.
@@ -150,8 +158,10 @@ def conflicts(dupes: Sequence[DupeInput], meta: Meta) -> list[DupeEntry]:
             continue
         first, last = entry.get("episode_start"), entry.get("episode_end")
         known = start is not None and end is not None and start <= end and first is not None and last is not None and first <= last
-        if entry.get("coverage_uncertain") or (entry.get("collection") or "").lower() == "complete":
-            # Never discard a complete collection or contradictory evidence as disjoint.
+        # Complete collections often omit both bounds. They cannot be
+        # discarded as disjoint, even if a number in the title looks like one.
+        complete = (entry.get("collection") or "").casefold() == "complete"
+        if entry.get("coverage_uncertain") or complete:
             known = False
         same_group = bool(entry.get("group")) and (entry.get("group") or "").casefold() == (meta.tag or "").removeprefix("-").strip("[]").casefold()
         same_resolution = entry.get("res") == meta.resolution
@@ -162,9 +172,14 @@ def conflicts(dupes: Sequence[DupeInput], meta: Meta) -> list[DupeEntry]:
             else:
                 continue
         else:
-            entry["needs_review"] = bool(not entry.get("anime_id") or not same_resolution or not same_group or (meta.category != "MOVIE" and not known))
+            matched = bool(row.get("complete_match")) and not entry.get("coverage_uncertain") if complete else (meta.category == "MOVIE" or known)
+            entry["needs_review"] = not (entry.get("anime_id") and same_resolution and same_group and matched)
         results.append(entry)
     return results
+
+
+def matching_complete(entries: Sequence[DupeEntry | str]) -> DupeEntry | None:
+    return next((item for item in entries if isinstance(item, dict) and (item.get("collection") or "").casefold() == "complete" and item.get("needs_review") is False), None)
 
 
 def decision(dupes: Sequence[DupeInput], meta: Meta) -> SlotDecision | None:

@@ -23,6 +23,8 @@ Debug mode skips the AnimeZ catalog lookup and shows a provisional title. Use `-
 
 Before confirming, check the [upload rules](https://animez.to/rules/upload-rules), the selected catalog entry, any overlapping releases and who has upload rights for the group and resolution. Review the full MediaInfo report for personal paths and check that all files in a pack have consistent specifications.
 
+UA checks the torrent listing for the selected AnimeZ entry, including additional pages. A matching complete release from the same group at the same resolution and rip type blocks the upload. If UA cannot verify the listing or finds new conflicts before drafting, it stops for a fresh check. The title screen shows release-specific warnings. The full checklist stays in the review details.
+
 ### Title and episodes
 
 UA looks up the **exact AniDB main title** for the selected season. A year in that title stays in place. For example, if AniDB lists `Clockwork Lighthouse (2026)`, a complete release keeps that title and a batch starts with `Clockwork Lighthouse (2026) - 01-12`. UA adds release tags afterwards. A provisional title cannot be submitted.

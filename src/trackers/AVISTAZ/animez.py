@@ -26,7 +26,7 @@ from src.exceptions import TrackerRuleError
 from src.manual_input import Question, ask, choices_from, is_interactive, parse_answer, split_list
 from src.meta import Meta
 from src.slot_rules.profile import language_code
-from src.slot_rules.trackers.animez import AnimeZEntry, conflicts, evidence, merge_evidence
+from src.slot_rules.trackers.animez import AnimeZEntry, conflicts, evidence, matching_complete, merge_evidence
 from src.trackers.animez import (
     FORMATS,
     MAX_TORRENT,
@@ -56,6 +56,9 @@ AUDIO_NAMES = ("languages", "audio_languages", "audio_language_ids")
 SUBTITLE_NAMES = ("subtitles", "subtitle_languages", "subtitle_language_ids")
 IMAGE_NAMES = ("screenshot_ids", "screenshots", "image_ids")
 VIDEO_RIPS = {"WEBDL": "WEB-DL", "WEBRIP": "WEBRip", "HDTV": "HDTV", "SDTV": "SDTV", "DVDRIP": "DVDRip", "BDRIP": "BDRip"}
+
+
+LISTING_RIPS = {*VIDEO_RIPS.values(), "BRRip", "BluRay Remux", "DVD Remux"}
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,34 @@ def _site_path(location: str) -> str:
     except ValueError:
         return ""
     return url.path if url.scheme == "https" and url.netloc == "animez.to" else ""
+
+
+def _listing_page(html: str, anime_id: int) -> tuple[list[dict[str, Any]], bool]:
+    """Use only member-visible release details, never the download links."""
+    page = BeautifulSoup(html, "html.parser")
+    rows: list[dict[str, Any]] = []
+    for link in page.select("tr a.torrent-link"):
+        row = link.find_parent("tr")
+        match = re.fullmatch(r"/torrents/([1-9]\d*)", _site_path(str(link.get("href", ""))))
+        if not row or not match:
+            raise AnimeZUploadError("Invalid AnimeZ torrent link in the catalog listing")
+        catalogs = {_site_path(str(a["href"])) for a in row.select("a[href*='/anime/']")}
+        if catalogs != {f"/anime/{anime_id}"}:
+            raise AnimeZUploadError("AnimeZ returned a torrent outside the selected catalog entry")
+        badges = [badge.get_text(strip=True) for badge in row.select(".badge")]
+        size = next((text for cell in row.select("td") if re.fullmatch(r"[\d.,]+\s*[KMGT]?i?B", text := cell.get_text(strip=True), re.I)), None)
+        rows.append(
+            {
+                "id": int(match[1]),
+                "anime_id": anime_id,
+                "name": link.get_text(" ", strip=True),
+                "resolution": next((label for label in badges if label in RESOLUTIONS), None),
+                "collection_type": next((label for label in badges if label.casefold() in {"single", "batch", "complete"}), None),
+                "rip_type": next((label for label in badges if label in LISTING_RIPS), None),
+                "size": size,
+            }
+        )
+    return rows, page.select_one("a[rel~=next], .pagination .active + li a[href]") is not None
 
 
 def _json_object(response: httpx.Response) -> dict[str, Any]:
@@ -319,6 +350,25 @@ class AnimeZ:
         if not response.is_success or not isinstance(payload.get("animes"), list):
             raise AnimeZUploadError(f"AnimeZ did not return catalog search results ({_failure_detail(response)})")
         return payload
+
+    async def torrent_listing(self, anime_id: int, expected: int) -> list[dict[str, Any]]:
+        """The autocomplete endpoint returns at most ten torrents across all titles."""
+        results: dict[int, dict[str, Any]] = {}
+        for page in range(1, 101):
+            try:
+                response = await self.session.get(f"{ORIGIN}/torrents", params={"anime_id": anime_id, "page": page}, follow_redirects=False)
+            except httpx.RequestError:
+                raise AnimeZUploadError("Could not reach the AnimeZ torrent listing") from None
+            if not response.is_success:
+                raise AnimeZUploadError(f"AnimeZ torrent listing failed ({_failure_detail(response)})")
+            rows, more = _listing_page(response.text, anime_id)
+            before = len(results)
+            results.update((row["id"], row) for row in rows)
+            if len(results) == expected and not more:
+                return list(results.values())
+            if not more or len(results) == before or len(results) >= expected:
+                break
+        raise AnimeZUploadError(f"Incomplete AnimeZ duplicate check for entry {anime_id}. Found {len(results)} of {expected} torrents. Check the listing and retry.")
 
     async def _create_draft(self, data: dict[str, str], torrent: bytes) -> int:
         try:
@@ -1004,15 +1054,34 @@ class AnimeZTracker:
             status["checked_catalog"] = checked
             return await self._existing(client, meta, records, payload)
 
-    async def _existing(self, client: AnimeZ, meta: Meta, records: list[AnimeZRecord], payload: dict[str, Any]) -> list[DupeEntry]:
+    async def _existing(self, client: AnimeZ, meta: Meta, records: list[AnimeZRecord], payload: dict[str, Any], selection: AnimeZSelection | None = None) -> list[DupeEntry]:
         rows = payload.get("torrents")
         if not isinstance(rows, list):
             raise AnimeZUploadError("AnimeZ search did not return a torrent list")
         rows = list(rows)
-        for title in dict.fromkeys(record.title for record in records if _normalized(record.title) != _normalized(meta.title)):
+        # Counts change independently of catalog identity. Check them on every
+        # search, including the final check before the draft is submitted.
+        counts = {_number(item.get("id")): item.get("torrents_count") for item in payload["animes"] if isinstance(item, dict)}
+        fallback_titles: dict[str, None] = {}
+        for record in records:
+            count = counts.get(record.id)
+            if count is None:
+                # Older search responses lack a count. Never trust a saturated page.
+                if len(payload["torrents"]) >= 10:
+                    raise AnimeZUploadError("Incomplete AnimeZ search. The catalog did not report the number of torrents")
+                if _normalized(record.title) != _normalized(meta.title):
+                    fallback_titles[record.title] = None
+                continue
+            if not re.fullmatch(r"[0-9]{1,9}", str(count)):
+                raise AnimeZUploadError("Invalid AnimeZ catalog torrent count")
+            if int(count):
+                rows.extend(await client.torrent_listing(record.id, int(count)))
+        for title in fallback_titles:
             preferred = (await client.search(title)).get("torrents")
             if not isinstance(preferred, list):
                 raise AnimeZUploadError("AnimeZ preferred title search did not return a torrent list")
+            if len(preferred) >= 10:
+                raise AnimeZUploadError("Incomplete AnimeZ preferred title search. Check the catalog before uploading")
             rows.extend(preferred)
         matches = {record.id for record in records}
         results: dict[int, AnimeZEntry] = {}
@@ -1030,8 +1099,23 @@ class AnimeZTracker:
             torrent_id = _number(row.get("id"))
             key = torrent_id or -index - 1
             entry = evidence({**row, "anime_id": anime_id or None})
-            entry.update(id=torrent_id or None, size=_number(row.get("file_size") or row.get("size")), link=f"{self.torrent_url}{torrent_id}" if torrent_id else None)
+            size = _number(row.get("file_size") or row.get("size")) or row.get("size")
+            entry.update(id=torrent_id or None, size=size, link=f"{self.torrent_url}{torrent_id}" if torrent_id else None)
+            if row.get("rip_type"):
+                entry["type"] = row["rip_type"]
             results[key] = merge_evidence(results[key], entry) if key in results else entry
+        # A Complete badge has no episode range in the release name. Compare
+        # the incoming pack using the same coverage calculation as the preview.
+        complete = [entry for entry in results.values() if (entry.get("collection") or "").casefold() == "complete"]
+        if complete and len(records) == 1:
+            record = records[0]
+            if selection is None:
+                files = await _pack_files(meta)
+                coverage = _resolved_coverage(meta, record.format_name, files)
+                selection = _selection_for(meta, record, record.title, coverage, files)
+            rip = _answer(meta, "animez.rip_type") or _rip_type(meta)
+            for entry in complete:
+                entry["complete_match"] = bool(selection.get("complete") and entry.get("anime_id") == record.id and (not entry.get("type") or entry["type"] == rip))
         return list(results.values())
 
     async def _lookup_anidb_main_title(self, meta: Meta, record: AnimeZRecord) -> tuple[int, str]:
@@ -1326,10 +1410,18 @@ class AnimeZTracker:
             if isinstance(identity, _PreviewResolution):
                 raise AnimeZUploadError(identity.note)
             record, selection = identity
-        # Reuse this last catalog response to guard unattended writes, including
-        # direct uploads that did not pass through the dispatcher's dupe checks.
-        if meta.unattended and conflicts(await self._existing(client, meta, [record], payload), meta):
+        # Recheck before creating a draft. An earlier confirmation only
+        # applies to the same conflicts that were actually shown.
+        current = await self._existing(client, meta, [record], payload, selection)
+        matches = conflicts(current, meta)
+        if duplicate := matching_complete(matches):
+            raise AnimeZUploadError(f"AnimeZ duplicate coverage. A matching complete release already exists. {duplicate.get('link') or ''}")
+        if matches and meta.unattended:
             raise AnimeZUploadError("AnimeZ duplicate coverage requires review before upload")
+        if matches and checked:
+            initial = conflicts(meta.initial_dupes.get(self.tracker, []), meta)
+            if any(not entry.get("id") or entry not in initial for entry in matches):
+                raise AnimeZUploadError("AnimeZ duplicate coverage changed. Review the new matches before uploading")
         return selection
 
     async def _capture_screenshots(self, video: Path, meta: Meta, count: int) -> None:

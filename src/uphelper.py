@@ -355,6 +355,12 @@ class UploadHelper:
     async def dupe_check(self, dupes: list[DupeEntry | str], meta: Meta, tracker_name: str, slot_decision: SlotDecision | None = None) -> tuple[bool, Meta]:
         """Show duplicate results and their confirmation as one atomic console interaction."""
         if tracker_name == "ANIMEZ" and dupes:
+            from src.slot_rules.trackers.animez import matching_complete
+
+            if duplicate := matching_complete(dupes):
+                logger.info(f"ANIMEZ: matching complete release already exists. Skipping upload. {duplicate.get('link') or ''}", extra={"markup": False})
+                webui_events.dupes(tracker_name, [duplicate], source_size=meta.source_size, note="Matching complete release already exists. Upload skipped.")
+                return True, meta
             if (meta.unattended and not meta.unattended_confirm) or meta.ask_dupe:
                 logger.info("ANIMEZ: matching releases require duplicate and ownership review.")
                 return True, meta
@@ -1132,7 +1138,9 @@ class UploadHelper:
                 prefix = f"{t_name}:".ljust(max_t_len + 1)
                 logger.info(f"{prefix} {d_name}", extra={"highlighter": None, "markup": False})
                 if t_name == "ANIMEZ":
-                    for check in meta.animez_review.get("manual_checks", []):
+                    # Keep the full checklist in the review details. Only flag issues specific to this release here.
+                    review = meta.animez_review
+                    for check in review.get("unresolved", []) + review.get("warnings", []):
                         logger.info(f"  {check}", extra={"markup": False})
             logger.info("")
         else:

@@ -1433,6 +1433,114 @@ async def test_animez_real_dupe_checks_and_recheck(native_job, native_tracker, n
     assert not await recheck_dupes_after_wait(native_job, config, "ANIMEZ", native_tracker, "bandwidth")
 
 
+def _listing_row(torrent_id, *, group="Group", resolution="1080p", rip="BDRip", anime_id=42):
+    return f"""<tr><td><a href="/anime/{anime_id}"></a>
+        <a class="torrent-link" href="https://animez.to/torrents/{torrent_id}">Example (2026) [{group}] [Dual Audio] [HEVC] [10-bit]</a>
+        <span class="badge">{resolution}</span><span class="badge">{rip}</span><span class="badge">Complete</span>
+        </td><td><a href="/torrents/{torrent_id}/download">Download</a></td><td>12.34 GB</td></tr>"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attended", [True, False])
+async def test_complete_pack_outside_quick_search_is_blocked(job, native_job, native_tracker, native_catalog, animez_transport, monkeypatch, attended):
+    _, requests, replies, _ = animez_transport
+    native_job.trackers = ["ANIMEZ"]
+    native_job.tv_pack, native_job.episode, native_job.season = True, "", "S02"
+    native_job.type, native_job.source = "ENCODE", "BluRay"
+    native_job.unattended, native_job.dupe = not attended, True
+    pack(job, 1, 13)
+    native_catalog["animes"][0].update(status="finished", episode_count=13, torrents_count=11)
+    native_catalog["torrents"] = [{"id": i, "anime": {"id": 42}, "name": f"Example (2026) [Studio{i}]", "resolution": "1080p", "file_size": 1234} for i in range(1, 11)]
+    replies["/search"] = httpx.Response(200, json=native_catalog)
+    rows = "".join(_listing_row(i, group=f"Studio{i}") for i in range(1, 11)) + _listing_row(11)
+    replies["/torrents"] = httpx.Response(200, text=f"<table>{rows}</table>")
+    monkeypatch.setitem(trackerstatus.tracker_class_map, "ANIMEZ", Mock(return_value=native_tracker, supported_categories=("TV",)))
+    monkeypatch.setattr(UploadHelper, "prompt_yes_no", AsyncMock(side_effect=AssertionError("An exact match cannot be overridden")))
+    config = {"DEFAULT": {}, **native_tracker.config}
+    assert await trackerstatus.TrackerStatusManager(config).process_all_trackers(native_job) == 0
+    assert native_job.tracker_status["ANIMEZ"]["dupe"]
+    initial = native_job.initial_dupes["ANIMEZ"]
+    assert len(initial) == 11 and initial[0]["size"] == 1234
+    assert initial[-1]["size"] == "12.34 GB"
+    conflicts = await DupeChecker(config).filter_dupes(initial, native_job, "ANIMEZ")
+    assert [entry["id"] for entry in conflicts if not entry["needs_review"]] == [11]
+    assert not await native_tracker.upload(native_job)
+    assert "matching complete release" in native_job.tracker_status["ANIMEZ"]["status_message"]
+    assert not native_job.tracker_status["ANIMEZ"].get("torrent_id")
+    assert all(r.method == "GET" for r in requests)
+    assert [r.url.params["anime_id"] for r in requests if r.url.path == "/torrents"] == ["42", "42"]
+
+
+@pytest.mark.asyncio
+async def test_animez_follows_catalog_pages_and_rejects_incomplete_results():
+    pages = []
+
+    def handler(request):
+        assert request.method == "GET" and request.url.path == "/torrents" and request.url.params["anime_id"] == "42"
+        pages.append(request.url.params["page"])
+        if pages[-1] == "1":
+            return httpx.Response(200, text=f'<table>{_listing_row(1)}</table><a rel="next" href="?anime_id=42&page=2">Next</a>')
+        return httpx.Response(200, text=f"<table>{_listing_row(1)}{_listing_row(2)}</table>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as session:
+        client = AnimeZ(session)
+        assert [row["id"] for row in await client.torrent_listing(42, 2)] == [1, 2]
+        assert pages == ["1", "2"]
+        with pytest.raises(AnimeZUploadError, match="Found 2 of 3"):
+            await client.torrent_listing(42, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("html", ["<form>login</form>", _listing_row(1, anime_id=99), _listing_row(1).replace("animez.to/", "animez.to.invalid/")])
+async def test_unverifiable_listing_stops_before_draft(native_job, native_tracker, native_catalog, animez_transport, html):
+    _, requests, replies, _ = animez_transport
+    native_catalog["animes"][0]["torrents_count"] = 1
+    replies["/search"] = httpx.Response(200, json=native_catalog)
+    replies["/torrents"] = httpx.Response(200, text=f"<table>{html}</table>")
+    assert not await native_tracker.upload(native_job)
+    assert all(request.method == "GET" for request in requests)
+
+
+@pytest.mark.asyncio
+async def test_animez_new_conflict_after_interactive_review_blocks_draft(native_job, native_tracker, native_catalog, animez_transport):
+    _, requests, replies, _ = animez_transport
+    native_job.episode = "E03"
+    native_catalog["animes"][0]["torrents_count"] = 0
+    native_catalog["torrents"] = []
+    replies["/search"] = httpx.Response(200, json=native_catalog)
+    native_job.initial_dupes["ANIMEZ"] = await native_tracker.search_existing(native_job)
+    native_catalog["animes"][0]["torrents_count"] = 1
+    replies["/search"] = httpx.Response(200, json=native_catalog)
+    replies["/torrents"] = httpx.Response(200, text=f"<table>{_listing_row(7, group='Another')}</table>")
+    assert not await native_tracker.upload(native_job)
+    assert "duplicate coverage changed" in native_job.tracker_status["ANIMEZ"]["status_message"]
+    assert all(request.method == "GET" for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("difference", ["group", "resolution", "source", "partial", "contradiction"])
+async def test_different_or_uncertain_pack_needs_review(job, native_job, native_tracker, native_catalog, animez_transport, difference):
+    _, _, replies, _ = animez_transport
+    native_job.tv_pack, native_job.episode, native_job.season = True, "", "S02"
+    native_job.type, native_job.source = "ENCODE", "BluRay"
+    pack(job, 1, 6 if difference == "partial" else 13)
+    native_catalog["animes"][0].update(status="finished", episode_count=13, torrents_count=1)
+    native_catalog["torrents"] = [{"id": 7, "anime_id": 42, "name": "Example (2026) [Group]", "resolution": "720p"}] if difference == "contradiction" else []
+    replies["/search"] = httpx.Response(200, json=native_catalog)
+    row = _listing_row(
+        7,
+        group="Another" if difference == "group" else "Group",
+        resolution="720p" if difference == "resolution" else "1080p",
+        rip="WEB-DL" if difference == "source" else "BDRip",
+    )
+    replies["/torrents"] = httpx.Response(200, text=f"<table>{row}</table>")
+    results = await native_tracker.search_existing(native_job)
+    (entry,) = await DupeChecker({"DEFAULT": {}}).filter_dupes(results, native_job, "ANIMEZ")
+    assert entry["needs_review"]
+    if difference == "contradiction":
+        assert entry["res"] is None
+
+
 @pytest.mark.asyncio
 async def test_merge_animez_searches_by_id(native_job, native_tracker, native_catalog, monkeypatch):
     native_catalog["animes"][0]["title_romaji"] = "Preferred"
@@ -2082,8 +2190,18 @@ async def test_eligibility_decline_stops_before_draft(job, native_job, native_tr
 
 
 @pytest.mark.asyncio
-async def test_cli_literal_tags_and_review_warnings(native_job, native_tracker, native_catalog, animez_transport, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "episode_count, expected_title",
+    [(None, "Example - 00 (2026) [group]"), (2, "Example (2026) [group]"), (3, "Example (Season 02) - 01-02 (2026) [group]")],
+)
+async def test_cli_literal_tags_and_review_warnings(job, native_job, native_tracker, native_catalog, animez_transport, monkeypatch, capsys, episode_count, expected_title):
     _, _, replies, _ = animez_transport
+    if episode_count:
+        pack(job, 1, 2)
+        native_job.tv_pack, native_job.episode = True, "E01-E02"
+        native_catalog["animes"][0].update(status="finished", episode_count=episode_count)
+    if episode_count == 3:
+        (job / "MEDIAINFO_CLEANPATH.txt").write_text("General\nVideo\nFormat : AVC\nBit depth : 8 bits\nAudio\nFormat : TrueHD\n")
     replies["/search"] = httpx.Response(200, json=native_catalog)
     native_job.tag = "-group"
     native_job.name = "Example [group]"
@@ -2093,9 +2211,15 @@ async def test_cli_literal_tags_and_review_warnings(native_job, native_tracker, 
     helper.tracker_class_map = {"ANIMEZ": lambda **_kwargs: native_tracker}
     monkeypatch.setattr(helper, "prompt_yes_no", AsyncMock(return_value=True))
     assert await helper.get_confirmation(native_job)
-    output = capsys.readouterr().out
-    assert "Example - 00 (2026) [group]" in output
-    assert "exclusivity" in output
+    output = " ".join(capsys.readouterr().out.split())
+    assert f"ANIMEZ: {expected_title}" in output
+    assert "Verify the AniDB main title" not in output
+    assert "Review credits" not in output
+    assert "Verify all episodes" not in output
+    assert "exclusivity" not in output
+    if episode_count == 3:
+        assert "fewer episodes" in output
+        assert "AC-3 compatibility" in output
 
 
 @pytest.mark.asyncio

@@ -766,6 +766,8 @@ def tracker_status_from_meta(status: Mapping[str, Any], *, final: bool, upload_s
     return "skipped"
 
 
+DUPE_OVERRIDE_MESSAGE = "Possible duplicates found. You chose to continue."
+
 DEFAULT_STATUS_MESSAGES: dict[str, str] = {
     "banned": "Release group is banned on this tracker",
     "dupe": "Possible dupe on this tracker",
@@ -787,8 +789,10 @@ def publish_tracker_statuses(tracker_status: Mapping[str, Any], *, final: bool =
             tracker_result(str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), workflow_state=status.get("workflow_state"))
             continue
         if resolved == "pending":
-            # Passed the dupe check and approved; the upload result comes later.
-            tracker_result(str(tracker), resolved, message="No potential dupes found" if status.get("dupe") is False else None, workflow_state=status.get("workflow_state"))
+            message = "No potential dupes found" if status.get("dupe") is False else None
+            if status.get("dupe_override"):
+                message = DUPE_OVERRIDE_MESSAGE
+            tracker_result(str(tracker), resolved, message=message, workflow_state=status.get("workflow_state"))
             continue
         message = status.get("status_message") or DEFAULT_STATUS_MESSAGES.get(resolved)
         if resolved == "failed":

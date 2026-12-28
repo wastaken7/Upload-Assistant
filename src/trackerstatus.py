@@ -105,7 +105,8 @@ class TrackerStatusManager:
         """Let an attended user continue when a tracker's duplicate search fails."""
         message = f"Error searching for duplicates on {tracker_name}: {error}"
         logger.info(f"[bold red]{message}[/bold red]")
-        if meta.get("unattended", False):
+        # AnimeZ needs a successful catalog search to check episode coverage and release ownership.
+        if tracker_name == "ANIMEZ" or meta.get("unattended", False):
             return False
         try:
             with webui_events.prompt_context(kind="tracker_checks", tracker=tracker_name, check_messages=[message]):
@@ -199,6 +200,8 @@ class TrackerStatusManager:
                 meta.trump_plans.pop(tracker_name, None)
             local_meta.trump_plans.pop(tracker_name, None)
             local_tracker_status: dict[str, Any] = {"banned": False, "skipped": False, "dupe": False, "upload": False, "other": False}
+            if tracker_name == "ANIMEZ":
+                local_tracker_status["dupe_override"] = False
             display_name = None
             tracker_class = None
 
@@ -299,6 +302,8 @@ class TrackerStatusManager:
                                 else:
                                     local_tracker_status["skipped"] = True
                                     local_tracker_status["skip_reason"] = "search_error"
+                                    if tracker_name == "ANIMEZ":
+                                        local_tracker_status["status_message"] = "Duplicate search failed. Retry after checking the AnimeZ catalog."
                                     local_meta.skipping = tracker_name
                         else:
                             dupes = []
@@ -352,6 +357,9 @@ class TrackerStatusManager:
                         if is_dupe:
                             local_tracker_status["dupe"] = True
                             local_tracker_status["dupe_count"] = len(dupes)
+                        elif tracker_name == "ANIMEZ" and dupes:
+                            # The user accepted a possible match. It is still a match in the summary.
+                            local_tracker_status["dupe_override"] = True
 
                         cross_seed_key = f"{tracker_name}_cross_seed"
                         cross_seed_value = local_meta.get(cross_seed_key) if cross_seed_key in local_meta else None
@@ -403,6 +411,8 @@ class TrackerStatusManager:
         passed_trackers: list[tuple[str, str | None, Any]] = []
         dupe_trackers: list[str] = []
         skipped_trackers: list[str] = []
+        clear_trackers: list[str] = []
+        override_messages: list[str] = []
 
         for tracker_name, status, display_name, tracker_class in results:
             tracker_status[tracker_name] = status
@@ -414,38 +424,39 @@ class TrackerStatusManager:
                 dupe_trackers.append(tracker_name)
             else:
                 passed_trackers.append((tracker_name, display_name, tracker_class))
+                if status.get("dupe_override"):
+                    override_messages.append(f"{tracker_name}: {webui_events.DUPE_OVERRIDE_MESSAGE}")
+                elif meta.unattended or tracker_name not in ("MANUAL", "USENET"):
+                    clear_trackers.append(tracker_name)
 
         if skipped_trackers:
             logger.info(f"[red]Skipped due to specific tracker conditions: [bold yellow]{', '.join(skipped_trackers)}[/bold yellow].", extra={"ua_gui": False})
         if dupe_trackers:
             logger.info(f"[red]Found potential dupes on: [bold yellow]{', '.join(dupe_trackers)}[/bold yellow].\n", extra={"ua_gui": False})
+        for message in override_messages:
+            logger.info(f"[yellow]{message}[/yellow]", extra={"ua_gui": False})
 
         # Now handle the confirmation/upload decisions
         if meta.unattended:
-            passed_names: list[str] = []
             for tracker_name, _display_name, _tracker_class in passed_trackers:
                 tracker_status[tracker_name]["upload"] = True
                 successful_trackers += 1
-                passed_names.append(tracker_name)
-            if passed_names:
-                logger.info(f"[bold]{', '.join(passed_names)}[/bold]: [bold green]no potential dupes found.[/bold green]")
+            if clear_trackers:
+                logger.info(f"[bold]{', '.join(clear_trackers)}[/bold]: [bold green]no potential dupes found.[/bold green]")
         else:
             # Attended mode
             prompt_trackers = [tracker_name for tracker_name, _display_name, _tracker_class in passed_trackers if tracker_name not in ("MANUAL", "USENET")]
 
             if not meta.get("debug", False) and prompt_trackers:
-                if len(prompt_trackers) == 1:
-                    tracker_name = prompt_trackers[0]
-                    logger.info(f"[bold]{tracker_name}:[/bold] [green]no potential dupes found.[/green]")
-                    prompt_msg = "Upload?"
-                else:
-                    logger.info(f"[bold]{', '.join(prompt_trackers)}:[/bold] [green]no potential dupes found.[/green]")
-                    prompt_msg = "Upload to all?"
+                if clear_trackers:
+                    logger.info(f"[bold]{', '.join(clear_trackers)}:[/bold] [green]no potential dupes found.[/green]")
+                prompt_msg = "Upload?" if len(prompt_trackers) == 1 else "Upload to all?"
 
                 try:
                     with webui_events.prompt_context(
                         kind="dupe_clear",
-                        clear_trackers=",".join(prompt_trackers),
+                        clear_trackers=",".join(clear_trackers),
+                        check_messages=override_messages or None,
                         dupe_trackers=",".join(dupe_trackers),
                         skipped_trackers=",".join(skipped_trackers),
                         client_skipped_trackers=meta.client_skipped_trackers,
@@ -481,7 +492,7 @@ class TrackerStatusManager:
             for t_name, status in tracker_status.items():
                 banned_status = "Yes" if status["banned"] else "No"
                 skipped_status = "Yes" if status["skipped"] else "No"
-                dupe_status = "Yes" if status["dupe"] else "No"
+                dupe_status = "Yes" if status["dupe"] else "Overridden" if status.get("dupe_override") else "No"
                 upload_status = "Yes" if status["upload"] else "No"
                 logger.debug(f"Tracker: {t_name} | Banned: {banned_status} | Skipped: {skipped_status} | Dupe: {dupe_status} | [yellow]Upload:[/yellow] {upload_status}")
             logger.debug(f"\n[bold]Trackers Passed all Checks:[/bold] {successful_trackers}")
