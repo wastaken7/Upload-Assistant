@@ -2065,6 +2065,24 @@ def test_query_redacts_unwrapped_suffix(value):
     assert redact_announces(f"**/details?token={value}**") == "**/details?token=[REDACTED]**"
 
 
+@pytest.mark.parametrize("delimiter", list('[]"<>`|'))
+def test_query_redacts_embedded_delimiters(delimiter):
+    url = "https://tracker.example/details?token="
+    assert redact_announces(f"{url}ab{delimiter}cd&visible=1") == f"{url}[REDACTED]&visible=1"
+
+
+@pytest.mark.parametrize("wrapper", ["('{}')", "({})", "<{}>", "`{}`", "|{}|active|", '<a href="{}">Tracker</a>', "[red]{}[/red]"])
+def test_query_preserves_wrappers(wrapper):
+    url = "https://tracker.example/details?token="
+    assert redact_announces(wrapper.format(url + "abc")) == wrapper.format(url + "[REDACTED]")
+
+
+def test_query_many_parameters_and_multiple_spans():
+    query = "&".join(["token=x"] * 2000)
+    expected = "&".join(["token=[REDACTED]"] * 2000)
+    assert redact_announces(f"('/details?{query}') ?key=x)") == f"('/details?{expected}') ?key=[REDACTED]"
+
+
 def test_encoded_announce_and_apostrophes():
     origin = "https://tracker.example"
     for endpoint in ("announce%2ephp", "%61nnounce.%70hp", "announce"):

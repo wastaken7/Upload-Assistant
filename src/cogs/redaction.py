@@ -62,9 +62,10 @@ _ANNOUNCE_PATH = re.compile(
     r"""(?:[/?#][^\s"'<>\[\]`|]*)?""",
     re.I,
 )
-_PRIVATE_QUERY = re.compile(r"""([?&](?:passkey|key|token|api_key|auth|info_hash|torrent_pass)=)[^&\s"<>\[\]`|]+""", re.I)
+_PRIVATE_QUERY = re.compile(r"""([?&](?:passkey|key|token|api_key|auth|info_hash|torrent_pass)=)[^&\s]+""", re.I)
 # Any Rich style can include a URL. Only split brackets with a path or
 # query marker so a bracketed IPv6 host stays attached to its URL.
+_RICH_STYLE = re.compile(r"\[[a-z#][^\[\]]*\]", re.I)
 _RICH_TAG = re.compile(r"(\[(?=[^\[\]\r\n]*[/?&])[^\[\]\r\n]*\])")
 
 
@@ -73,7 +74,7 @@ def redact_announces(text: str) -> str:
         return _redact_urls(text, "[REDACTED]")
     # The captured opening tags occupy the odd positions. Brackets in a
     # replacement there would close the tag before its visible text.
-    return "".join(_redact_urls(part, "REDACTED" if index % 2 else "[REDACTED]") for index, part in enumerate(_RICH_TAG.split(text)))
+    return "".join("[" + _redact_urls(part[1:-1], "REDACTED") + "]" if index % 2 else _redact_urls(part, "[REDACTED]") for index, part in enumerate(_RICH_TAG.split(text)))
 
 
 def _redact_urls(text: str, placeholder: str) -> str:
@@ -90,23 +91,42 @@ def _redact_urls(text: str, placeholder: str) -> str:
     # A named query parameter is explicit even when only a relative URL was logged.
     if "?" in text or "&" in text:
 
-        def replace_query(match: re.Match[str]) -> str:
-            # Only restore delimiters paired with an opener around this URL.
-            start = match.start()
-            while start and not text[start - 1].isspace():
-                start -= 1
-            prefix = text[start : match.start()]
-            value = match[0]
-            closing = {"(": ")", "{": "}", "\u201c": "\u201d", "\u2018": "\u2019"}
-            for opener in (*closing, "'", "**", "__", "~~", "*", "_", "~"):
-                if prefix.startswith(opener):
-                    closer = closing.get(opener, opener)
-                    if value.endswith(closer):
-                        return match[1] + placeholder + closer
-                    break
-            return match[1] + placeholder
+        def redact_span(match: re.Match[str]) -> str:
+            span = match[0]
+            first = _PRIVATE_QUERY.search(span)
+            if not first:
+                return span
 
-        text = _PRIVATE_QUERY.sub(replace_query, text)
+            # Locate markup once per whitespace-delimited span, not once per key.
+            # An unpaired delimiter can be part of the credential itself.
+            prefix = span[: first.start()]
+            end = len(span)
+            attribute = re.match(r"""[\w:-]+=(["'])""", prefix)
+            if attribute:
+                quote = span.find(attribute[1], first.start())
+                if quote != -1:
+                    end = quote
+            elif prefix.startswith("|"):
+                boundary = span.find("|", first.start())
+                if boundary != -1:
+                    end = boundary
+            elif _RICH_STYLE.match(prefix):
+                tag = _RICH_STYLE.search(span, first.start())
+                if tag:
+                    end = tag.start()
+            else:
+                closing = {"(": ")", "{": "}", "<": ">", "\u201c": "\u201d", "\u2018": "\u2019"}
+                closers: list[str] = []
+                for opener in prefix:
+                    if opener not in closing and opener not in "'\"`*_~":
+                        break
+                    closers.append(closing.get(opener, opener))
+                suffix = "".join(reversed(closers))
+                if span.endswith(suffix):
+                    end -= len(suffix)
+            return "".join(_PRIVATE_QUERY.sub(lambda item: item[1] + placeholder, part) for part in (span[:end], span[end:]))
+
+        text = re.sub(r"\S+", redact_span, text)
     return text
 
 
