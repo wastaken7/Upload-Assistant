@@ -91,10 +91,20 @@ def _redact_urls(text: str, placeholder: str) -> str:
     if "?" in text or "&" in text:
 
         def replace_query(match: re.Match[str]) -> str:
-            # Apostrophes inside the value are data, not closing quotes.
+            # Only restore delimiters paired with an opener around this URL.
+            start = match.start()
+            while start and not text[start - 1].isspace():
+                start -= 1
+            prefix = text[start : match.start()]
             value = match[0]
-            trailing = value[len(value.rstrip("')},;*_~" + _SENTENCE_PUNCTUATION)) :]
-            return match[1] + placeholder + trailing
+            closing = {"(": ")", "{": "}", "\u201c": "\u201d", "\u2018": "\u2019"}
+            for opener in (*closing, "'", "**", "__", "~~", "*", "_", "~"):
+                if prefix.startswith(opener):
+                    closer = closing.get(opener, opener)
+                    if value.endswith(closer):
+                        return match[1] + placeholder + closer
+                    break
+            return match[1] + placeholder
 
         text = _PRIVATE_QUERY.sub(replace_query, text)
     return text

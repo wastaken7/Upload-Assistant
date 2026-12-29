@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, cast
 
 from src.animez_labels import episode_ranges, mask_series_title, release_groups
@@ -148,6 +149,11 @@ def conflicts(dupes: Sequence[DupeInput], meta: Meta) -> list[DupeEntry]:
     selected = _number(selection.get("anime_id") or meta.answers.get("animez.entry") or meta.manual_answers.get("animez.entry"))
     inferred = meta.tracker_status.get("ANIMEZ", {}).get("pack_coverage") if meta.tv_pack else None
     coverage = selection.get("episodes") or inferred or meta.answers.get("animez.episodes") or meta.manual_answers.get("animez.episodes") or meta.episode
+    if not coverage and meta.tv_pack and meta.category != "MOVIE":
+        from src.trackers.animez import pack_coverage, pack_filenames
+
+        job = Path(meta.base_dir) / "tmp" / meta.uuid if meta.uuid else None
+        coverage = pack_coverage(meta, pack_filenames(meta, job))
     match = re.fullmatch(r"E?(\d+)(?:-E?(\d+))?", coverage or "", re.I)
     start = int(match[1]) if match else meta.episode_int or None
     end = int(match[2]) if match and match[2] else start if not meta.tv_pack else None

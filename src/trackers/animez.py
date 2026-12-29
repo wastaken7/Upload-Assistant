@@ -640,9 +640,9 @@ def classify_video(filename: str, *, in_pack: bool = True, format_name: str = ""
     # Detect E10.5 before treating the dot after E10 as a filename separator.
     if half := _HALF_EPISODE.search(stem):
         return "specials", int(half[1]) if half[1] else None, None
-    if compound := re.search(rf"{_EPISODE_PREFIX}\d+(?:v\d+)?(?:-E?\d|E\d)", stem, re.I):
+    if compound := re.search(rf"{_EPISODE_PREFIX}\d+(?:v\d+)?(?:-E?|E)\d+(?:v\d+)?(?![ ._-]*bit\b)(?=$|[\W_])", stem, re.I):
         return "multi", int(compound[1]) if compound[1] else None, None
-    match = re.search(r"(?:S(\d+)E|(?<![a-z0-9])E|\s-\s+|^(?=\d+(?:v\d+)?$))(\d{1,6})(?:v\d+)?(?=$|[\s\[\]()_\.])", stem, re.I)
+    match = re.search(r"(?:S(\d+)E|(?<![a-z0-9])E|\s-\s+|^(?=\d+(?:v\d+)?$))(\d{1,6})(?:v\d+)?(?=$|[\s\[\]()_.-])", stem, re.I)
     if match:
         return "episodes", int(match[1]) if match[1] else None, int(match[2])
     if not in_pack:
@@ -754,16 +754,17 @@ def _classify_files(
     if len(groups["episodes"]) != review.expected_files:
         raise ValueError(f"Episode coverage conflicts with the torrent: found {len(groups['episodes'])} regular videos for {review.expected_files} expected")
     labels: set[int | None] = set()
+    if meta.tv_pack or format_name not in {"SPECIAL", "OVA"}:
+        for path in groups["episodes"]:
+            labels.update(season_labels(Path(path).name, filename=True))
     if meta.tv_pack:
         # Some releases use bare episode numbers inside season folders.
         folders = {info[b"name"].decode()}
         for path in groups["episodes"]:
-            *parents, filename = path.split("/")
-            folders.update(parents)
-            labels.update(season_labels(filename, filename=True))
+            folders.update(path.split("/")[:-1])
         for folder in folders:
             labels.update(season_labels(folder, filename=False))
-        seasons.update(value for value in labels if value is not None)
+    seasons.update(value for value in labels if value is not None)
     claimed = re.fullmatch(r"S?(\d+)", str(meta.season or meta.season_int or "").strip(), re.I)
     if seasons and ((claimed and seasons != {int(claimed[1])}) or (meta.season_int and seasons != {int(meta.season_int)})):
         raise ValueError("The torrent season conflicts with the claimed season")
@@ -801,6 +802,7 @@ def _files_stamp(job: Path, torrent: Path, report: Path, screenshots: Sequence[s
 def _input_stamp(job: Path, meta: Meta, torrent: Path, report: Path) -> str:
     """Invalidate reusable local checks whenever relevant metadata or artifacts change."""
     attributes = (
+        "title",
         "category",
         "resolution",
         "type",

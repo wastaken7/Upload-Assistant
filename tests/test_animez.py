@@ -2058,6 +2058,13 @@ def test_special_title_keeps_supplemental_folder(job):
         prepare(job, episodes="01-02", **RECORD)
 
 
+@pytest.mark.parametrize("value", ["___", "opaque___", "opaque*~", "opaque')", "opaque."])
+def test_query_redacts_unwrapped_suffix(value):
+    assert redact_announces(f"?token={value}") == "?token=[REDACTED]"
+    assert redact_announces(f"(/details?token={value})") == "(/details?token=[REDACTED])"
+    assert redact_announces(f"**/details?token={value}**") == "**/details?token=[REDACTED]**"
+
+
 def test_encoded_announce_and_apostrophes():
     origin = "https://tracker.example"
     for endpoint in ("announce%2ephp", "%61nnounce.%70hp", "announce"):
@@ -2083,11 +2090,29 @@ def test_single_episode_rejects_compound_label(job, label):
         prepare(job, **RECORD)
 
 
-def test_single_episode_rejects_conflicting_season(job):
+@pytest.mark.parametrize("suffix", ["-1080p", ".1080p", "-10bit", "-10-bit"])
+def test_single_episode_media_suffix(job, suffix):
+    update(job, season="S01", episode="E01")
+    name = f"Example.S01E01{suffix}.mkv"
+    write(job / "BASE.torrent", {**INFO, b"name": name.encode()})
+    assert prepare(job, **RECORD)["files"]["episodes"] == [name]
+
+
+@pytest.mark.parametrize("label", ["S02E03", "Season.02.E03"])
+def test_single_episode_rejects_conflicting_season(job, label):
     update(job, season="S01", episode="E03")
-    write(job / "BASE.torrent", {**INFO, b"name": b"Example.S02E03.mkv"})
+    write(job / "BASE.torrent", {**INFO, b"name": f"Example.{label}.mkv".encode()})
     with pytest.raises(ValueError, match="claimed season"):
         prepare(job, **RECORD)
+
+
+def test_title_change_rechecks_classification(job, native_job):
+    write(job / "BASE.torrent", {**INFO, b"name": b"Special.A.S01E01.mkv"})
+    native_job.title, native_job.season, native_job.episode = "Special A", "S01", "E01"
+    previous = prepare(job, **RECORD, meta=native_job)
+    native_job.title = "Canonical Alias"
+    with pytest.raises(ValueError, match="declared specials"):
+        prepare(job, **RECORD, meta=native_job, previous=previous)
 
 
 def test_animez_subtitle_change_invalidates_review(job, native_job):
@@ -2823,6 +2848,18 @@ async def test_unattended_batch_can_publish_when_earlier_range_is_disjoint(job, 
     assert native_job.tracker_status["ANIMEZ"]["workflow_state"] == "finalized_verified"
     published = [parse_qs(request.content.decode()) for request in requests if request.url.path == "/torrents/73"]
     assert len(published) == 1 and published[0]["collection_type"] == ["batch"]
+
+
+def test_batch_without_cached_coverage(job, native_job):
+    from src.dupe_checking import DupeEntry
+    from src.slot_rules.trackers.animez import conflicts
+
+    native_job.tv_pack, native_job.episode = True, ""
+    rows: list[DupeEntry] = [{"name": "Example - 01-13", "episode_start": 1, "episode_end": 13}]
+    pack(job, 14, 26)
+    assert not conflicts(rows, native_job)
+    pack(job, 14, 24, "26.mkv")
+    assert conflicts(rows, native_job)[0].get("needs_review")
 
 
 def test_batch_disjoint_requires_reliable_bounds(native_job):
