@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 from src.book_prep import extract_first_author as _primary_name
@@ -25,6 +26,17 @@ ZENITH_NAME_RULES = VideoNameRules(
 # Zenith doesn't put a language label on discs.
 ZENITH_DISC_NAME_RULES = replace(ZENITH_NAME_RULES, label_by_language_count=False)
 
+AUDIOBOOK_SOURCES = {"cd": "CD", "vinyl": "VINYL", "cassette": "Cassette"}
+AUDIOBOOK_SOURCE_TAG = re.compile(r"[\[({](cd|vinyl|cassette)[\])}]", re.IGNORECASE)
+RETAIL_WORD = re.compile(r"\bretail\b", re.IGNORECASE)
+# "Retail" on its own in brackets or after the ISBN is always a tag.
+RETAIL_TAG = re.compile(r"[\[({]retail[\])}]|\b(?:97[89]-?)?(?:\d-?){9}[\dX][ .-]+retail\b", re.IGNORECASE)
+# Next to the format or at the end (a group may follow) it is usually a tag, but a title can end with it too.
+RETAIL_TAG_OR_TITLE = re.compile(
+    r"\bretail[ .-]+(?:epub|mobi|azw3|pdf|djvu|ebook)\b|\b(?:epub|mobi|azw3|pdf|djvu)[ .-]+retail\b|\bretail(?:-\w+)?$",
+    re.IGNORECASE,
+)
+
 
 def _iso_639_2_code(iso3: str) -> str:
     """Uppercase 3-letter language code (e.g. 'ENG') from a normalized ISO 639-2 code, or ''."""
@@ -42,9 +54,38 @@ def _book_format(meta: Meta) -> str:
     return (meta.type or meta.container or "").strip().upper().lstrip(".")
 
 
+def _release_names(meta: Meta) -> list[str]:
+    """Names of the release and its files, without extensions."""
+    return [meta.basename_no_ext, *(Path(file).stem for file in meta.filelist)]
+
+
+def _is_retail(meta: Meta) -> bool:
+    """Whether a name is tagged Retail, and the word isn't just part of the title."""
+    in_title = len(RETAIL_WORD.findall(f"{meta.title} {meta.book_series}"))
+    names = [name.replace("_", " ") for name in _release_names(meta)]
+    return any(RETAIL_TAG.search(name) or (RETAIL_TAG_OR_TITLE.search(name) and len(RETAIL_WORD.findall(name)) > in_title) for name in names)
+
+
+def _audiobook_source(meta: Meta) -> str:
+    """Read the source from a tag like [CD] in the names, or use WEB if there is none."""
+    tag = AUDIOBOOK_SOURCE_TAG.search(" ".join(_release_names(meta)))
+    return AUDIOBOOK_SOURCES[tag.group(1).lower()] if tag else "WEB"
+
+
 def _audio_tracks(meta: Meta) -> list[dict[str, Any]]:
     media = (meta.mediainfo or {}).get("media") or {}
     return [track for track in media.get("track") or [] if track.get("@type") == "Audio"]
+
+
+def _m4b_codec(meta: Meta) -> str:
+    """Read the codec of an M4B from MediaInfo: USAC, DDP or, for anything else, AAC."""
+    fields = ("Format", "Format_Profile", "Format_Commercial_IfAny", "Format_AdditionalFeatures", "CodecID")
+    for track in _audio_tracks(meta):
+        if any(re.search(r"USAC|xHE-AAC|mp4a-40-42", str(track.get(field) or ""), re.IGNORECASE) for field in fields):
+            return "USAC"
+        if str(track.get("Format") or "").upper().startswith("E-AC-3"):
+            return "DDP"
+    return "AAC"
 
 
 def _audio_codec(track: dict[str, Any]) -> str:
@@ -85,6 +126,20 @@ def _name_components(meta: Meta) -> NameComponents:
     if not meta.manual_date and not is_special:
         components = replace(components, episode_title="")
     return components
+
+
+class ZenithDescriptionBuilder(DescriptionBuilder):
+    """Adds the language and series to ebook descriptions."""
+
+    def _build_book_desc_section(self, meta: Meta, table: bool = True, underline: bool = False, bullet: str = "") -> str:
+        section = super()._build_book_desc_section(meta, table, underline, bullet)
+        if meta.audiobook or _is_misc(meta):
+            return section
+        series = meta.book_series.strip()
+        if series and meta.book_series_index:
+            series = f"{series}, Book {meta.book_series_index}"
+        rows = "".join(f"[tr][td][b]{label}[/b][/td][td]{value}[/td][/tr]\n" for label, value in (("Language", meta.book_language), ("Series", series)) if value)
+        return section.replace("[/table]", f"{rows}[/table]", 1)
 
 
 class Zenith(UNIT3D):
@@ -326,14 +381,14 @@ class Zenith(UNIT3D):
             if audiobook:
                 # AudioBook: Author - Title (Year) LANG [Edition] {Narrator} [Source] [Container] Codec Bitrate
                 language = _iso_639_2_code(meta.book_language_iso)
-                edition = str(meta.manual_edition or meta.edition or "").strip()
+                edition = re.sub(r"\bunabridged\b", "", str(meta.manual_edition or meta.edition or ""), flags=re.IGNORECASE).strip(" ,-")
                 narrator = _primary_name(meta.narrator or "")
-                source = ((meta.manual_source or "").strip() or (meta.source or "").strip() or "WEB").upper()
+                source = _audiobook_source(meta)
 
                 audio_map = {
                     "FLAC": ("", "FLAC"),
                     "MP3": ("", "MP3"),
-                    "M4B": ("M4B", "AAC"),
+                    "M4B": ("M4B", _m4b_codec(meta)),
                 }
                 container, codec = audio_map.get(format_val, ("", format_val))
 
@@ -383,22 +438,6 @@ class Zenith(UNIT3D):
                     elif not any(t in ("edition", "ed") for t in edition_lower.replace(".", " ").split()):
                         edition = f"{edition} Edition"
 
-                source = (meta.source or "").strip().upper()
-                manual_source = (meta.manual_source or "").strip().upper()
-                if manual_source in ("RETAIL", "SCAN", "HYBRID"):
-                    source = manual_source
-                if source not in ("RETAIL", "SCAN", "HYBRID"):
-                    filename_lower = (meta.basename_no_ext + " " + meta.title).lower()
-                    if "scan" in filename_lower:
-                        source = "SCAN"
-                    elif "hybrid" in filename_lower:
-                        source = "HYBRID"
-                    elif "retail" in filename_lower:
-                        source = "RETAIL"
-                    else:
-                        source = "SCAN" if format_val == "PDF" else "RETAIL"
-                is_retail = source == "RETAIL" or "retail" in meta.basename_no_ext.lower()
-
                 parts = []
                 if author:
                     parts.append(author)
@@ -418,7 +457,7 @@ class Zenith(UNIT3D):
                     parts.append(edition)
                 if format_val:
                     parts.append(format_val)
-                if is_retail:
+                if _is_retail(meta):
                     parts.append("Retail")
 
                 base_name = " ".join(parts)
@@ -507,7 +546,7 @@ class Zenith(UNIT3D):
         return f"{name}{str(meta.tag or '').strip()}"
 
     async def get_description(self, meta: Meta) -> dict[str, str]:
-        builder = DescriptionBuilder(self.tracker, self.config)
+        builder = ZenithDescriptionBuilder(self.tracker, self.config)
         # Zenith staff asked for no per-episode/per-disc screenshots in packs.
         # Keep the override local so other trackers retain the user's setting.
         builder.tracker_config = {**builder.tracker_config, "multiScreens": 0}

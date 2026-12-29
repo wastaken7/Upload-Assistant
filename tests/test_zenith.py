@@ -66,6 +66,10 @@ def _book(**overrides: Any) -> Meta:
     return Meta(**(fields | overrides))
 
 
+def _audiobook(**overrides: Any) -> Meta:
+    return _book(**({"type": "M4B", "audiobook": True, "narrator": "Nora Reader", "audiobook_bitrate": 64} | overrides))
+
+
 def _mediainfo(*audio: dict[str, Any], **video: Any) -> dict[str, Any]:
     return {"media": {"track": [{"@type": "General"}, {"@type": "Video", **video}, *({"@type": "Audio", **track} for track in audio)]}}
 
@@ -393,3 +397,102 @@ def test_zenith_video_checks_keep_the_adult_check_and_skip_books() -> None:
 
     assert asyncio.run(tracker.get_additional_checks(_video())) is False
     assert asyncio.run(Zenith(CONFIG).get_additional_checks(_book(valid_mi_settings=False))) is True
+
+
+@pytest.mark.parametrize(
+    ("title", "filename", "retail"),
+    [
+        ("Invented Novel", "Ada Example - Invented Novel (2020) [Retail]", True),
+        ("Invented Novel", "Ada.Example.Invented.Novel.2020.RETAiL.ePub.eBook-GRP", True),
+        ("Invented Novel", "Ada Example - Invented Novel 2020 ENG EPUB Retail", True),
+        ("Invented Novel", "Ada_Example_Invented_Novel_(2020)_(retail)", True),
+        ("None of It Happened", "Ada Example - None of It Happened (2023) [ENG EPUB 9780000000000 Retail]", True),
+        ("Invented Novel", "Ada Example - Invented Novel (2020) [ENG 978-0-00-000000-0 Retail]", True),
+        ("Invented Novel", "Ada Example - Invented Novel (2020) [ENG 000000000X Retail]", True),
+        ("Retail Dragons", "Ada Example - Retail Dragons (2020) [Retail]", True),
+        ("Retail Dragons", "Ada Example - Retail Dragons (2020) [ENG EPUB 9780000000000 Retail]", True),
+        ("Shopping", "Ada Example - Shopping - A 2020 Retail Story", False),
+        ("Retail Dragons", "Ada Example - Retail Dragons (2020)", False),
+        ("The Dragons of Retail", "Ada Example - The Dragons of Retail", False),
+        ("Shopping", "Ada Example - Shopping - A Retail Story", False),
+        ("Invented Novel", "Ada Example - Invented Novel (2020)", False),
+    ],
+)
+def test_zenith_ebook_retail_needs_a_release_tag(title: str, filename: str, retail: bool) -> None:
+    expected = f"Ada Example - {title} 2020 ENG EPUB{' Retail' if retail else ''}"
+
+    assert _name(_book(title=title, basename_no_ext=filename, source="WEB")) == expected
+
+
+def test_zenith_ebook_retail_tag_counts_when_the_title_or_series_is_not_in_the_filename() -> None:
+    assert _name(_book(book_series="Retail Saga", basename_no_ext="Ada Example - Invented Novel (2020) [Retail]")).endswith(" EPUB Retail")
+    assert _name(_book(title="Retail Dragons", basename_no_ext="9780000000000 [Retail]")).endswith(" EPUB Retail")
+    assert _name(_book(book_series="Retail Saga", basename_no_ext="Ada Example - Invented Novel (2020)")).endswith(" EPUB")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "source"),
+    [
+        ({"basename_no_ext": "Invented Novel [CD]"}, "CD"),
+        ({"basename_no_ext": "Invented Novel (vinyl)"}, "VINYL"),
+        ({"basename_no_ext": "Invented Novel {CASSETTE}"}, "Cassette"),
+        ({"filelist": ["/books/Invented Novel/Invented Novel [CD].m4b"]}, "CD"),
+        ({"basename_no_ext": "The Vinyl Inspector"}, "WEB"),
+        ({"basename_no_ext": "Invented Novel CD1"}, "WEB"),
+        ({"basename_no_ext": "Invented Novel [CD1]"}, "WEB"),
+        ({"basename_no_ext": "Invented Novel (Disc 1)"}, "WEB"),
+        ({}, "WEB"),
+    ],
+)
+def test_zenith_audiobook_source(overrides: dict[str, Any], source: str) -> None:
+    assert _name(_audiobook(source="WEB", **overrides)) == f"Ada Example - Invented Novel (2020) ENG {{Nora Reader}} [{source}] M4B AAC 64kbps"
+
+
+def test_zenith_audiobook_source_from_zeniths_own_file_name() -> None:
+    meta = _audiobook(
+        type="MP3",
+        author="Ada Example",
+        title="The Paper Lantern",
+        year=2004,
+        narrator="Nora Reader",
+        basename_no_ext="Ada Example - The Paper Lantern (2004) EN {Nora Reader} [CD] MP3 64kbps",
+    )
+
+    assert _name(meta) == "Ada Example - The Paper Lantern (2004) ENG {Nora Reader} [CD] MP3 64kbps"
+
+
+@pytest.mark.parametrize(
+    ("track", "codec"),
+    [
+        ({"Format": "USAC"}, "USAC"),
+        ({"Format": "AAC", "Format_AdditionalFeatures": "xHE-AAC"}, "USAC"),
+        ({"Format": "AAC", "CodecID": "mp4a-40-42"}, "USAC"),
+        ({"Format": "E-AC-3", "Format_AdditionalFeatures": "JOC", "Format_Commercial_IfAny": "Dolby Digital Plus with Dolby Atmos"}, "DDP"),
+        ({"Format": "AAC", "Format_AdditionalFeatures": "LC", "CodecID": "mp4a-40-2"}, "AAC"),
+    ],
+)
+def test_zenith_m4b_codec(track: dict[str, Any], codec: str) -> None:
+    assert f" M4B {codec} 64kbps" in _name(_audiobook(mediainfo=_mediainfo(track)))
+
+
+@pytest.mark.parametrize(
+    ("edition", "expected"),
+    [("Unabridged", ""), ("unabridged", ""), ("Abridged", "Abridged "), ("Unabridged, Anniversary Edition", "Anniversary Edition ")],
+)
+def test_zenith_audiobook_edition_leaves_out_unabridged(edition: str, expected: str) -> None:
+    assert f"ENG {expected}{{Nora Reader}}" in _name(_audiobook(edition=edition))
+
+
+def test_zenith_ebook_description_has_language_and_series() -> None:
+    def description(meta: Meta) -> str:
+        return asyncio.run(Zenith(CONFIG).get_description(meta))["description"]
+
+    language = "[tr][td][b]Language[/b][/td][td]English[/td][/tr]"
+    in_series = description(_book(book_series="Example Saga", book_series_index="3"))
+    assert language in in_series
+    assert "[tr][td][b]Series[/b][/td][td]Example Saga, Book 3[/td][/tr]" in in_series
+
+    standalone = description(_book())
+    assert language in standalone
+    assert "Series" not in standalone
+    assert language not in description(_audiobook())
