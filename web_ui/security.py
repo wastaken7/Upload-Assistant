@@ -385,13 +385,17 @@ def _cleanup_duplicate_sessions(username: str) -> None:
     the current derived AES key.
     """
     with contextlib.suppress(Exception):
+        session_dir = current_app.config.get("SESSION_FILE_DIR")
+        if not session_dir:
+            # CacheLib omits this setting. Path("") would scan the working directory.
+            return
+        sdir = Path(session_dir)
+        if not sdir.is_dir():
+            return
         key = _derive_aes_key()
         if not key:
             return
         current_enc = session.get("enc")
-        sdir = Path(current_app.config.get("SESSION_FILE_DIR", ""))
-        if not sdir or not sdir.exists():
-            return
         for p in sdir.iterdir():
             if not p.is_file():
                 continue
