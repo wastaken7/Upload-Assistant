@@ -51,8 +51,34 @@ def _show(**overrides: Any) -> Meta:
     return _video(**(fields | overrides))
 
 
+def _book(**overrides: Any) -> Meta:
+    fields: dict[str, Any] = {
+        "category": "BOOK",
+        "type": "EPUB",
+        "author": "Ada Example",
+        "title": "Invented Novel",
+        "year": 2020,
+        "isbn": "9780000000000",
+        "book_language": "English",
+        "book_language_iso": "eng",
+        "basename_no_ext": "Ada Example - Invented Novel (2020)",
+    }
+    return Meta(**(fields | overrides))
+
+
+def _mediainfo(*audio: dict[str, Any], **video: Any) -> dict[str, Any]:
+    return {"media": {"track": [{"@type": "General"}, {"@type": "Video", **video}, *({"@type": "Audio", **track} for track in audio)]}}
+
+
 def _name(meta: Meta) -> str:
     return asyncio.run(Zenith(CONFIG).get_name(meta))["name"]
+
+
+def _checks(meta: Meta, monkeypatch: pytest.MonkeyPatch) -> tuple[bool, str]:
+    """Run the upload checks and return the result with everything they logged."""
+    messages: list[str] = []
+    monkeypatch.setattr("src.trackers.UNIT3D.zenith.logger.info", lambda message, *_args, **_kwargs: messages.append(str(message)))
+    return asyncio.run(Zenith(CONFIG).get_additional_checks(meta)), "\n".join(messages)
 
 
 def test_zenith_supports_music_and_uses_its_music_naming_guide():
@@ -265,3 +291,105 @@ def test_zenith_tv_aka_comes_before_the_year(series_name: str, expected: str) ->
 def test_zenith_name_fallbacks() -> None:
     assert _name(_video(manual_name=" My Name ")) == "My Name"
     assert _name(_video(type="UNKNOWN")) == "Generic Name"
+
+
+X264 = {"Encoded_Library_Name": "x264", "Encoded_Library_Settings": "rc=crf / crf=17.0"}
+TRUEHD = {"Format": "MLP FBA", "Channels": "8"}
+AC3 = {"Format": "AC-3", "Channels": "6"}
+DTS_HD_MA = {"Format": "DTS", "Format_AdditionalFeatures": "XLL", "Channels": "6"}
+
+
+def _encode(*audio: dict[str, Any], video: dict[str, Any] | None = None, **overrides: Any) -> Meta:
+    return _video(**({"type": "ENCODE", "source": "BluRay", "mediainfo": _mediainfo(*audio, **(X264 if video is None else video))} | overrides))
+
+
+CONTAINER = "requires one of the following containers: MKV, MP4, AVI"
+COMPATIBILITY = "AC-3 or E-AC-3 compatibility track"
+LOSSLESS = "Lossless multi-channel audio"
+SETTINGS = "No encoding settings in mediainfo"
+RATE_CONTROL = "must use CRF or multi-pass rate control"
+ENCODER = "Must be encoded using x264 or x265"
+
+
+@pytest.mark.parametrize(
+    ("meta", "failure"),
+    [
+        (_video(container="wmv"), CONTAINER),
+        (_video(container="ts"), CONTAINER),
+        (_video(container="ts", type="HDTV"), ""),
+        (_video(container="m2ts", type="DISC", is_disc="BDMV"), ""),
+        (_video(type="REMUX", mediainfo=_mediainfo(TRUEHD)), COMPATIBILITY),
+        (_video(type="REMUX", mediainfo=_mediainfo(TRUEHD, AC3)), ""),
+        (_video(type="REMUX", mediainfo=_mediainfo(TRUEHD, {"Format": "E-AC-3"})), ""),
+        (_video(type="REMUX", mediainfo=_mediainfo(DTS_HD_MA, TRUEHD)), ""),
+        (_encode(DTS_HD_MA), LOSSLESS),
+        (_encode({"Format": "FLAC", "Channels": "6"}, resolution="720p", video_height=720), LOSSLESS),
+        (_encode({"Format": "MLP FBA", "Channels_Original": "Object Based", "Channels": "8"}, AC3), LOSSLESS),
+        (_encode({"Format": "FLAC", "Channels": "2"}), ""),
+        (_encode({"Format": "DTS", "Channels": "6"}), ""),
+        (_encode(DTS_HD_MA, resolution="480p", video_height=480), LOSSLESS),
+        (_encode(DTS_HD_MA, resolution="2160p", video_height=2160), ""),
+        (_encode(DTS_HD_MA, resolution="2160p", video_height=1080), ""),
+        (_encode(DTS_HD_MA, anime=True), ""),
+        (_encode(DTS_HD_MA, genres=["Animation"]), ""),
+        (_encode(DTS_HD_MA, keywords=["concert film"]), ""),
+        (_video(valid_mi_settings=False), SETTINGS),
+        (_encode(video={**X264, "Encoded_Library_Settings": "rc=abr / bitrate=5000"}), RATE_CONTROL),
+        (_encode(video={**X264, "Encoded_Library_Settings": "rc=cbr / bitrate=5000"}, type="DVDRIP"), RATE_CONTROL),
+        (_encode(video={**X264, "Encoded_Library_Settings": "rc=2pass / bitrate=5000"}), ""),
+        (_encode(video={"Encoded_Library": "Lavc60.3.100 h264_nvenc"}), ENCODER),
+        (_encode(video={"Encoded_Library_Name": "x265"}, video_codec="HEVC"), ""),
+        (_encode(video={"Encoded_Library": "Lavc60.3.100 av1_nvenc"}, video_codec="AV1"), ""),
+        (_encode(video={"Encoded_Library": "Lavc60.3.100 h264_nvenc"}, container="mp4"), ""),
+    ],
+)
+def test_zenith_video_checks(meta: Meta, failure: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    passed, log = _checks(meta, monkeypatch)
+
+    assert passed is not bool(failure)
+    assert failure in log
+    assert log.count("[bold red]") == bool(failure)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "warning"),
+    [
+        ({"container": "mp4"}, "MP4 is only allowed when no equivalent MKV exists"),
+        ({"container": "avi"}, "AVI is only allowed when no equivalent MKV exists"),
+        ({"container": "ts", "type": "HDTV"}, ""),
+        ({"valid_mi": False}, "No unique ID in mediainfo"),
+        ({"valid_mi": False, "scene": True}, ""),
+        ({}, ""),
+    ],
+)
+def test_zenith_warnings_do_not_block(overrides: dict[str, Any], warning: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    passed, log = _checks(_video(**overrides), monkeypatch)
+
+    assert passed is True
+    assert (warning in log) if warning else log == ""
+
+
+@pytest.mark.parametrize(
+    ("overrides", "checked"),
+    [
+        ({"original_language": "ja"}, True),
+        ({"original_language": "en"}, False),
+        ({"original_language": "zxx"}, False),
+        ({"original_language": ""}, False),
+        ({"original_language": "ja", "type": "DISC", "is_disc": "BDMV", "container": "m2ts"}, False),
+    ],
+)
+def test_zenith_language_check_only_warns(overrides: dict[str, Any], checked: bool) -> None:
+    tracker = Zenith(CONFIG)
+    tracker.common.check_language_requirements = AsyncMock(return_value=False)
+
+    assert asyncio.run(tracker.get_additional_checks(_video(**overrides))) is True
+    assert tracker.common.check_language_requirements.await_count == checked
+
+
+def test_zenith_video_checks_keep_the_adult_check_and_skip_books() -> None:
+    tracker = Zenith(CONFIG)
+    tracker.common.check_adult_media_allowed = AsyncMock(return_value=False)
+
+    assert asyncio.run(tracker.get_additional_checks(_video())) is False
+    assert asyncio.run(Zenith(CONFIG).get_additional_checks(_book(valid_mi_settings=False))) is True

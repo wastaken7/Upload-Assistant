@@ -11,6 +11,8 @@ from src.meta import Meta
 from src.trackers.common import Common
 from src.trackers.naming import BLU_EDITION_TERMS, VideoNameRules, build_video_name
 from src.trackers.UNIT3D import UNIT3D, ParamsList
+from src.trackers.UNIT3D.luminarr import uses_permitted_encoder
+from src.trackers.UNIT3D.ulcx import x26x_single_pass_rate_control
 
 Config = dict[str, Any]
 
@@ -38,6 +40,34 @@ def _is_misc(meta: Meta) -> bool:
 def _book_format(meta: Meta) -> str:
     """Uppercased format token, e.g. 'EPUB', 'M4B'."""
     return (meta.type or meta.container or "").strip().upper().lstrip(".")
+
+
+def _audio_tracks(meta: Meta) -> list[dict[str, Any]]:
+    media = (meta.mediainfo or {}).get("media") or {}
+    return [track for track in media.get("track") or [] if track.get("@type") == "Audio"]
+
+
+def _audio_codec(track: dict[str, Any]) -> str:
+    """Name the audio codec the way ULCX does, so TrueHD and DTS-HD MA (or DTS:X) can be recognised."""
+    audio_format = str(track.get("Format") or "").upper()
+    commercial = str(track.get("Format_Commercial_IfAny") or "").upper()
+    if audio_format.startswith("MLP") or audio_format == "TRUEHD" or "TRUEHD" in commercial:
+        return "TRUEHD"
+    if audio_format.startswith("DTS"):
+        profile = str(track.get("Format_Profile") or "").upper()
+        features = str(track.get("Format_AdditionalFeatures") or "").upper()
+        if "XLL" in features or "MA" in profile.split(" / ") or "MASTER AUDIO" in commercial:
+            return "DTS-HD MA"
+    return audio_format
+
+
+def _channel_count(track: dict[str, Any]) -> int:
+    # Atmos and DTS:X tracks can say "Object Based" here instead of a number.
+    for key in ("Channels_Original", "Channels"):
+        match = re.search(r"\d+", str(track.get(key) or ""))
+        if match:
+            return int(match.group(0))
+    return 0
 
 
 def _name_components(meta: Meta) -> NameComponents:
@@ -181,7 +211,66 @@ class Zenith(UNIT3D):
                     return True
         return False
 
+    async def _check_video(self, meta: Meta) -> bool:
+        """Check the movie and TV rules, log every problem, and return False if any of them blocks the upload."""
+        container = (meta.container or "").lower()
+        video_codec = (meta.video_codec or "").upper()
+        is_encode = meta.type == "ENCODE"
+        audio_tracks = _audio_tracks(meta)
+        codecs = [_audio_codec(track) for track in audio_tracks]
+        failures: list[str] = []
+
+        if not meta.is_disc and container:
+            allowed = ["mkv", "mp4", "avi"]
+            if meta.type == "HDTV":
+                allowed.append("ts")
+            if container not in allowed:
+                failures.append(f"For this release, {self.tracker} requires one of the following containers: {', '.join(allowed).upper()}")
+            elif container in ("mp4", "avi"):
+                logger.info(f"{self.tracker}: [yellow]{container.upper()} is only allowed when no equivalent MKV exists.[/yellow]")
+
+        if meta.type == "REMUX" and codecs and codecs[0] == "TRUEHD" and not {"AC-3", "E-AC-3"}.intersection(codecs):
+            failures.append("TrueHD audio tracks must include an AC-3 or E-AC-3 compatibility track.")
+
+        if is_encode:
+            keywords = [keyword.lower() for keyword in meta.keywords or []]
+            genres = [genre.lower() for genre in meta.genres or []]
+            is_exempt = meta.anime or "animation" in genres or "animation" in keywords or any("concert" in keyword for keyword in keywords)
+            # A wide 2160p encode can be 1080 pixels high or less after cropping.
+            is_above_hd = meta.resolution in ("1440p", "2160p", "4320p", "8640p")
+            is_hd_or_lower = not is_above_hd and (meta.resolution in ("720p", "1080p", "1080i") or 0 < (meta.video_height or 0) <= 1080)
+            lossless = [
+                codec for codec, track in zip(codecs, audio_tracks, strict=True) if codec in ("PCM", "LPCM", "TRUEHD", "FLAC", "DTS-HD MA") and _channel_count(track) > 2
+            ]
+            if is_hd_or_lower and lossless and not is_exempt:
+                failures.append(f"Lossless multi-channel audio ({lossless[0]}) is not permitted on live-action 1080p or lower encodes.")
+            if container == "mkv" and video_codec in ("AVC", "HEVC") and not uses_permitted_encoder(video_codec, meta.mediainfo):
+                failures.append("Must be encoded using x264 or x265.")
+
+        if not meta.valid_mi_settings:
+            failures.append(f"No encoding settings in mediainfo, skipping {self.tracker} upload.")
+
+        if meta.type in ("ENCODE", "DVDRIP"):
+            rate_control = x26x_single_pass_rate_control(meta.mediainfo)
+            if rate_control:
+                failures.append(f"x264/x265 encodes must use CRF or multi-pass rate control ({rate_control} detected).")
+
+        if meta.valid_mi is False and container == "mkv" and not meta.scene:
+            logger.info(f"{self.tracker}: [yellow]No unique ID in mediainfo.[/yellow]")
+
+        original_language = (meta.original_language or "").lower().split("-")[0]
+        if not meta.is_disc and original_language not in ("", "en", "eng", "english", "zxx", "xx"):
+            # This is only a warning, so ignore the result. The shared check logs what's missing.
+            await self.common.check_language_requirements(meta, self.tracker, languages_to_check=["english"], check_audio=True, check_subtitle=True)
+
+        for failure in failures:
+            logger.info(f"{self.tracker}: [bold red]{failure}[/bold red]")
+        return not failures
+
     async def get_additional_checks(self, meta: Meta) -> bool:
+        if meta.category in ("MOVIE", "TV") and not await self._check_video(meta):
+            return False
+
         if meta.category == "BOOK" and not _is_misc(meta):
             if not meta.isbn and not meta.asin:
                 logger.info(f"{self.tracker}: [bold red]ISBN or ASIN is required for ebooks and audiobooks. Skipping upload...[/bold red]")
