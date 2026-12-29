@@ -1411,6 +1411,30 @@ async def test_webui_recovery_uses_alias_record_with_validated_target(job, serve
 
 
 @pytest.mark.asyncio
+async def test_webui_recovery_uses_lexical_alias_when_path_already_resolved(job, server, tmp_path, monkeypatch, release_alias):
+    import upload
+    from src.webui_paths import ROOTS_ENV
+
+    clients, meta, torrent = job
+    meta.path = str(release_alias)
+    meta.filelist = [str(release_alias / torrent.name)]
+    clients.config["TORRENT_ROUTING"]["instances"]["qui:7"]["defaults"]["local_path"] = meta.path
+    args = await _hold_upload(job, server)
+    # Queue/WebUI processing has already resolved the path to the link
+    # target, whose basename differs from the alias record's.
+    args.path = str(release_alias.resolve())
+    monkeypatch.setattr(upload, "client", clients)
+    tracker = MagicMock(is_usenet=False)
+    tracker.return_value.after_client_add = AsyncMock(return_value=True)
+    monkeypatch.setattr(upload, "tracker_class_map", {"TEST": tracker})
+    monkeypatch.setenv(ROOTS_ENV, json.dumps([str(tmp_path)]))
+    assert await upload._run_client_recovery(args, lexical_path=str(release_alias))
+    tracker.return_value.after_client_add.assert_awaited_once()
+    assert len(server.posts) == 2 and json.loads(server.posts[1].content)["action"] == "resume"
+    assert not json.loads(snapshot(meta).read_bytes())["intents"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("problem", ["same-name", "missing", "wrong-uuid", "wrong-basename"])
 async def test_retry_injection_never_bypasses_stale_queue_metadata(job, server, tmp_path, release_alias, problem):
     from src.torrent_clients.recovery import retry_injection

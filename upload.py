@@ -3182,7 +3182,7 @@ async def _execute_upload_flows(
             await process_cross_seeds(meta)
 
 
-async def _run_client_recovery(meta: Meta) -> bool:
+async def _run_client_recovery(meta: Meta, *, lexical_path: str | None = None) -> bool:
     """Handle a client-only request without starting or cleaning up an upload."""
     from src.torrent_clients.qui import RouteHold
     from src.torrent_clients.recovery import retry_injection
@@ -3192,7 +3192,7 @@ async def _run_client_recovery(meta: Meta) -> bool:
         # The queue's lexical basename locates the saved record. Keep the
         # authorized target separate so the loader can check both identities.
         validated_target = Path(validate_subprocess_path(meta.path or "")) if subprocess_roots() is not None else None
-        await retry_injection(meta, client, tracker_class_map, validated_target=validated_target)
+        await retry_injection(meta, client, tracker_class_map, validated_target=validated_target, lexical_path=lexical_path)
     except RouteHold as error:
         logger.error(f"[yellow]Client recovery held: {escape(str(error))}")
     except Exception as error:
@@ -3599,7 +3599,7 @@ async def do_the_thing(base_dir: str) -> None:
                         meta.path = path
                         processed_files_count += 1
                         skipped_files_count += 1
-                        if not await _run_client_recovery(meta):
+                        if not await _run_client_recovery(meta, lexical_path=str(queue_item_mapping.get("path") or "")):
                             queue_failed = True
                         elif log_file:
                             await save_processed_file(log_file, current_item_path)
