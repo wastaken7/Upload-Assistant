@@ -1,15 +1,27 @@
 import re
 import unicodedata
+from dataclasses import replace
 from typing import Any, cast
 
 from src.book_prep import extract_first_author as _primary_name
 from src.console import logger
 from src.get_desc import DescriptionBuilder
+from src.get_name import NameComponents, build_name_components
 from src.meta import Meta
 from src.trackers.common import Common
+from src.trackers.naming import BLU_EDITION_TERMS, VideoNameRules, build_video_name
 from src.trackers.UNIT3D import UNIT3D, ParamsList
 
 Config = dict[str, Any]
+
+ZENITH_NAME_RULES = VideoNameRules(
+    english_dub_only=True,
+    edition_terms=BLU_EDITION_TERMS,
+    label_by_language_count=True,
+    disc_distributor=True,
+)
+# Zenith doesn't put a language label on discs.
+ZENITH_DISC_NAME_RULES = replace(ZENITH_NAME_RULES, label_by_language_count=False)
 
 
 def _iso_639_2_code(iso3: str) -> str:
@@ -26,6 +38,23 @@ def _is_misc(meta: Meta) -> bool:
 def _book_format(meta: Meta) -> str:
     """Uppercased format token, e.g. 'EPUB', 'M4B'."""
     return (meta.type or meta.container or "").strip().upper().lstrip(".")
+
+
+def _name_components(meta: Meta) -> NameComponents:
+    """Adjust the shared name parts to match Zenith's naming guide."""
+    components = build_name_components(meta)
+    # Shorten three or more episodes in a row: E01E02E03 -> E01-03.
+    episodes = re.findall(r"E(\d+)", components.episode)
+    numbers = [int(episode) for episode in episodes]
+    if len(numbers) >= 3 and numbers == list(range(numbers[0], numbers[0] + len(numbers))):
+        components = replace(components, episode=f"E{episodes[0]}-{episodes[-1]}")
+    if components.type in ("WEBDL", "WEBRIP"):
+        components = replace(components, uhd="")
+    # Only specials keep a typed title. Daily episodes store their date here, so leave those alone.
+    is_special = components.season == "S00" or components.episode == "E00"
+    if not meta.manual_date and not is_special:
+        components = replace(components, episode_title="")
+    return components
 
 
 class Zenith(UNIT3D):
@@ -310,10 +339,8 @@ class Zenith(UNIT3D):
             return {"name": znth_name}
 
         if category in ("TV", "MOVIE"):
-            znth_name = meta.name
-            if meta.category == "TV" and meta.episode_title != "":
-                znth_name = znth_name.replace(f"{meta.episode_title} {meta.resolution}", f"{meta.resolution}", 1)
-            return {"name": znth_name}
+            rules = ZENITH_DISC_NAME_RULES if meta.is_disc else ZENITH_NAME_RULES
+            return {"name": await build_video_name(meta, rules, self.tracker, _name_components(meta)) or meta.name}
 
         return {"name": meta.name}
 

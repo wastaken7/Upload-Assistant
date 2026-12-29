@@ -2,9 +2,57 @@
 """Regression tests for Zenith-specific names."""
 
 import asyncio
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
 
 from src.meta import Meta
 from src.trackers.UNIT3D.zenith import Zenith
+
+CONFIG: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"ZENITH": {}}}
+
+
+@pytest.fixture(autouse=True)
+def tmdb_homonym(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Stop the TV year lookup from going online."""
+    lookup = AsyncMock(return_value=False)
+    monkeypatch.setattr("src.trackers.naming.tmdb_tv_title_has_homonym", lookup)
+    return lookup
+
+
+def _video(**overrides: Any) -> Meta:
+    fields: dict[str, Any] = {
+        "category": "MOVIE",
+        "type": "WEBDL",
+        "title": "Synthetic Feature",
+        "name": "Generic Name",
+        "year": 1999,
+        "resolution": "1080p",
+        "video_height": 1080,
+        "service": "NF",
+        "source": "Web",
+        "audio": "DD+ 5.1",
+        "video_codec": "AVC",
+        "video_encode": "H.264",
+        "tag": "-GRP",
+        "container": "mkv",
+        "audio_languages": ["English"],
+        "original_language": "en",
+        "language_checked": True,
+        "valid_mi": True,
+        "valid_mi_settings": True,
+    }
+    return Meta(**(fields | overrides))
+
+
+def _show(**overrides: Any) -> Meta:
+    fields: dict[str, Any] = {"category": "TV", "title": "Synthetic Show", "season": "S01", "episode": "E01", "tvdb_episode_data": {"series_name": "Synthetic Show"}}
+    return _video(**(fields | overrides))
+
+
+def _name(meta: Meta) -> str:
+    return asyncio.run(Zenith(CONFIG).get_name(meta))["name"]
 
 
 def test_zenith_supports_music_and_uses_its_music_naming_guide():
@@ -139,3 +187,81 @@ def test_zenith_description_disables_pack_multi_screens(monkeypatch):
 
     assert captured["multiScreens"] == 0
     assert config["TRACKERS"]["ZENITH"]["multiScreens"] == "4"
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [
+        (_video(audio="Dual-Audio DD+ 5.1", original_language="ja", audio_languages=["Japanese", "English"]), "Synthetic Feature 1999 1080p NF WEB-DL Dual-Audio DD+ 5.1 H.264-GRP"),
+        (_video(audio_languages=["English", "German"]), "Synthetic Feature 1999 1080p NF WEB-DL Dual-Audio DD+ 5.1 H.264-GRP"),
+        (_video(audio="MULTI DD+ 5.1", audio_languages=["English", "German", "French"]), "Synthetic Feature 1999 1080p NF WEB-DL MULTI DD+ 5.1 H.264-GRP"),
+        (_video(audio="Dubbed DD+ 5.1", original_language="ja"), "Synthetic Feature 1999 1080p NF WEB-DL Dubbed DD+ 5.1 H.264-GRP"),
+        (_video(), "Synthetic Feature 1999 1080p NF WEB-DL DD+ 5.1 H.264-GRP"),
+        (_video(type="DVDRIP", source="NTSC", resolution="480p", video_encode="x264"), "Synthetic Feature 1999 DVDRip DD+ 5.1 x264-GRP"),
+        (_video(type="REMUX", source="BluRay", edition="Criterion", audio="DTS-HD MA 5.1"), "Synthetic Feature 1999 1080p BluRay REMUX AVC DTS-HD MA 5.1-GRP"),
+        (_video(type="ENCODE", source="BluRay", edition="Remastered", video_encode="x264"), "Synthetic Feature 1999 1080p BluRay DD+ 5.1 x264-GRP"),
+        (_video(type="ENCODE", source="BluRay", edition="Extended", video_encode="x264"), "Synthetic Feature 1999 Extended 1080p BluRay DD+ 5.1 x264-GRP"),
+    ],
+)
+def test_zenith_movie_names(meta: Meta, expected: str) -> None:
+    assert _name(meta) == expected
+
+
+def test_zenith_disc_names_have_no_language_label() -> None:
+    disc = {"type": "DISC", "is_disc": "BDMV", "source": "Blu-ray", "region": "GER", "audio": "DTS-HD MA 5.1", "audio_languages": ["English", "German"]}
+
+    assert _name(_video(**disc)) == "Synthetic Feature 1999 1080p GER Blu-ray AVC DTS-HD MA 5.1-GRP"
+    assert _name(_video(**disc, distributor="CRITERION")) == "Synthetic Feature 1999 1080p Criterion GER Blu-ray AVC DTS-HD MA 5.1-GRP"
+
+
+def test_zenith_uhd_is_cleared_only_for_web() -> None:
+    assert "UHD" not in _name(_video(uhd="UHD", resolution="2160p"))
+    assert "UHD" not in _name(_video(type="WEBRIP", uhd="UHD", resolution="2160p"))
+    assert "2160p UHD BluRay" in _name(_video(type="ENCODE", source="BluRay", uhd="UHD", resolution="2160p"))
+
+
+@pytest.mark.parametrize(
+    ("episode", "expected"),
+    [("E01E02E03", "S01E01-03"), ("E100E101E102", "S01E100-102"), ("E01E02", "S01E01E02"), ("E01E03E05", "S01E01E03E05"), ("E01", "S01E01"), ("", "S01")],
+)
+def test_zenith_consecutive_episodes_become_a_range(episode: str, expected: str) -> None:
+    assert _name(_show(episode=episode)) == f"Synthetic Show {expected} 1080p NF WEB-DL DD+ 5.1 H.264-GRP"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"season": "S00", "episode": "E05", "manual_episode_title": "The Reunion"}, "S00E05 The Reunion 1080p"),
+        ({"season": "S01", "episode": "E00", "manual_episode_title": "The Reunion"}, "S01E00 The Reunion 1080p"),
+        ({"season": "S00", "episode": "E05", "episode_title": "Found Online"}, "S00E05 1080p"),
+        ({"manual_episode_title": "Pilot", "episode_title": "Pilot"}, "S01E01 1080p"),
+        ({"manual_date": "2021-03-04", "daily_episode_title": "2021-03-04"}, "2021-03-04 1080p"),
+    ],
+)
+def test_zenith_episode_titles(overrides: dict[str, Any], expected: str) -> None:
+    assert _name(_show(**overrides)).startswith(f"Synthetic Show {expected}")
+
+
+def test_zenith_tv_year(tmdb_homonym: AsyncMock) -> None:
+    assert _name(_show(year=2021, tvdb_episode_data={"series_name": "Synthetic Show (2021)"})).startswith("Synthetic Show 2021 S01E01 ")
+    assert _name(_show(year=2021)).startswith("Synthetic Show S01E01 ")
+    tmdb_homonym.assert_not_awaited()
+
+    tmdb_homonym.return_value = True
+    assert _name(_show(year=2021, tvdb_episode_data={})).startswith("Synthetic Show 2021 S01E01 ")
+
+
+@pytest.mark.parametrize(
+    ("series_name", "expected"),
+    [
+        ("Synthetic Show (2021)", "Synthetic Show AKA Serie Sintetica 2021 S01E01 1080p NF WEB-DL DD+ 5.1 H.264-GRP"),
+        ("Synthetic Show", "Synthetic Show AKA Serie Sintetica S01E01 1080p NF WEB-DL DD+ 5.1 H.264-GRP"),
+    ],
+)
+def test_zenith_tv_aka_comes_before_the_year(series_name: str, expected: str) -> None:
+    assert _name(_show(year=2021, aka="AKA Serie Sintetica", tvdb_episode_data={"series_name": series_name})) == expected
+
+
+def test_zenith_name_fallbacks() -> None:
+    assert _name(_video(manual_name=" My Name ")) == "My Name"
+    assert _name(_video(type="UNKNOWN")) == "Generic Name"
