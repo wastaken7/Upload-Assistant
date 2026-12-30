@@ -14,8 +14,8 @@ _ROMANIAN_SUBTITLE_FILENAME = re.compile(rf"(?:^|[._ -]){_ROMANIAN_LANGUAGE}(?:[
 
 
 class Shadow(UNIT3D):
-    tracker = "SHADOW"
-    display_name = "Shadow"
+    tracker = "SHADOW-HD"
+    display_name = "Shadow-HD"
     base_url = "https://shadow-hd.org"
     id_url = f"{base_url}/api/torrents/"
     search_url = f"{base_url}/api/torrents/filter"

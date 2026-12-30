@@ -171,7 +171,7 @@ test("uses canonical tracker filenames for known domains without prompting", () 
     ["reelflix.xyz", "reelflix.json"],
     ["WWW.CAPYBARABR.COM.", "capybarabr.json"],
     ["www.torrenthr.org", "torrenthr.json"],
-    ["shadow-hd.org", "shadow.json"],
+    ["shadow-hd.org", "shadow-hd.json"],
   ]) {
     const result = run([], { hostname, tracker: null });
     assert.deepEqual(result.downloads, [filename]);

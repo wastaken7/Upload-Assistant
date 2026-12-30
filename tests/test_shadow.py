@@ -18,7 +18,7 @@ from src.video import VideoManager
 
 @pytest.fixture
 def shadow() -> Shadow:
-    return Shadow({"DEFAULT": {}, "TRACKERS": {"SHADOW": {"api_key": "test-key"}}})
+    return Shadow({"DEFAULT": {}, "TRACKERS": {"SHADOW-HD": {"api_key": "test-key"}}})
 
 
 def mock_shadow_upload(shadow: Shadow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
@@ -73,8 +73,8 @@ def test_shadow_preview_payload(shadow: Shadow, metadata: Meta, category_id: str
 
 
 def test_shadow_is_registered_for_unit3d() -> None:
-    assert tracker_class_map["SHADOW"] is Shadow
-    assert "SHADOW" in api_trackers
+    assert tracker_class_map["SHADOW-HD"] is Shadow
+    assert "SHADOW-HD" in api_trackers
 
 
 def test_shadow_uses_embedded_subtitles_with_a_different_burned_in_language(shadow: Shadow) -> None:
@@ -113,7 +113,7 @@ def test_shadow_detects_sd_dvdrip_for_upload(
         json.dumps({"media": {"track": [{"@type": "General"}, {"@type": "Video", "Width": width, "Height": height, "ScanType": scan}]}}),
         encoding="utf-8",
     )
-    meta = Meta(category="MOVIE", name="Fictional Movie", audio_languages=["ron"], debug=False, tracker_status={"SHADOW": {}})
+    meta = Meta(category="MOVIE", name="Fictional Movie", audio_languages=["ron"], debug=False, tracker_status={"SHADOW-HD": {}})
     video = VideoManager()
     meta.type = asyncio.run(video.get_type("Fictional.Movie.DVDRip.mkv", False, "", meta))
     meta.resolution, _ = asyncio.run(video.get_resolution({}, release_dir.name, str(tmp_path), meta))
@@ -141,7 +141,7 @@ def test_shadow_only_counts_external_subtitles_when_included(shadow: Shadow, mon
 
 @pytest.mark.parametrize("override", [False, True])
 def test_shadow_automatic_category_and_preview_override_reach_upload(shadow: Shadow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, override: bool) -> None:
-    meta = Meta(category="MOVIE", type="WEBDL", resolution="1080p", name="Fictional Movie", debug=False, tracker_status={"SHADOW": {}}, subtitle_languages=["Romanian"])
+    meta = Meta(category="MOVIE", type="WEBDL", resolution="1080p", name="Fictional Movie", debug=False, tracker_status={"SHADOW-HD": {}}, subtitle_languages=["Romanian"])
     preview = asyncio.run(shadow.get_payload_preview(meta))
     category = preview.find("category_id")
     assert category is not None
@@ -151,7 +151,7 @@ def test_shadow_automatic_category_and_preview_override_reach_upload(shadow: Sha
     assert ("17", "Serial TV") not in category.choices
     assert category.value == "2"
     if override:
-        accept_edits(meta, {"SHADOW": preview}, {"SHADOW": {"category_id": "13"}})
+        accept_edits(meta, {"SHADOW-HD": preview}, {"SHADOW-HD": {"category_id": "13"}})
 
     def upload(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == shadow.upload_url
@@ -164,7 +164,7 @@ def test_shadow_automatic_category_and_preview_override_reach_upload(shadow: Sha
 
     mock_shadow_upload(shadow, tmp_path, monkeypatch, upload)
     assert asyncio.run(shadow.upload(meta))
-    assert meta.tracker_status["SHADOW"]["torrent_id"] == "7"
+    assert meta.tracker_status["SHADOW-HD"]["torrent_id"] == "7"
 
 
 @pytest.mark.parametrize(("subtitles", "category_id"), [([], "17"), (["Romanian"], "11")])
@@ -181,14 +181,14 @@ def test_shadow_uploads_documentary_series_as_tv(
         season_int=1,
         episode_int=3,
         debug=False,
-        tracker_status={"SHADOW": {}},
+        tracker_status={"SHADOW-HD": {}},
     )
     preview = asyncio.run(shadow.get_payload_preview(meta))
     category = preview.find("category_id")
     assert category is not None
     assert category.value == category_id
     assert set(category.choices) == {("11", "Serial TV-RO"), ("17", "Serial TV")}
-    assert accept_edits(meta, {"SHADOW": preview}, {"SHADOW": {"category_id": "22"}}) == []
+    assert accept_edits(meta, {"SHADOW-HD": preview}, {"SHADOW-HD": {"category_id": "22"}}) == []
 
     def upload(request: httpx.Request) -> httpx.Response:
         fields = upload_fields(request)
@@ -199,7 +199,7 @@ def test_shadow_uploads_documentary_series_as_tv(
 
     mock_shadow_upload(shadow, tmp_path, monkeypatch, upload)
     assert asyncio.run(shadow.upload(meta))
-    assert meta.tracker_status["SHADOW"]["torrent_id"] == "7"
+    assert meta.tracker_status["SHADOW-HD"]["torrent_id"] == "7"
 
 
 def test_shadow_dupe_search_covers_both_tv_categories_without_tmdb(shadow: Shadow, monkeypatch: pytest.MonkeyPatch) -> None:

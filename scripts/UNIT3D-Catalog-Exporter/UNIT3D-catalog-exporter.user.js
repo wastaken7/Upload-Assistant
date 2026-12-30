@@ -47,7 +47,7 @@
     "rocket-hd.cc": "rockethd",
     "samaritano.cc": "samaritano",
     "seedpool.org": "seedpool",
-    "shadow-hd.org": "shadow",
+    "shadow-hd.org": "shadow-hd",
     "shareisland.org": "shareisland",
     "skipthecommercials.xyz": "skipthecommercials",
     "theldu.to": "lastdigitalunderground",
