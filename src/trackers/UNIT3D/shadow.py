@@ -16,12 +16,12 @@ _ROMANIAN_SUBTITLE_FILENAME = re.compile(rf"(?:^|[._ -]){_ROMANIAN_LANGUAGE}(?:[
 class Shadow(UNIT3D):
     tracker = "SHADOW"
     display_name = "Shadow"
-    base_url = "https://shadow.vip3ra.org"
+    base_url = "https://shadow-hd.org"
     id_url = f"{base_url}/api/torrents/"
     search_url = f"{base_url}/api/torrents/filter"
     upload_url = f"{base_url}/api/torrents/upload"
     torrent_url = f"{base_url}/torrents/"
-    tracker_urls = ("shadow.vip3ra.org",)
+    tracker_urls = ("shadow-hd.org",)
     supported_categories = ("MOVIE", "TV", "BOOK", "GAME", "MUSIC", "XXX")
 
     category_choices: ClassVar[dict[str, tuple[str, ...]]] = {
