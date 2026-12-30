@@ -285,3 +285,15 @@ def test_shadow_transition(tmp_path: Path, existing: dict | None) -> None:
     assert current["SHADOW"] == old
     assert current["SHADOW-HD"] == (existing if existing is not None else {"anon": True, "api_key": "", "announce_url": ""})
     assert not sync_user_config(user, example).changed
+
+
+def test_shadow_alias_fallback() -> None:
+    from src.args import tracker_cli_aliases
+
+    new: dict[str, str] = {}
+    cfg = {"TRACKERS": {"SHADOW": {"cli_alias": "SHD"}, "SHADOW-HD": new}}
+    assert tracker_cli_aliases(cfg)["SHD"] == "SHADOW-HD"
+    new["cli_alias"] = ""
+    assert "SHD" not in tracker_cli_aliases(cfg)
+    new["cli_alias"] = "SHD2"
+    assert tracker_cli_aliases(cfg) == {"SHD2": "SHADOW-HD"}
