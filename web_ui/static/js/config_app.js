@@ -1442,7 +1442,7 @@ const trackerNameMap = {
   SAMARITANO: "Samaritano",
   SEEDCORE: "SeedCore",
   SEEDPOOL: "seedpool",
-  SHADOW: "Shadow",
+  "SHADOW-HD": "Shadow-HD",
   SHAREISLAND: "ShareIsland",
   SIMURG: "Simurg",
   SKIPTHECOMMERCIALS: "SkipTheCommercials",
@@ -1465,6 +1465,15 @@ const trackerNameMap = {
   ZENITH: "Zenith",
   ZMPT: "ZmPT",
   "1PTBA": "1PTBA",
+};
+
+const normalizeTrackers = (value) => {
+  const names = String(value || "")
+    .split(",")
+    .map((item) => item.trim().toUpperCase())
+    .filter(Boolean)
+    .map((name) => (name === "SHADOW" ? "SHADOW-HD" : name));
+  return [...new Set(names)];
 };
 
 const getTrackerDisplayName = (acronym) => {
@@ -2732,11 +2741,6 @@ function ConfigLeafEditor({
   }, [item.value]);
 
   // Helpers and hooks for `default_trackers` (must run unconditionally to obey Rules of Hooks)
-  const normalizeTrackers = (value) =>
-    String(value || "")
-      .split(",")
-      .map((t) => t.trim().toUpperCase())
-      .filter(Boolean);
 
   const [selected, setSelected] = useState(
     () => new Set(normalizeTrackers(item.value)),
@@ -6344,11 +6348,6 @@ function TrackerManager({
         .set(String(update.path[2]), update.value);
     }
   }
-  const normalizeTrackers = (value) =>
-    String(value || "")
-      .split(",")
-      .map((tracker) => tracker.trim().toUpperCase())
-      .filter(Boolean);
   const originalDefaults = normalizeTrackers(defaultTrackersItem.value);
   const originalDefaultSet = new Set(originalDefaults);
   const originalDefaultValue = defaultTrackersItem.value;
@@ -12217,11 +12216,6 @@ function ConfigApp() {
         );
       }
       if (path[0] === "TRACKERS" && key === "default_trackers") {
-        const normalizeTrackers = (value) =>
-          String(value || "")
-            .split(",")
-            .map((tracker) => tracker.trim().toUpperCase())
-            .filter(Boolean);
         const originalTrackers = normalizeTrackers(update.originalValue);
         const nextTrackers = normalizeTrackers(update.value);
         const originalSet = new Set(originalTrackers);
