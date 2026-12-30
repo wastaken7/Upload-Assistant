@@ -44,7 +44,7 @@ class PathAwareEncoder(json.JSONEncoder):
 # leading slash and a second segment in that case. Query-only relative
 # requests are handled by _PRIVATE_QUERY so their parameter names survive.
 _PATH_SEGMENT = r"""[^/\s"'<>?#\[\]`|]+"""
-_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp)://(?:[^/\s"<>?#\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
+_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp|wss?)://(?:[^/\s"<>?#\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
 _RELATIVE = r"""(?:^|(?<=[\s"'<>(){}\[\],;:=`|*]))""" rf"(?=/{_PATH_SEGMENT}/)"
 # A period or Markdown emphasis can close a sentence or wrapper, but
 # cannot split a filename or identifier such as announce.py or announce_url.
@@ -126,6 +126,11 @@ def _redact_urls(text: str, placeholder: str) -> str:
                     end -= len(suffix)
             return "".join(_PRIVATE_QUERY.sub(lambda item: item[1] + placeholder, part) for part in (span[:end], span[end:]))
 
+        # Isolate quoted JSON fields before scanning whitespace spans. Escaped
+        # quotes inside a value must not end a credential prematurely.
+        if '"' in text and ":" in text:
+            fields = re.split(r'([{,]\s*"(?:[^"\\]|\\.)*"\s*:\s*")((?:[^"\\]|\\.)*)(")', text)
+            return "".join(re.sub(r"\S+", redact_span, part) for part in fields)
         text = re.sub(r"\S+", redact_span, text)
     return text
 

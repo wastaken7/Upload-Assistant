@@ -2077,6 +2077,17 @@ def test_query_preserves_wrappers(wrapper):
     assert redact_announces(wrapper.format(url + "abc")) == wrapper.format(url + "[REDACTED]")
 
 
+@pytest.mark.parametrize("scheme", ["ws", "wss"])
+def test_websocket_announce_redaction(scheme):
+    origin = f"{scheme}://tracker.example"
+    assert redact_announces(f"{origin}/syntheticPrivateMarker/announce") == f"{origin}/[REDACTED]"
+
+
+def test_query_preserves_adjacent_json_fields():
+    message = r'{"url":"https://tracker.example/details?token=ab\"cd","name":"keep","other":"/details?key=xyz"}'
+    assert redact_announces(message) == '{"url":"https://tracker.example/details?token=[REDACTED]","name":"keep","other":"/details?key=[REDACTED]"}'
+
+
 def test_query_many_parameters_and_multiple_spans():
     query = "&".join(["token=x"] * 2000)
     expected = "&".join(["token=[REDACTED]"] * 2000)
