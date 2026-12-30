@@ -266,3 +266,22 @@ def test_sync_preserves_legacy_pesto_obfuscation(tmp_path: Path, usenet: dict) -
     assert result.added_paths == ("USENET.enabled",)
     assert _literal_config(config_path)["USENET"] == {**usenet, "enabled": False}
     assert not sync_user_config(config_path, example_path).changed
+
+
+@pytest.mark.parametrize("existing", [None, {}, {"api_key": "new", "anon": False}])
+def test_shadow_transition(tmp_path: Path, existing: dict | None) -> None:
+    from src.meta import Meta
+
+    old = {"anon": True, "api_key": "old", "announce_url": "private"}
+    trackers = {"default_trackers": "SHADOW", "SHADOW": old}
+    if existing is not None:
+        trackers["SHADOW-HD"] = existing
+    user, example = tmp_path / "config.py", tmp_path / "example.py"
+    user.write_text(f"config = {{'TRACKERS': {trackers!r}}}", encoding="utf-8")
+    example.write_text("config = {'TRACKERS': {}}", encoding="utf-8")
+    sync_user_config(user, example)
+    current = _literal_config(user)["TRACKERS"]
+    assert Meta.canonical_tracker_name(current["default_trackers"]) == "SHADOW-HD"
+    assert current["SHADOW"] == old
+    assert current["SHADOW-HD"] == (existing if existing is not None else {"anon": True, "api_key": "", "announce_url": ""})
+    assert not sync_user_config(user, example).changed

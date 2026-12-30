@@ -21,7 +21,7 @@ class Shadow(UNIT3D):
     search_url = f"{base_url}/api/torrents/filter"
     upload_url = f"{base_url}/api/torrents/upload"
     torrent_url = f"{base_url}/torrents/"
-    tracker_urls = ("shadow-hd.org",)
+    tracker_urls = ("shadow-hd.org", "shadow.vip3ra.org")
     supported_categories = ("MOVIE", "TV", "BOOK", "GAME", "MUSIC", "XXX")
 
     category_choices: ClassVar[dict[str, tuple[str, ...]]] = {

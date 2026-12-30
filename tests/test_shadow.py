@@ -214,3 +214,13 @@ def test_shadow_dupe_search_covers_both_tv_categories_without_tmdb(shadow: Shado
     monkeypatch.setattr(shadow, "observe_api_key_expiry", lambda *_: None)
     meta = Meta(category="TV", title="Fictional Show", season="S01", tmdb=0, type="WEBDL", resolution="1080p")
     assert asyncio.run(shadow.search_existing(meta)) == []
+
+
+def test_shadow_domain(shadow: Shadow) -> None:
+    assert shadow.tracker == "SHADOW-HD"
+    assert shadow.tracker_urls == ("shadow-hd.org", "shadow.vip3ra.org")
+    assert shadow.base_url == "https://shadow-hd.org"
+    assert shadow.id_url == "https://shadow-hd.org/api/torrents/"
+    assert shadow.search_url == "https://shadow-hd.org/api/torrents/filter"
+    assert shadow.upload_url == "https://shadow-hd.org/api/torrents/upload"
+    assert shadow.torrent_url == "https://shadow-hd.org/torrents/"

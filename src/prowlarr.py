@@ -33,6 +33,8 @@ class ProwlarrCredentialReport:
 
 
 _DEFINITION_ALIASES = {
+    "SHADOW": "SHADOW-HD",
+    "SHADOWHD": "SHADOW-HD",
     "1PTBAR": "1PTBA",
     "HDSPACECOOKIE": "HDSPACE",
     "HHD": "HOMIEHELPDESK",
@@ -114,6 +116,8 @@ def resolve_prowlarr_credentials(indexers: object, supported_trackers: set[str])
         raw_cookie = field_values.get("cookie")
         masked_count += sum(isinstance(value, str) and bool(_MASKED_VALUE.fullmatch(value.strip())) for value in (raw_api_key, raw_cookie))
         tracker = _definition_tracker(field_values.get("definitionFile"), supported)
+        if tracker == "SHADOW-HD" and str(field_values.get("baseUrl") or "").lower().rstrip("/") != "https://shadow-hd.org":
+            tracker = None
         if tracker is None:
             unsupported_count += 1
             continue

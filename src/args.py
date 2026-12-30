@@ -385,6 +385,10 @@ def tracker_cli_aliases(config: Mapping[str, Any]) -> dict[str, str]:
             continue
         options_map: Mapping[str, object] = cast(Mapping[str, object], options)
         canonical = str(raw_name).upper()
+        if canonical == "SHADOW":
+            if "SHADOW-HD" in trackers_map:
+                continue
+            canonical = "SHADOW-HD"
         alias_value = options_map.get("cli_alias")
         if not isinstance(alias_value, str) or not alias_value.strip():
             continue
