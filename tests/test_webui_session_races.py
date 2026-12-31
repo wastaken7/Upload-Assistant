@@ -267,6 +267,50 @@ def test_pump_reads_output_written_after_the_process_exited(isolated_sessions):
     assert state["exit_code"] == process.returncode
 
 
+@pytest.mark.usefixtures("isolated_sessions")
+def test_large_dupe_event_reaches_the_next_prompt_without_rescanning_prefixes(monkeypatch):
+    state = _registered_state("tab", "/media/Fictional Item")
+    process = ExitedProcess()
+    prefix = webui_processes.event_prefix(webui_processes._GUI_EVENT_NONCE)
+    event = {"kind": "dupes", "tracker": "TEST", "entries": [{"name": f"Fictional.Episode.{i:03}"} for i in range(500)]}
+    question = "Continue? (y/N)\n"
+    process.stdout.feed(f"\n{prefix}{json.dumps(event)}\n{question}")
+    process.stdout.end()
+
+    # Count the work instead of relying on wall-clock timing in CI.
+    scanned: list[int] = []
+
+    def classify(chunk: str, previous_type: str | None = None) -> str | None:
+        scanned.append(len(chunk))
+        return webui_processes._subprocess_prompt_type(chunk, previous_type)
+
+    monkeypatch.setattr(webui_sessions, "_subprocess_prompt_type", classify)
+    _pump_with_timeout(state, process)
+
+    events = [json.loads(payload) for _, payload in webui_sessions._session_events(state)]
+    assert [item["type"] for item in events] == ["gui", "prompt_state", "html", "exit"]
+    assert events[0]["data"] == event
+    assert events[1]["awaiting"] and events[1]["input_type"] == "yes_no"
+    assert "Continue?" in events[2]["data"]
+    assert sum(scanned) <= len(question) + 1
+
+
+@pytest.mark.usefixtures("isolated_sessions")
+def test_terminal_output_keeps_chunk_boundaries_and_unterminated_tails(monkeypatch):
+    state = _registered_state("tab", "/media/Fictional Item")
+    process = ExitedProcess()
+    monkeypatch.setattr(webui_sessions, "_subprocess_html_fragment", lambda text: text)
+    process.stdout.feed("a" * 512 + "\n" + "b" * 514 + "\ntail")
+    process.stdout.end()
+    process.stderr = io.StringIO("diagnostic\nlast error")
+    _pump_with_timeout(state, process)
+
+    events = [json.loads(payload) for _, payload in webui_sessions._session_events(state)]
+    assert [item["data"] for item in events if item.get("origin") == "stdout"] == ["a" * 512 + "\n", "b" * 513, "b\n", "tail"]
+    assert [item["data"] for item in events if item.get("origin") == "stderr"] == ["diagnostic\n", "last error"]
+    assert events[-1]["type"] == "exit"
+
+
 def test_pump_stops_waiting_when_a_descendant_holds_the_pipe_open(isolated_sessions, monkeypatch):
     monkeypatch.setattr(webui_sessions, "READER_DRAIN_GRACE_SECONDS", 0.2)
     state = _registered_state("tab", "/media/Fictional Item")
