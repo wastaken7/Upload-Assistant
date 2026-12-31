@@ -32,7 +32,7 @@ Alerts never affect an upload: they are sent in the background with a short time
     },
 ```
 
-In the WebUI settings, the same options are grouped under **NOTIFICATIONS** in the default settings. Webhook URLs, tokens and keys are hidden there once saved.
+In the WebUI, the same options are under **Configuration → Notifications**. Webhook URLs, tokens and keys are hidden there once saved.
 
 You can enable several services at once; each alert goes to all of them.
 

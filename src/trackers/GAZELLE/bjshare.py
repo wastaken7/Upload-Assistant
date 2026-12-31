@@ -1361,6 +1361,44 @@ class BJShare:
         logger.info(f"{self.tracker}: Skipping {upload_audio} upload because a {existing} version already exists.")
         return False
 
+    async def _session_expired(self, meta: Meta, response: httpx.Response) -> bool:
+        """Report a login page, so it is not read as a search without results."""
+        if "login.php" not in str(response.url) and "login.php" not in response.text:
+            return False
+        await self.cookie_validator.handle_validation_failure(meta, self.tracker, response.text)
+        meta.skipping = f"{self.tracker}"
+        return True
+
+    async def _skip_empty_group(self, meta: Meta, response: httpx.Response, search_url: str, title: str) -> httpx.Response | None:
+        """Return the group that holds the releases when the ID search opened one without any.
+
+        The site can have two groups with the same IMDb ID, and the ID search may open the empty one.
+        The title search lists the other one; only results that link to the same IMDb ID are trusted.
+        ``None`` means that the session expired and the tracker is skipped.
+        """
+        details = BeautifulSoup(response.text, "html.parser").find("div", class_="main_column")
+        if not isinstance(details, Tag) or details.find("tr", id=re.compile(r"^torrent\d+$")):
+            return response
+
+        results = await self.session.get(search_url, params={"searchstr": title}, follow_redirects=True)
+        results.raise_for_status()
+        if await self._session_expired(meta, results):
+            return None
+        table = BeautifulSoup(results.text, "html.parser").find("table", id="torrent_table")
+        if not isinstance(table, Tag):
+            return response
+
+        for row in table.find_all("tr", class_="torrent"):
+            if not row.find("a", href=re.compile(rf"imdb\.com/title/{re.escape(meta.imdb_tt)}(?!\d)")):
+                continue
+            link = row.find("a", href=re.compile(r"torrentid=\d+"))
+            group = re.search(r"[?&]id=(\d+)", str(link.get("href", ""))) if isinstance(link, Tag) else None
+            if group:
+                other = await self.session.get(search_url, params={"id": group.group(1)}, follow_redirects=True)
+                other.raise_for_status()
+                return None if await self._session_expired(meta, other) else other
+        return response
+
     async def search_existing(self, meta: Meta) -> list[dict[str, str | list[str] | bool]]:
         dupes: list[dict[str, str | list[str] | bool]] = []
         category = meta.category
@@ -1426,9 +1464,7 @@ class BJShare:
         for query_params in search_params:
             candidate = await self.session.get(search_url, params=query_params, follow_redirects=True)
             candidate.raise_for_status()
-            if "login.php" in str(candidate.url) or "login.php" in candidate.text:
-                await self.cookie_validator.handle_validation_failure(meta, self.tracker, candidate.text)
-                meta.skipping = f"{self.tracker}"
+            if await self._session_expired(meta, candidate):
                 return dupes
 
             auth_match = re.search(r"logout\.php\?auth=([a-f0-9]+)", candidate.text)
@@ -1447,6 +1483,11 @@ class BJShare:
         response = response or fallback_response
         if response is None:
             return dupes
+
+        if category in ("TV", "MOVIE") and meta.imdb_tt and title:
+            response = await self._skip_empty_group(meta, response, search_url, title)
+            if response is None:
+                return dupes
 
         soup = BeautifulSoup(response.text, "html.parser")
 

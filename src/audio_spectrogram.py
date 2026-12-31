@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,11 +20,34 @@ from src.temp_paths import spectrograms_dir
 from src.webui_progress import complete_progress, publish_progress
 
 DURATION_LIMIT = 600
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 AUDIOBOOK_EXTENSIONS = {".aac", ".aax", ".flac", ".m4a", ".m4b", ".mp3", ".ogg", ".opus", ".wav", ".wma"}
-SPECTRUM_SIZE = "1920x1080"
-MAX_SEPARATE_CHANNELS = 2
+SPECTRUM_WIDTH = 1920
+SPECTRUM_HEIGHT = 1080
+SURROUND_PANEL_HEIGHT = 240
 HEADER_HEIGHT = 100
+# Channel order of the FFmpeg layouts found in releases. Other layouts get numbered labels.
+CHANNEL_LAYOUTS = {
+    "stereo": "FL FR",
+    "2.1": "FL FR LFE",
+    "3.0": "FL FR FC",
+    "3.0(back)": "FL FR BC",
+    "3.1": "FL FR FC LFE",
+    "4.0": "FL FR FC BC",
+    "quad": "FL FR BL BR",
+    "quad(side)": "FL FR SL SR",
+    "4.1": "FL FR FC LFE BC",
+    "5.0": "FL FR FC BL BR",
+    "5.0(side)": "FL FR FC SL SR",
+    "5.1": "FL FR FC LFE BL BR",
+    "5.1(side)": "FL FR FC LFE SL SR",
+    "6.1": "FL FR FC LFE BC SL SR",
+    "6.1(back)": "FL FR FC LFE BL BR BC",
+    "7.0": "FL FR FC BL BR SL SR",
+    "7.1": "FL FR FC LFE BL BR SL SR",
+    "7.1(wide)": "FL FR FC LFE BL BR FLC FRC",
+    "7.1(wide-side)": "FL FR FC LFE FLC FRC SL SR",
+}
 
 
 def prompt_audio_stream_positions(labels: Iterable[str] = ()) -> str:
@@ -45,7 +69,7 @@ def get_audio_streams(file_path: str | Path) -> list[dict[str, Any]]:
         "-v",
         "error",
         "-show_entries",
-        "stream=index,channels:stream_tags=language,title",
+        "stream=index,channels,channel_layout:stream_tags=language,title",
         "-select_streams",
         "a",
         "-of",
@@ -138,14 +162,26 @@ def _load_cached_images(cache_path: Path, fingerprint: str) -> list[Any]:
     return []
 
 
+def _spectrum_height(channels: int) -> int:
+    """Grow the plot with the channel count so surround panels stay legible."""
+    return max(SPECTRUM_HEIGHT, channels * SURROUND_PANEL_HEIGHT)
+
+
 def build_spectrogram_filter(stream_index: int, channels: int) -> str:
-    """Plot stereo/mono channels separately; downmix surround so the panels stay legible."""
-    downmix = "aformat=channel_layouts=mono," if channels > MAX_SEPARATE_CHANNELS else ""
-    return f"[0:{stream_index}]{downmix}showspectrumpic=s={SPECTRUM_SIZE}:mode=separate:legend=1[spectrum]"
+    """Plot every channel in its own panel."""
+    return f"[0:{stream_index}]showspectrumpic=s={SPECTRUM_WIDTH}x{_spectrum_height(channels)}:mode=separate:legend=1[spectrum]"
 
 
-def _add_header(image_path: Path, title: str, subtitle: str) -> None:
-    """Add a title band above the FFmpeg plot so each image identifies its source."""
+def get_channel_names(channels: int, channel_layout: str) -> list[str]:
+    """Return one label per channel in stream order; mono needs none."""
+    if channels < 2:
+        return []
+    names = CHANNEL_LAYOUTS.get(channel_layout, "").split()
+    return names if len(names) == channels else [f"CH {number}" for number in range(1, channels + 1)]
+
+
+def _add_header(image_path: Path, title: str, subtitle: str, channel_names: list[str]) -> None:
+    """Add a title band above the FFmpeg plot and name each channel panel."""
     from PIL import Image, ImageDraw, ImageFont
 
     with Image.open(image_path) as spectrum:
@@ -156,6 +192,15 @@ def _add_header(image_path: Path, title: str, subtitle: str) -> None:
     center = canvas.width // 2
     draw.text((center, 18), title, font=ImageFont.load_default(size=34), fill="white", anchor="mt")
     draw.text((center, 66), subtitle, font=ImageFont.load_default(size=20), fill=(200, 200, 200), anchor="mt")
+    if channel_names:
+        # FFmpeg centers the plot inside the legend margins and stacks channels from bottom to top.
+        plot_height = _spectrum_height(len(channel_names))
+        plot_left = (canvas.width - SPECTRUM_WIDTH) // 2
+        plot_top = HEADER_HEIGHT + (canvas.height - HEADER_HEIGHT - plot_height) // 2
+        panel_height = plot_height // len(channel_names)
+        label_font = ImageFont.load_default(size=24)
+        for panel, name in enumerate(reversed(channel_names)):
+            draw.text((plot_left + 10, plot_top + panel * panel_height + 8), name, font=label_font, fill="white", anchor="lt", stroke_width=2, stroke_fill="black")
     canvas.save(image_path)
 
 
@@ -173,6 +218,7 @@ def generate_spectrogram(
     duration: int,
     source_position: int,
     source_name: str,
+    channel_layout: str = "",
 ) -> Path:
     """Render one stream at its native sample rate so content above 24 kHz stays visible."""
     output_name = output_dir / f"spectrogram_source_{source_position:02d}_stream_{stream_index}.png"
@@ -205,10 +251,9 @@ def generate_spectrogram(
         raise RuntimeError(f"FFmpeg could not render audio stream {stream_index}: {detail}")
 
     display_label = stream_label if stream_label and stream_label != f"Stream_{stream_index}" else source_name
-    mix = "  |  downmixed to mono" if channels > MAX_SEPARATE_CHANNELS else ""
-    subtitle = f"File: {source_name}  |  Stream {stream_index}  |  {stream_lang}  |  First {duration}s{mix}"
+    subtitle = f"File: {source_name}  |  Stream {stream_index}  |  {stream_lang}  |  First {duration}s"
     try:
-        _add_header(output_name, display_label, subtitle)
+        _add_header(output_name, display_label, subtitle, get_channel_names(channels, channel_layout))
     except Exception as error:
         logger.warning(f"[yellow]Could not add a title to {output_name.name}: {error}[/yellow]")
     return output_name
@@ -306,25 +351,29 @@ async def process_audio_spectrograms(meta: Meta, config: dict[str, Any], uploads
     progress_id = f"audio-spectrogram-{meta.uuid}"
     publish_progress(progress_id, "Generating audio spectrograms", current=0, total=len(selected_jobs), detail="Preparing audio streams", group="spectrogram", unit="streams")
     completed_jobs = 0
+    # FFmpeg buffers the decoded audio of every channel, so surround streams render one at a time.
+    surround_lock = asyncio.Lock()
 
     async def _render_job(source_position: int, audio_path: Path, stream: dict[str, Any]) -> str | None:
         nonlocal completed_jobs
         tags = stream.get("tags", {})
         label = tags.get("title", f"Stream_{stream['index']}")
         language = tags.get("language", "und")
-        async with semaphore:
+        channels = int(stream.get("channels") or 0)
+        async with surround_lock if channels > 2 else nullcontext(), semaphore:
             try:
                 file_path = await asyncio.to_thread(
                     generate_spectrogram,
                     int(stream["index"]),
                     label,
                     language,
-                    int(stream.get("channels") or 0),
+                    channels,
                     audio_path,
                     output_dir,
                     duration,
                     source_position,
                     audio_path.stem,
+                    str(stream.get("channel_layout") or ""),
                 )
             except RuntimeError as error:
                 logger.error(f"[red]{error}[/red]")

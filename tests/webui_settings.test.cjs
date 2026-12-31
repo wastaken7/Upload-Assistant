@@ -33,6 +33,31 @@ function load(context, names) {
   }
 }
 
+test("Notifications have their own page instead of falling into Other", () => {
+  const context = vm.createContext({});
+  load(context, [
+    "DEFAULT_WORKFLOW_GROUPS",
+    "normalizeConfigHeading",
+    "getDefaultItemGroupId",
+    "getDefaultNavigationGroups",
+  ]);
+  context.section = {
+    section: "DEFAULT",
+    items: [
+      { key: "POST-UPLOAD", subsection: true },
+      { key: "NOTIFICATIONS", subsection: true },
+    ],
+  };
+  const groups = vm.runInContext(
+    "getDefaultNavigationGroups(section)",
+    context,
+  );
+  assert.deepEqual(
+    Array.from(groups, (group) => group.label),
+    ["Upload Workflow", "Notifications"],
+  );
+});
+
 test("WebUI settings belong to General without adding a sidebar page", () => {
   const context = vm.createContext({});
   load(context, [
