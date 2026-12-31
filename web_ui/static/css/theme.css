@@ -4199,6 +4199,17 @@ html[data-ua-shape="square"] .ua-appearance-segment {
   font-weight: 600;
 }
 
+.ua-config-search-result-label {
+  color: var(--ua-config-text);
+}
+
+[data-config-path][data-search-highlight="true"],
+[data-config-path] > [data-search-highlight="true"] {
+  border-radius: 0.5rem;
+  outline: 2px solid var(--ua-copper-bright);
+  outline-offset: 6px;
+}
+
 .ua-config-nav-indicator {
   background: transparent;
   border-radius: 999px;
