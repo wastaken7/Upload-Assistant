@@ -264,6 +264,8 @@ Configuration is arranged by task rather than mirroring the raw Python dictionar
 | Administration | Security               | Two-factor authentication and API tokens.                                                  |
 | Administration | Access Log             | IP controls, logging level, and recent access activity.                                    |
 
+Use **Search settings** at the top of the sidebar to find a setting without knowing its page. It matches names, configuration keys, page names, help text, and common synonyms, so `hardlink` finds **Linking**. Results replace the page list while you search. Select one, or press Enter for the first, to open its page and highlight the setting; press Escape to clear the search. All supported trackers are listed by name, but individual tracker fields are searchable only for configured trackers. Add the tracker's name to find fields that override a global setting, for example `aither signature`. The search never looks at configured values.
+
 Hover or focus an information icon beside a setting to read its description. The [configuration reference](example-config.md) remains the authoritative detailed reference for defaults and implementation notes.
 
 Under **Configuration → General → WebUI Settings**, **Keep Uploads on Disconnect** controls whether uploads continue after their browser closes, reloads, or loses its connection. **Unattended Prompt Timeout (minutes)** limits how long an upload may wait at an unanswered prompt while no browser is connected; the default is 60 minutes, and `0` waits indefinitely. Saved changes apply to newly started uploads.
