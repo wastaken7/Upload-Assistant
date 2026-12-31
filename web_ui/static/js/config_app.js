@@ -10188,6 +10188,27 @@ const buildConfigSearchEntries = (sections, torrentClients, trackerCatalog) => {
             }
           : {},
       );
+      if (item.key !== "metadata_cache_services") continue;
+      const servicesPath = `DEFAULT/${item.key}`;
+      for (const service of item.children || []) {
+        const serviceLabel =
+          METADATA_CACHE_SERVICE_LABELS[String(service.key).toLowerCase()] ||
+          formatDisplayLabel(service.key);
+        for (const field of service.children || []) {
+          // Every service repeats these fields, so they require its name.
+          const isRepeated = ["enabled", "ttl_hours"].includes(field.key);
+          addField(
+            field,
+            ["DEFAULT", item.key, service.key],
+            [breadcrumb[0], "Service Cache Overrides", serviceLabel],
+            { ...target, expand: servicesPath, paths: [servicesPath] },
+            {
+              keywords: [service.key],
+              scope: isRepeated ? `${serviceLabel} ${service.key}` : "",
+            },
+          );
+        }
+      }
     }
   }
   for (const item of sectionByName.get("IMAGES")?.items || []) {
@@ -10299,7 +10320,11 @@ const buildConfigSearchEntries = (sections, torrentClients, trackerCatalog) => {
           ["TRACKERS", item.key],
           ["Configured Trackers", label],
           target,
-          repeatsDefault ? { scope: `${label} ${name}` } : {},
+          {
+            // The code can differ from the name, such as MTEAM and M-Team.
+            keywords: [name],
+            scope: repeatsDefault ? `${label} ${name}` : "",
+          },
         );
       }
     }

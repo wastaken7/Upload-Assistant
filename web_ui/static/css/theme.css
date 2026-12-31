@@ -4203,12 +4203,6 @@ html[data-ua-shape="square"] .ua-appearance-segment {
   color: var(--ua-config-text);
 }
 
-/* Search results take focus for screen readers; only the highlight is shown. */
-[data-config-path][tabindex="-1"]:focus:not([data-search-highlight]),
-[data-config-path] > [tabindex="-1"]:focus:not([data-search-highlight]) {
-  outline: none;
-}
-
 [data-config-path][data-search-highlight="true"],
 [data-config-path] > [data-search-highlight="true"] {
   border-radius: 0.5rem;

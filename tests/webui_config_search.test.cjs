@@ -119,6 +119,17 @@ test("the page index covers its settings and leaves values out", () => {
               item("sonarr_url_1"),
               item("sonarr_url_2", { source: "example" }),
             ]),
+            heading("METADATA CACHING", [
+              {
+                key: "metadata_cache_services",
+                children: [
+                  {
+                    key: "tmdb",
+                    children: [item("ttl_hours"), item("localized_ttl_hours")],
+                  },
+                ],
+              },
+            ]),
             heading("TRACKER CHECKS AND UPLOAD", [
               item("slot_rules"),
               item("upload_order"),
@@ -130,6 +141,11 @@ test("the page index covers its settings and leaves values out", () => {
           items: [
             item("default_trackers"),
             { key: "AITHER", source: "config", children: [item("api_key")] },
+            {
+              key: "MTEAM",
+              source: "config",
+              children: [item("custom_signature")],
+            },
             { key: "BLUTOPIA", source: "example", children: [item("api_key")] },
           ],
         },
@@ -149,6 +165,7 @@ test("the page index covers its settings and leaves values out", () => {
       {
         trackers: [
           { name: "AITHER", display_name: "Aither", configured: true },
+          { name: "MTEAM", display_name: "M-Team", configured: true },
           { name: "BLUTOPIA", display_name: "Blutopia", configured: false },
         ],
       },
@@ -158,6 +175,9 @@ test("the page index covers its settings and leaves values out", () => {
   const ids = [...byId.keys()].filter((id) => !id.startsWith("page:"));
   assert.deepEqual(ids.sort(), [
     "DEFAULT/default_torrent_client",
+    "DEFAULT/metadata_cache_services",
+    "DEFAULT/metadata_cache_services/tmdb/localized_ttl_hours",
+    "DEFAULT/metadata_cache_services/tmdb/ttl_hours",
     "DEFAULT/slot_rules",
     "DEFAULT/sonarr_url_1",
     "DEFAULT/upload_order",
@@ -165,6 +185,8 @@ test("the page index covers its settings and leaves values out", () => {
     "TRACKERS/AITHER",
     "TRACKERS/AITHER/api_key",
     "TRACKERS/BLUTOPIA",
+    "TRACKERS/MTEAM",
+    "TRACKERS/MTEAM/custom_signature",
     "USENET/host",
   ]);
   assert.equal(byId.size, entries.length);
@@ -178,6 +200,16 @@ test("the page index covers its settings and leaves values out", () => {
   );
   assert.equal(byId.get("TRACKERS/BLUTOPIA").target.subTab, "available");
   assert.equal(find(entries, "2fa")[0], "page:security/");
+  for (const query of ["MTEAM signature", "M-Team signature"])
+    assert.deepEqual(find(entries, query), ["TRACKERS/MTEAM/custom_signature"]);
+  const cacheField = "DEFAULT/metadata_cache_services/tmdb/localized_ttl_hours";
+  assert.deepEqual(find(entries, "localized"), [cacheField]);
+  assert.deepEqual(find(entries, "lifetime hours"), [cacheField]);
+  assert.equal(find(entries, "tmdb lifetime hours").length, 2);
+  assert.equal(
+    byId.get(cacheField).target.expand,
+    "DEFAULT/metadata_cache_services",
+  );
   assert.ok(find(entries, "qbittorrent").includes("page:torrent_clients/"));
   assert.ok(!JSON.stringify(entries).includes(secret));
 });
