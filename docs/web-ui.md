@@ -257,6 +257,7 @@ Configuration is arranged by task rather than mirroring the raw Python dictionar
 | Settings       | Description Formatting | General descriptions, packs, headers, Blu-ray details, spectrograms, and HDR plots.        |
 | Settings       | Upload Workflow        | Tracker search/import, tracker checks, torrent creation, upload, and post-upload behavior. |
 | Settings       | Usenet Uploads         | Usenet-specific services and upload configuration.                                         |
+| Settings       | Notifications          | Discord, Telegram, ntfy, and Pushover alerts.                                              |
 | Trackers       | Default Trackers       | The trackers selected by default for uploads.                                              |
 | Trackers       | Configured Trackers    | Existing tracker credentials and overrides.                                                |
 | Trackers       | Available Trackers     | Templates for adding supported trackers.                                                   |
