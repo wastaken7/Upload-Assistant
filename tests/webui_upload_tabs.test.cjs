@@ -11,8 +11,11 @@ const source = fs.readFileSync(
 );
 const ast = babel.parseSync(source, { parserOpts: { plugins: ["jsx"] } });
 const declarations = new Map();
+const effects = [];
 function walk(node) {
   if (!node || typeof node !== "object") return;
+  if (node.type === "CallExpression" && node.callee.name === "useEffect")
+    effects.push(node.arguments[0]);
   if (node.type === "VariableDeclarator" && node.id.type === "Identifier")
     declarations.set(node.id.name, node.init);
   for (const [key, value] of Object.entries(node)) {
@@ -104,6 +107,7 @@ function setup() {
     "scrollTabOutput",
     "applyProgressEvent",
     "applyRunGuiEvent",
+    "readSessionStream",
     "appendSystemMessage",
     "appendWelcomeMessage",
     "switchUploadTab",
@@ -136,6 +140,106 @@ function setup() {
 
 const statusOf = (context, id) =>
   context.uploadTabs.find((tab) => tab.id === id).status;
+
+test("only live preview events from the active tab's current stream wake the poll", async () => {
+  const context = setup();
+  const refreshed = [];
+  const runtime = context.getTabRuntime("tab-1");
+  runtime.run.sessionId = "first";
+  runtime.controller = new AbortController();
+  Object.assign(context, {
+    refreshPreviewRef: { current: (id) => refreshed.push(id) },
+    TextDecoder,
+    readSessionChunk: (reader) => reader.read(),
+  });
+  const send = (seq, controller = runtime.controller) =>
+    context.readSessionStream(
+      "tab-1",
+      new Response(
+        'data: {"type":"preview_changed"}\n' +
+          'data: {"type":"replay_done"}\n' +
+          `data: {"type":"preview_changed","seq":${seq}}\n`,
+      ),
+      controller,
+    );
+  context.addUploadTab();
+  await send(1);
+  context.switchUploadTab("tab-1");
+  await send(2, new AbortController());
+  await send(3);
+  await send(3);
+  assert.deepEqual(refreshed, ["first"]);
+});
+
+test("preview changes coalesce, discard stale results and keep the fallback timer", async () => {
+  const context = setup();
+  const timers = new Map();
+  const displayed = [];
+  const requests = [];
+  Object.assign(context, {
+    sessionId: "first",
+    isExecuting: true,
+    refreshPreviewRef: { current: null },
+    coverRequestRef: { current: 0 },
+    descriptionMediaRef: { current: "new" },
+    AbortController,
+    window: {
+      setTimeout: (fn, ms) => {
+        const id = Symbol();
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: (id) => timers.delete(id),
+    },
+    apiFetch: (url, { signal }) =>
+      url.includes("/execution_preview?")
+        ? new Promise((resolve) => requests.push({ signal, resolve }))
+        : Promise.resolve({ ok: false }),
+    setExecutionPreview: (media) => displayed.push(media?.media_id),
+  });
+  const load = declarations.get("loadExecutionPreview");
+  const effect = effects.find(
+    ({ start, end }) => start < load.start && end > load.end,
+  );
+  const cleanup = vm.runInContext(
+    `(${source.slice(effect.start, effect.end)})()`,
+    context,
+  );
+  const refresh = () => context.refreshPreviewRef.current("first");
+  const delays = () => [...timers.values()].map(({ ms }) => ms);
+  const runImmediate = () => {
+    assert.deepEqual(delays(), [0]);
+    const [{ fn }] = timers.values();
+    timers.clear();
+    fn();
+  };
+  const finish = async (id) => {
+    requests.at(-1).resolve({
+      ok: true,
+      json: async () => ({ success: true, media: { media_id: id } }),
+    });
+    await new Promise(setImmediate);
+  };
+  context.refreshPreviewRef.current("another-session");
+  assert.equal(requests[0].signal.aborted, false);
+  refresh();
+  refresh();
+  assert.equal(requests[0].signal.aborted, true);
+  await finish("stale");
+  assert.deepEqual(displayed, []);
+  runImmediate();
+  await finish("new");
+  assert.deepEqual(displayed, ["new"]);
+  assert.deepEqual(delays(), [2000]);
+  refresh();
+  refresh();
+  runImmediate();
+  cleanup();
+  await finish("after switching tabs");
+  assert.deepEqual(displayed, ["new"]);
+  assert.equal(context.refreshPreviewRef.current, null);
+  assert.deepEqual(delays(), []);
+});
 
 test("background tab output, progress and run state never touch the visible tab", () => {
   const context = setup();
