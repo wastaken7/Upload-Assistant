@@ -1,4 +1,4 @@
-from src.audio_spectrogram import build_spectrogram_filter, get_spectrogram_sources, prompt_audio_stream_positions, select_audio_streams
+from src.audio_spectrogram import build_spectrogram_filter, get_channel_names, get_spectrogram_sources, prompt_audio_stream_positions, select_audio_streams
 
 
 def test_prompt_audio_stream_positions_uses_cli_ui_and_defaults_to_all(monkeypatch):
@@ -53,8 +53,35 @@ def test_spectrogram_filter_keeps_stereo_channels_separate_without_resampling():
     assert "aresample" not in graph  # noqa: S101
 
 
-def test_spectrogram_filter_downmixes_surround_streams():
-    assert build_spectrogram_filter(1, 6).startswith("[0:1]aformat=channel_layouts=mono,showspectrumpic=")  # noqa: S101
+def test_spectrogram_filter_keeps_surround_channels_separate_in_a_taller_plot():
+    graph = build_spectrogram_filter(1, 6)
+
+    assert graph.startswith("[0:1]showspectrumpic=s=1920x1440:mode=separate")  # noqa: S101
+    assert "s=1920x1080:" in build_spectrogram_filter(1, 2)  # noqa: S101
+
+
+def test_get_channel_names_follows_the_layout_and_falls_back_to_numbers():
+    assert get_channel_names(6, "5.1(side)") == ["FL", "FR", "FC", "LFE", "SL", "SR"]  # noqa: S101
+    assert get_channel_names(3, "") == ["CH 1", "CH 2", "CH 3"]  # noqa: S101
+    assert get_channel_names(8, "5.1") == [f"CH {number}" for number in range(1, 9)]  # noqa: S101
+    assert get_channel_names(1, "mono") == []  # noqa: S101
+
+
+def test_add_header_labels_panels_from_bottom_to_top(tmp_path, monkeypatch):
+    from PIL import Image, ImageDraw
+
+    from src import audio_spectrogram
+
+    drawn: dict[str, tuple[int, int]] = {}
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda _self, xy, text, **_kwargs: drawn.update({text: xy}))
+    image_path = tmp_path / "spectrum.png"
+    Image.new("RGB", (2204, 1568)).save(image_path)
+
+    names = ["FL", "FR", "FC", "LFE", "SL", "SR"]
+    audio_spectrogram._add_header(image_path, "Title", "Subtitle", names)
+
+    # 100 px header + 64 px legend margin + 8 px padding, then one 240 px panel per channel.
+    assert [drawn[name] for name in reversed(names)] == [(152, 172 + 240 * panel) for panel in range(6)]  # noqa: S101
 
 
 def test_generate_spectrogram_uses_uncompressed_intermediate_png(tmp_path, monkeypatch):
@@ -73,7 +100,7 @@ def test_generate_spectrogram_uses_uncompressed_intermediate_png(tmp_path, monke
 
     monkeypatch.setattr(audio_spectrogram, "configured_binary", lambda _key: "ffmpeg")
     monkeypatch.setattr(audio_spectrogram.subprocess, "run", fake_run)
-    monkeypatch.setattr(audio_spectrogram, "_add_header", lambda _p, title, subtitle: header_calls.append((title, subtitle)))
+    monkeypatch.setattr(audio_spectrogram, "_add_header", lambda _p, title, subtitle, _names: header_calls.append((title, subtitle)))
 
     audio_file = tmp_path / "song.flac"
     audio_file.touch()
@@ -113,7 +140,7 @@ def test_process_audio_spectrograms_runs_parallel_bounded_and_preserves_order(tm
             active_probes -= 1
         return [{"index": 0, "channels": 2, "tags": {"language": "eng", "title": audio_spectrogram.Path(file_path).stem}}]
 
-    def fake_generate_spectrogram(stream_index, _label, _lang, _ch, _fp, output_dir, _dur, source_position, _name):
+    def fake_generate_spectrogram(stream_index, _label, _lang, _ch, _fp, output_dir, _dur, source_position, _name, _layout):
         nonlocal active_renders, max_renders
         with lock:
             active_renders += 1
@@ -150,3 +177,43 @@ def test_process_audio_spectrograms_runs_parallel_bounded_and_preserves_order(tm
     assert [audio_spectrogram.Path(p).name for p in generated] == expected  # noqa: S101
     assert 2 <= max_probes <= 2  # noqa: S101
     assert 2 <= max_renders <= 2  # noqa: S101
+
+
+def test_process_audio_spectrograms_renders_surround_streams_one_at_a_time(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    from src import audio_spectrogram
+    from src.meta import Meta
+
+    movie = tmp_path / "movie.mkv"
+    movie.write_bytes(b"mkv")
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    layouts: list[str] = []
+
+    def fake_generate_spectrogram(stream_index, _label, _lang, _ch, _fp, output_dir, _dur, _position, _name, layout):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+            layouts.append(layout)
+        time.sleep(0.03)
+        with lock:
+            active -= 1
+        return output_dir / f"{stream_index}.png"
+
+    streams = [{"index": index, "channels": 6, "channel_layout": "5.1(side)"} for index in range(1, 4)]
+    monkeypatch.setattr(audio_spectrogram, "get_audio_streams", lambda _path: streams)
+    monkeypatch.setattr(audio_spectrogram, "generate_spectrogram", fake_generate_spectrogram)
+    monkeypatch.setattr(audio_spectrogram, "_spectrogram_concurrency", lambda: 4)
+
+    meta = Meta(base_dir=str(tmp_path), uuid="spec-surround-test", category="MOVIE", filelist=[str(movie)], unattended=True)
+    config = {"DEFAULT": {"process_all_audio_spectrogram": True}}
+    generated = asyncio.run(audio_spectrogram.process_audio_spectrograms(meta, config))
+
+    assert [audio_spectrogram.Path(path).name for path in generated] == ["1.png", "2.png", "3.png"]  # noqa: S101
+    assert max_active == 1  # noqa: S101
+    assert layouts == ["5.1(side)"] * 3  # noqa: S101
