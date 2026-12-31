@@ -108,6 +108,42 @@ def test_66_overrides_use_one_rate_limit_slot_and_one_file_write(batch_config, m
     assert config_path.read_bytes() == before
 
 
+@pytest.mark.parametrize("bulk_override", [False, True])
+def test_batch_formats_the_config_once(batch_config, monkeypatch, bulk_override):
+    _, _, keys, _ = batch_config
+    format_tree = webui_config_store._format_config_tree
+    renders = 0
+
+    def count_renders(tree):
+        nonlocal renders
+        renders += 1
+        return format_tree(tree)
+
+    monkeypatch.setattr(webui_config_store, "_format_config_tree", count_renders)
+    if bulk_override:
+        response = server.app.test_client().post("/api/config_set_tracker_overrides", json={"tracker": "AITHER", "enabled": False})
+        assert response.status_code == 200
+        assert response.get_json()["keys"] == list(keys)
+    else:
+        updates = [{"path": ["TRACKERS", "AITHER", key], "value": None} for key in keys]
+        assert post_updates(updates)[1] == 200
+    assert renders == 1
+
+
+def test_staged_subsection_and_repeated_edits_keep_independent_snapshots(batch_config):
+    config_path, _, _, records = batch_config
+    config_path.write_text("config: dict = {'CUSTOM': '日本語', 'TRACKERS': {}}\n", encoding="utf-8")
+    parent = ["TRACKERS", "AITHER"]
+    key = [*parent, "api_key"]
+    result, status = post_updates([{"path": parent, "value": {}}, {"path": key, "value": "first"}, {"path": key, "value": "second"}])
+
+    assert status == 200
+    assert result["values"] == [{"api_key": ""}, webui_config_store.REDACTED_PLACEHOLDER, webui_config_store.REDACTED_PLACEHOLDER]
+    assert [record[2:4] for record in records] == [(None, {"api_key": ""}), ("", "first"), ("first", "second")]
+    assert webui_config_store._load_config_from_file(config_path) == {"CUSTOM": "日本語", "TRACKERS": {"AITHER": {"api_key": "second"}}}
+    assert "config: dict = {" in config_path.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "invalid",
     [
