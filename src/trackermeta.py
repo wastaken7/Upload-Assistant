@@ -2,7 +2,7 @@
 import asyncio
 import io
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
@@ -92,6 +92,24 @@ async def prompt_user_for_confirmation(message: str, meta: Meta | None = None) -
             return cli_ui.ask_yes_no(message, default=True)
     except EOFError:
         sys.exit(1)
+
+
+async def _collect_valid_images(
+    images: Sequence[ImageDict],
+    limit: int,
+    check: Callable[[ImageDict], Awaitable[ImageDict | None]],
+) -> list[ImageDict]:
+    """Keep source order and start at most one check per remaining slot."""
+    selected: list[ImageDict] = []
+    offset = 0
+    while offset < len(images) and len(selected) < limit:
+        # Preserve the two-request concurrency limit. A failed check frees
+        # its slot for the next candidate, even in the last partial batch.
+        batch = images[offset : offset + min(2, limit - len(selected))]
+        results = await asyncio.gather(*(check(image) for image in batch))
+        selected.extend(image for image in results if image is not None)
+        offset += len(batch)
+    return selected
 
 
 async def check_images_concurrently(imagelist: Sequence[ImageDict], meta: Meta) -> list[ImageDict]:
@@ -210,27 +228,11 @@ async def check_images_concurrently(imagelist: Sequence[ImageDict], meta: Meta) 
             logger.error(f"[red]Error checking image: {img_url} - {e}")
             return None
 
-    # Run image verification concurrently but with a limit to prevent too many simultaneous connections
-    semaphore = asyncio.Semaphore(2)  # Limit concurrent requests to 2
-
-    async def bounded_check(image_dict: ImageDict) -> ImageDict | None:
-        async with semaphore:
-            return await check_and_collect(image_dict)
-
-    tasks = [bounded_check(image_dict) for image_dict in unique_images]
-
     try:
-        results = await asyncio.gather(*tasks, return_exceptions=False)
+        return await _collect_valid_images(unique_images, expected_images, check_and_collect)
     except Exception as e:
         logger.error(f"[red]Error during image processing: {e}")
-        results = []
-
-    # Collect valid images and limit to amount set in config
-    valid_images = [image for image in results if image is not None]
-    if expected_images < len(valid_images):
-        valid_images = valid_images[:expected_images]
-
-    return valid_images
+        return []
 
 
 async def check_image_link(url: str, timeout: httpx.Timeout | None = None) -> bool:  # noqa: ASYNC109
