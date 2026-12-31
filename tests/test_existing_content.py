@@ -3,7 +3,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -288,6 +288,40 @@ async def test_added_torrent_state_warns_about_missing_files(states: list[str], 
 
     messages = [str(call.args[0]) for call in log.info.call_args_list]
     assert any(f"'{states[-1]}'" in message and "/seed/" in message for message in messages) is warned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [False, True], ids=["direct", "qui"])
+@pytest.mark.parametrize(
+    ("states", "delays", "added"),
+    [
+        (["stalledUP", "stalledUP"], [], True),
+        (["absent", "checkingResumeData", "checkingResumeData", "stalledUP"], [0.05, 0.05], True),
+        (["failed", "stalledUP", "stalledUP"], [1], True),
+        (["absent"] * 31, [0.05, 0.95] + [1] * 28, False),
+        (["failed"] * 30, [1] * 29, False),
+        (["stalledUP"] + ["checkingUP"] * 7, [0.05, 0.95, 1, 1, 1, 1], True),
+    ],
+)
+async def test_add_polling_keeps_regular_checks_and_only_probes_pending_results(tmp_path: Path, proxy: bool, states: list[str], delays: list[float], added: bool) -> None:
+    release, video, torrent = _release(tmp_path)
+    meta = Meta(path=str(release), filelist=[str(video)])
+    clients = Clients({"TRACKERS": {"EXAMPLE": {}}})
+    # Exercise both the visibility check after add and the state check after resume.
+    replies = [[] if state == "absent" else [{"hash": torrent.infohash, "state": state}] for state in states]
+    if proxy:
+        info = AsyncMock(side_effect=[httpx.Response(404) if state == "failed" else httpx.Response(200, json=reply) for state, reply in zip(states, replies, strict=True)])
+        session = SimpleNamespace(get=info, post=AsyncMock(return_value=httpx.Response(200)), aclose=AsyncMock())
+        access = QbitAccess({}, PROXY_URL, session)
+    else:
+        info = Mock(side_effect=[OSError() if state == "failed" else TorrentInfoList(reply) for state, reply in zip(states, replies, strict=True)])
+        access = QbitAccess({}, qbt_client=SimpleNamespace(torrents_info=info, torrents_add=Mock(return_value="Ok."), torrents_resume=Mock()))
+
+    with patch.object(clients, "_open_qbit_access", AsyncMock(return_value=access)), patch("src.torrent_clients.qbittorrent.asyncio.sleep", AsyncMock()) as sleep:
+        assert await clients.qbittorrent(str(release), torrent, str(tmp_path), str(tmp_path), {}, "", meta.filelist, meta, "EXAMPLE") is added
+
+    assert info.call_count == len(states)
+    assert [call.args[0] for call in sleep.await_args_list] == delays
 
 
 def test_skipped_client_is_neither_counted_nor_failed(tmp_path: Path) -> None:
