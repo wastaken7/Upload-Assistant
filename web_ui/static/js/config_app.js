@@ -574,6 +574,11 @@ const DEFAULT_WORKFLOW_GROUPS = [
       "POST-UPLOAD",
     ],
   },
+  {
+    id: "notifications",
+    label: "Notifications",
+    headings: ["NOTIFICATIONS"],
+  },
 ];
 
 const TRACKER_NAVIGATION_GROUPS = [
@@ -726,6 +731,7 @@ const CONFIG_HEADING_LABELS = {
   "UPLOAD BEHAVIOUR": "Upload Behaviour",
   "UPLOAD CONSOLE OUTPUT": "Upload Console Output",
   "POST-UPLOAD": "Post-Upload",
+  NOTIFICATIONS: "Notifications",
   "GENERAL SETTINGS": "General Settings",
   "SERVER CONNECTION": "Server Connection",
   "ARCHIVING AND PARITY": "Archiving and Parity",
