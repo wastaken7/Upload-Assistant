@@ -212,6 +212,14 @@ class TrackerSetup:
         if not category:
             return
 
+        # A correction can invalidate the age skip even if the edit also deselects RETROFLIX.
+        status = meta.tracker_status.get("RETROFLIX")
+        if status and status.get("skipped") is True and status.get("upload") is False:
+            retroflix = tracker_class_map["RETROFLIX"]
+            if status.get("status_message") == retroflix.AGE_SKIP_REASON and not retroflix.age_skip_reason(meta):
+                for key in ("skipped", "upload", "status_message"):
+                    status.pop(key)
+
         trackers = meta.trackers
         if not trackers:
             return
@@ -222,6 +230,11 @@ class TrackerSetup:
             tracker_class = tracker_class_map.get(tracker_name.upper())
             if not tracker_class:
                 supported_trackers.append(tracker_name)
+                continue
+
+            # Leave recent releases out of the preview and login checks, but keep the reason in results.
+            if tracker_name == "RETROFLIX" and (reason := tracker_class.age_skip_reason(meta)):
+                meta.tracker_status.setdefault(tracker_name, {}).update(upload=False, skipped=True, status_message=reason)
                 continue
 
             tracker_config: dict[str, Any] = self.config["TRACKERS"].get(tracker_name, {})

@@ -1581,6 +1581,10 @@ async def _handle_edit_confirmation_loop(
                 meta.trackers = [meta.trackers.strip().upper()]
         else:
             meta.trackers = [t.strip().upper() for t in meta.trackers if t]
+        if isinstance(meta.trackers_remove, str) and meta.trackers_remove:
+            removed = {t.strip().upper() for t in meta.trackers_remove.split(",")}
+            meta.trackers = [t for t in meta.trackers if t not in removed]
+        previous_trackers = list(meta.trackers)
         logger.debug(f"Trackers list during edit process: {meta.trackers}")
         meta.edit = True
         try:
@@ -2307,6 +2311,8 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
                 meta.trackers.remove(tracker)
     _restrict_to_retry_trackers(meta)
 
+    # Recheck requested targets after metadata edits, not just those eligible for the first preview.
+    previous_trackers = list(meta.trackers)
     # The category is final after gather_prep.  Remove incompatible trackers
     # before generating tracker-specific names, prompting for confirmation, or
     # validating their credentials.  The later status/upload stages retain the
@@ -2344,7 +2350,6 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
     webui_events.stage("prep", "done")
 
     editargs_tracking: tuple[str, ...] = ()
-    previous_trackers = meta.trackers
     webui_events.stage("confirm", "start")
     try:
         confirm = await helper.get_confirmation(meta)
@@ -3899,6 +3904,9 @@ async def process_cross_seeds(meta: Meta) -> None:
             logger.debug(f"[yellow]Tracker {tracker} has placeholder announce_url, skipping[/yellow]")
             continue
 
+        # The all-trackers search builds a fresh list, independent of the upload filters.
+        if tracker == "RETROFLIX" and tracker_class_map[tracker].age_skip_reason(meta):
+            continue
         valid_unchecked_trackers.append(tracker)
 
     # Search for cross-seeds on unchecked trackers
