@@ -76,6 +76,7 @@ app: Any = Flask(__name__)
 trusted_proxy_count = _parse_trusted_proxy_count(os.environ.get("UA_WEBUI_TRUSTED_PROXY_COUNT"))
 app.wsgi_app = _apply_proxy_fix(app.wsgi_app, trusted_proxy_count)
 app.config["UA_WEBUI_TRUSTED_PROXY_COUNT"] = trusted_proxy_count
+app.config["UA_WEBUI_AUTH_DISABLED_LOCAL"] = os.environ.get("UA_WEBUI_AUTH_DISABLED_LOCAL", "").strip().lower() in {"1", "true", "yes"}
 app.secret_key = session_secret
 sess_dir = context_mod.cfg_dir / "sessions"
 sess_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -175,6 +176,25 @@ def _require_auth_for_webui():  # pyright: ignore[reportUnusedFunction]
                     details="IP blocked",
                 )
         return jsonify({"error": "Access denied", "success": False}), 403
+
+    if security_mod._local_auth_bypass():
+        # Don't mint a session login, restore cookies or expose account controls.
+        # Only the CSRF token is needed from the account blueprint.
+        endpoint = request.endpoint or ""
+        if endpoint in {"pages.login_page", "pages.login_recovery"}:
+            return redirect(url_for("pages.index"))
+        if endpoint.startswith("account.") and endpoint != "account.csrf_token":
+            return jsonify({"success": False, "error": "Account administration requires a signed-in browser."}), 403
+        if request.path.startswith("/api/"):
+            # A configured CORS origin shouldn't inherit local access just
+            # because the browser making the request is on this device.
+            write = request.method not in {"GET", "HEAD", "OPTIONS"}
+            if (write or _request_header("Origin")) and not security_mod._verify_same_origin():
+                return jsonify({"success": False, "error": "Origin validation failed"}), 403
+            if write and not security_mod._verify_csrf_header():
+                return jsonify({"success": False, "error": "CSRF validation failed"}), 403
+        g.username = client_ip
+        return None
 
     # Try to restore session from a long-lived remember-me cookie if present
     with contextlib.suppress(Exception):
@@ -392,13 +412,17 @@ with contextlib.suppress(Exception):
         )
 with contextlib.suppress(Exception):
     # The account file location depends on platform, container and
-    # XDG_CONFIG_HOME, so print the real path for password resets. Print it
-    # on first run too: the account is created later in this same run, and
-    # the login page's reset help points to this line.
+    # XDG_CONFIG_HOME, so print the real path even on first run.
     console.print(
-        f"WebUI account file: {context_mod.cfg_dir / 'webui_auth.json'} (stop Upload Assistant and delete it to reset a forgotten password)",
+        f"WebUI account file: {context_mod.cfg_dir / 'webui_auth.json'} (stop Upload Assistant and run --webui-reset-auth to reset a forgotten password)",
         markup=False,
         soft_wrap=True,
+    )
+if app.config["UA_WEBUI_AUTH_DISABLED_LOCAL"]:
+    console.print(
+        "WARNING: WebUI authentication is disabled for direct loopback access. Any local user or program can change settings and run uploads. "
+        "Use only on a trusted single-user device without a proxy or tunnel.",
+        markup=False,
     )
 # Separate block: a failed print must not skip the first-run setup code.
 with contextlib.suppress(Exception):

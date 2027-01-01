@@ -41,10 +41,12 @@ This option is available in the CLI only. In the Web UI, select paths with the b
 
 ### Validation rules
 
-- You must provide at least one `path`, paths through `--paths-from-stdin`, `--site-upload`, or `--webui`.
+- You must provide at least one `path`, paths through `--paths-from-stdin`, `--site-upload`, `--webui` or `--webui-reset-auth`.
 - If `--site-upload` is provided without a `path`, the parser injects a dummy path internally (so downstream code can continue).
 
 ## Modes / workflows
+
+- `--webui-reset-auth` clears the [WebUI account, sessions and IP controls](web-ui.md#account-or-2fa-recovery) and exits. Stop the server first. Combine with `--webui` to start immediately after recovery. This option is available only from the CLI.
 
 - `--queue QUEUE_NAME`: Process an entire folder (including files/subfolders) in a named queue.
 - `-lq`, `--limit-queue N`: Limit the amount of sucessfull uploads processed when running the queue (default `0` unlimited).

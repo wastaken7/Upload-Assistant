@@ -155,39 +155,16 @@
               <summary>Forgot password?</summary>
               <div class="ua-auth-details-content">
                 <p>
-                  Close Upload Assistant, then delete
-                  <code class="ua-auth-code">webui_auth.json</code>. Its exact
-                  location is printed in the Upload Assistant console at startup
-                  as <code class="ua-auth-code">WebUI account file</code>. Usual
-                  locations:
+                  Stop the Web UI. Using the same system account and environment
+                  that started it, run
+                  <code class="ua-auth-code"
+                    >python upload.py --webui-reset-auth</code
+                  >. This clears the account, 2FA, recovery codes, API tokens,
+                  sessions, IP controls and access logging preference.
                 </p>
-                <ul>
-                  <li>
-                    Windows:
-                    <code class="ua-auth-code"
-                      >%APPDATA%\upload-assistant\webui_auth.json</code
-                    >
-                  </li>
-                  <li>
-                    Linux with
-                    <code class="ua-auth-code">XDG_CONFIG_HOME</code>:
-                    <code class="ua-auth-code"
-                      >$XDG_CONFIG_HOME/upload-assistant/webui_auth.json</code
-                    >
-                  </li>
-                  <li>
-                    Linux/macOS fallback:
-                    <code class="ua-auth-code"
-                      >~/.config/upload-assistant/webui_auth.json</code
-                    >
-                  </li>
-                  <li>
-                    Developer/local repo fallback:
-                    <code class="ua-auth-code">data/webui_auth.json</code>
-                  </li>
-                </ul>
                 <p>
-                  Open the Web UI again to create a new username and password.
+                  Restart the Web UI and enter the new setup code from the
+                  Upload Assistant console to create your account.
                 </p>
               </div>
             </details>

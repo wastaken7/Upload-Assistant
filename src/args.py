@@ -56,7 +56,7 @@ MUSIC_RELEASE_TYPE_CHOICES = (
 )
 
 PATHS_FROM_STDIN_OPTION = "--paths-from-stdin"
-WEBUI_UNSUPPORTED_OPTIONS = {"--help", "--webui", PATHS_FROM_STDIN_OPTION}
+WEBUI_UNSUPPORTED_OPTIONS = {"--help", "--webui", "--webui-reset-auth", PATHS_FROM_STDIN_OPTION}
 TRACKER_CONFIGURATION_KEYS = ("api_key", "auth_key", "username", "password", "passkey", "cookie_file", "cookies", "ApiUser", "bioma_api_key", "image_host_api_key", "ptgen_api")
 
 
@@ -259,6 +259,7 @@ Common options:
   --source                   Source (Blu-ray, BluRay, DVD, WEBDL, etc.)
   -comps, --comparison       Use comparison images from a folder (input folder path): see -comps_index
   -webui, --webui            Start the web UI server only (format: host:port, default: 127.0.0.1:5000)
+  --webui-reset-auth         Reset the WebUI account, sessions and IP controls while the server is stopped
   -debug, --debug            Prints more information, runs everything without actually uploading
 
 Use --help for a full list of options.
@@ -1272,6 +1273,7 @@ class Args:
         parser.add_argument(
             "-webui", "--webui", nargs="?", const="127.0.0.1:5000", metavar="HOST:PORT", help="Start the web UI server only (format: host:port, default: 127.0.0.1:5000)"
         )
+        parser.add_argument("--webui-reset-auth", action="store_true", help="Reset the WebUI account, sessions and IP controls. Stop the server first. Add --webui to restart.")
         parser.add_argument("-dm", "--delete-meta", action="store_true", required=False, dest="delete_meta", help="Delete only meta.json from tmp directory")
         parser.add_argument("-dtmp", "--delete-tmp", action="store_true", required=False, dest="delete_tmp", help="Delete tmp directory for the working file/folder")
         parser.add_argument("-cleanup", "--cleanup", action="store_true", required=False, help="Clean up tmp directory")
@@ -1362,14 +1364,17 @@ class Args:
             logger.info(answer_help(), extra={"markup": False})
             sys.exit(0)
 
-        # Validation: require either path, site_upload, or webui
-        if not parsed_args.get("path") and not parsed_args.get("site_upload") and not parsed_args.get("webui"):
-            logger.error("[red]Error: Either a path must be provided, --site-upload must be specified, or --webui must be specified.[/red]")
+        # Never accept argparse abbreviations for a destructive operation.
+        if parsed_args["webui_reset_auth"] and ("--webui-reset-auth" not in input or (not parsed_args.get("webui") and input != ["--webui-reset-auth"])):
+            parser.error("Use --webui-reset-auth by itself or with --webui")
+
+        if not any(parsed_args.get(key) for key in ("path", "site_upload", "webui", "webui_reset_auth")):
+            logger.error("[red]Error: Provide a path, --site-upload, --webui or --webui-reset-auth.[/red]")
             parser.print_help()
             sys.exit(1)
 
-        # For site upload mode, provide a dummy path if none given
-        if (parsed_args.get("site_upload") or parsed_args.get("webui")) and not parsed_args.get("path"):
+        # Pathless CLI modes still need a placeholder for the metadata parser.
+        if not parsed_args.get("path"):
             parsed_args["path"] = ["dummy_path_for_site_upload"]
 
         # manual_frames parsing happens after parsed_args are merged into meta

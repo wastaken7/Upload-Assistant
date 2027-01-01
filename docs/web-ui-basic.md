@@ -25,9 +25,13 @@ The File Browser only exposes configured browse roots. They can be supplied as:
 
 ## 2. Create the local account
 
-The first visit opens account setup. Enter the setup code printed in the Upload Assistant console output (`docker logs` for containers), then choose the username and a strong password for the single local WebUI account. Later visits open the sign-in page.
+By default, the first visit opens account setup. Enter the setup code printed in the Upload Assistant console output (`docker logs` for containers), then choose the username and a strong password for the single local WebUI account. Later visits open the sign-in page.
 
 The account can optionally use Remember me, authenticator-app two-factor authentication (2FA), and one-time recovery codes.
+
+**Forgot your password or locked out?** Stop the WebUI, run `python upload.py --webui-reset-auth` in the same environment, then restart and use the new setup code. This [resets the account](web-ui.md#account-or-2fa-recovery), including sessions, API tokens, 2FA and IP controls.
+
+On a trusted single-user device, you can set `UA_WEBUI_AUTH_DISABLED_LOCAL=1` before startup to [skip sign-in for direct loopback access](web-ui.md#direct-local-access-without-sign-in). Every local user or program can then change settings and run uploads. Keep the default loopback binding and avoid proxies and tunnels.
 
 ## 3. Configure Upload Assistant
 

@@ -15,7 +15,9 @@ import json
 import logging
 import math
 import os
+import secrets
 import string
+import tempfile
 from pathlib import Path
 from typing import Any, TypeIs
 
@@ -308,6 +310,43 @@ def _get_user_file() -> Path:
     cfg = get_config_dir()
     cfg.mkdir(parents=True, exist_ok=True)
     return cfg / "webui_auth.json"
+
+
+def reset_webui_auth() -> None:
+    """Reset this installation's WebUI while the server is stopped."""
+    account = _get_user_file()
+    directory = account.parent
+    sessions = directory / "sessions"
+    if sessions.is_symlink() or sessions.is_junction():
+        raise OSError(f"Refusing to clear a linked session directory: {sessions}")
+
+    # CacheLib stores a flat cache. Never traverse subdirectories or remove
+    # anything outside the selected WebUI directory.
+    removed = 0
+    if sessions.exists():
+        for entry in sessions.iterdir():
+            if entry.is_file():
+                entry.unlink()
+                removed += 1
+    print(f"Cleared {removed} WebUI session file(s) from {sessions}")
+
+    # Rotate the remember-me key *before* deleting the account. A session_key
+    # also pins _unix_fallback_dir to this installation when SESSION_SECRET
+    # comes from the environment and a second directory has a stale account.
+    cookie_key = directory / "session_key"
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        replacement = Path(tmp) / "session_key"
+        write_private_text(replacement, secrets.token_hex(32))
+        replacement.replace(cookie_key)
+    print(f"Rotated WebUI remember-me key at {cookie_key}")
+
+    try:
+        account.unlink()
+    except FileNotFoundError:
+        print(f"No WebUI account file found at {account}")
+    else:
+        print(f"Removed WebUI account, 2FA, recovery codes, API tokens, IP controls, failures and access-log setting from {account}")
+    print("Start the WebUI and use the new console setup code to create an account.")
 
 
 def _get_master_key() -> bytes:

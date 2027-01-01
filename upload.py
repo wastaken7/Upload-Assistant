@@ -17,6 +17,19 @@ from src.config_sync import ConfigSyncError, sync_user_config
 _entrypoint_name = Path(sys.argv[0]).stem.lower()
 _is_uploader_entrypoint = __name__ == "__main__" or _entrypoint_name == "ua"
 
+
+def _reset_webui_auth() -> None:
+    from src.webui_paths import ROOTS_ENV
+    from web_ui.auth import reset_webui_auth
+
+    if ROOTS_ENV in os.environ or os.environ.get("UA_WEBUI_ACTIVE"):
+        sys.exit("--webui-reset-auth is only available from the CLI")
+    try:
+        reset_webui_auth()
+    except OSError as exc:
+        sys.exit(f"WebUI auth reset failed: {exc}")
+
+
 if _is_uploader_entrypoint and "_ARGCOMPLETE" in os.environ:
     import importlib
 
@@ -41,6 +54,11 @@ if _is_uploader_entrypoint and ("-h" in sys.argv or "--help" in sys.argv):
     sys.exit(0)
 
 if _is_uploader_entrypoint:
+    # Standalone recovery must work even without a usable upload config.
+    if sys.argv[1:] == ["--webui-reset-auth"]:
+        _reset_webui_auth()
+        sys.exit(0)
+
     try:
         ensure_legacy_config_absent()
     except LegacyConfigLocationError as exc:
@@ -3336,13 +3354,18 @@ async def do_the_thing(base_dir: str) -> None:
                 sys.exit(1)
 
             try:
-                host, port_str = webui_addr.split(":", 1)
+                # Preserve the colons in bracketed IPv6 hosts such as [::1].
+                host, port_str = webui_addr.rsplit(":", 1)
                 port = int(port_str)
             except ValueError:
                 logger.info("[red]Invalid port number in web UI address[/red]")
                 sys.exit(1)
 
             from waitress import create_server  # type: ignore[attr-defined]
+
+            # Importing the server loads the account and initializes sessions.
+            if meta.webui_reset_auth:
+                _reset_webui_auth()
 
             from web_ui.server import app, set_runtime_browse_roots
 
@@ -3363,7 +3386,11 @@ async def do_the_thing(base_dir: str) -> None:
             try:
                 # Each execution stream occupies a worker while the upload runs.
                 # Leave capacity for polling, prompt responses and other sessions.
-                _webui_server = cast(WebUIServer, create_server(app, host=host, port=port, threads=16))
+                # In direct-local mode Flask must see forwarding headers to
+                # disqualify proxy requests, even when no proxies are trusted.
+                _webui_server = cast(
+                    WebUIServer, create_server(app, host=host, port=port, threads=16, clear_untrusted_proxy_headers=not app.config["UA_WEBUI_AUTH_DISABLED_LOCAL"])
+                )
 
                 # Build clickable URL (use localhost for 0.0.0.0 display)
                 display_host = "localhost" if host == "0.0.0.0" else host  # noqa: S104

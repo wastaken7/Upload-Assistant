@@ -65,7 +65,7 @@ def validate_argument_paths(args: Sequence[str], roots: Sequence[str], *, inspec
         raise ValueError(f"Unrecognized argument: {unknown[0]}")
     if options.path != ["_webui_content_"]:
         raise ValueError("Additional paths must be entered one per line in the path field")
-    if options.webui or options.site_upload or options.unit3d or options.cleanup:
+    if options.webui or options.webui_reset_auth or options.site_upload or options.unit3d or options.cleanup:
         raise ValueError("This operation is only available in CLI mode")
     if options.torrenthash:
         raise ValueError("Torrent reuse is only available in CLI mode")

@@ -13391,12 +13391,18 @@ function ConfigApp() {
 
                   {/* Tab Content */}
                   <div className="space-y-4">
-                    {activeTab === "security" && (
-                      <SecurityTab isDarkMode={isDarkMode} />
-                    )}
-                    {activeTab === "access-log" && (
-                      <AccessLogTab isDarkMode={isDarkMode} />
-                    )}
+                    {(activeTab === "security" || activeTab === "access-log") &&
+                      (window.UA_LOCAL_ACCESS ? (
+                        <p role="status">
+                          Local access skips sign-in. To manage WebUI security
+                          and access logs, restart without{" "}
+                          <code>UA_WEBUI_AUTH_DISABLED_LOCAL</code> and sign in.
+                        </p>
+                      ) : activeTab === "security" ? (
+                        <SecurityTab isDarkMode={isDarkMode} />
+                      ) : (
+                        <AccessLogTab isDarkMode={isDarkMode} />
+                      ))}
                     {activeSection && (
                       <React.Fragment>
                         <ItemList
