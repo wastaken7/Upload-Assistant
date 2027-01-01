@@ -14,6 +14,7 @@ from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers.common import Common
 from src.trackers.naming import add_incomplete_pack_marker
+from src.tvmaze import cached_tvmaze_episode_id, parse_tvmaze_id, tvmaze_episode_airdate, tvmaze_manager
 
 Config = dict[str, Any]
 
@@ -296,6 +297,38 @@ class TorrentLeech:
             return await self.upload_api(meta)
         return await self.cookie_upload(meta)
 
+    @staticmethod
+    async def _tvmaze_fields(meta: Meta, preview: bool) -> dict[str, int | payload_preview.Later]:
+        show_id = parse_tvmaze_id(meta.tvmaze_id)
+        if show_id is None:
+            return {}
+        if meta.tv_pack:
+            return {"tvmazeid": show_id, "tvmazetype": 1}
+
+        episode_id = cached_tvmaze_episode_id(meta, show_id)
+        if episode_id is None and not meta.we_asked_tvmaze:
+            numbered = meta.season_int is not None and meta.season_int >= 0 and (meta.episode_int or 0) > 0
+            airdate = tvmaze_episode_airdate(meta) if not numbered else None
+            if not numbered and not airdate:
+                return {}
+            if preview:
+                later = payload_preview.Later("Looked up on TVmaze at upload time")
+                return {"tvmazeid": later, "tvmazetype": later}
+
+            if airdate:
+                result = await tvmaze_manager.get_tvmaze_episode_data_by_date(show_id, airdate)
+            else:
+                result = await tvmaze_manager.get_tvmaze_episode_data(show_id, meta.season_int, meta.episode_int, meta)
+            meta.we_asked_tvmaze = True
+            if result:
+                meta.tvmaze_episode_data = result
+                episode_id = cached_tvmaze_episode_id(meta, show_id)
+
+        # TL expects an episode ID for a single. A show ID would identify a different resource, so omit the pair on a miss.
+        if episode_id is None:
+            return {}
+        return {"tvmazeid": episode_id, "tvmazetype": 2}
+
     async def get_api_upload_data(self, meta: Meta, preview: bool = False) -> dict[str, Any]:
         """Build the API upload form; a ``preview`` leaves out the description."""
         data: dict[str, Any] = {
@@ -308,18 +341,10 @@ class TorrentLeech:
 
         if meta.anime and meta.mal_id != 0:
             data.update({"animeid": f"https://anilist.co/anime/{meta.mal_id}"})
-
-        else:
-            if meta.category == "MOVIE":
-                data.update({"imdb": meta.imdb_tt})
-
-            if meta.category == "TV":
-                data.update(
-                    {
-                        "tvmazeid": meta.tvmaze_id,
-                        "tvmazetype": meta.tv_pack,
-                    }
-                )
+        elif meta.category == "MOVIE":
+            data.update({"imdb": meta.imdb_tt})
+        elif meta.category == "TV":
+            data.update(await self._tvmaze_fields(meta, preview))
 
         anon = not (meta.anon == 0 and not self.tracker_config.get("anon", False))
         if anon:
@@ -369,6 +394,7 @@ class TorrentLeech:
             "imdb": payload_preview.text("IMDb ID"),
             "imdbURL": payload_preview.text("IMDb URL"),
             "tvmazeid": payload_preview.number("TVmaze ID"),
+            "tvmazetype": payload_preview.choice("TVmaze type", [(1, "Series"), (2, "Episode")]),
             "tvMazeURL": payload_preview.text("TVmaze URL"),
             "animeid": payload_preview.text("AniList URL"),
             "is_anonymous_upload": payload_preview.flag("Anonymous", on="on", off=None if self.api_upload else "off"),
