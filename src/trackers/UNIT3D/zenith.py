@@ -10,6 +10,7 @@ from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.get_name import NameComponents, build_name_components
 from src.meta import Meta
+from src.music.models import MetadataSource
 from src.torrent_folder import select_folder_variant
 from src.trackers.common import Common
 from src.trackers.naming import BLU_EDITION_TERMS, VideoNameRules, build_video_name
@@ -37,6 +38,11 @@ RETAIL_TAG_OR_TITLE = re.compile(
     r"\bretail[ .-]+(?:epub|mobi|azw3|pdf|djvu|ebook)\b|\b(?:epub|mobi|azw3|pdf|djvu)[ .-]+retail\b|\bretail(?:-\w+)?$",
     re.IGNORECASE,
 )
+MUSIC_FEATURING = re.compile(r"\s+[(\[]?(?:feat(?:uring)?\.?|ft\.)\s.*", re.IGNORECASE)
+MUSIC_VARIOUS_ARTISTS = frozenset({"various artists", "various", "va", "v.a."})
+MUSIC_LAME_PRESET = re.compile(r"-V\s*([02])\b")
+MUSIC_DISC_NUMBER = re.compile(r"\s*[\[(](?:cd|dis[ck])\s*\d+[\])]$", re.IGNORECASE)
+MUSIC_EP = re.compile(r"\be\.?p\b", re.IGNORECASE)
 
 
 def _iso_639_2_code(iso3: str) -> str:
@@ -327,6 +333,10 @@ class Zenith(UNIT3D):
         if meta.category in ("MOVIE", "TV") and not await self._check_video(meta):
             return False
 
+        if meta.category == "MUSIC" and meta.path and Path(meta.path).is_file():
+            logger.info(f"{self.tracker}: [bold red]Music uploads must be inside a folder; select the release folder, not a single file.[/bold red]")
+            return False
+
         if meta.category == "BOOK" and not _is_misc(meta):
             if not meta.isbn and not meta.asin:
                 logger.info(f"{self.tracker}: [bold red]ISBN or ASIN is required for ebooks and audiobooks. Skipping upload...[/bold red]")
@@ -483,10 +493,16 @@ class Zenith(UNIT3D):
         return field.get("value", default) if isinstance(field, dict) else default
 
     @staticmethod
+    def _music_field_source(release: dict[str, Any], name: str) -> str:
+        """Where a music field came from, e.g. the uploader or the folder name."""
+        field = (release.get("fields") or {}).get(name) or {}
+        return str(field.get("source") or MetadataSource.INFERRED)
+
+    @staticmethod
     def _music_source(value: Any) -> str:
         """Use the source spelling prescribed by Zenith's music naming guide."""
         source = str(value or "").strip()
-        aliases = {"cd": "CD", "web": "WEB", "vinyl": "Vinyl", "sacd": "SACD", "dvd": "DVD", "bd": "BD", "soundboard": "Soundboard", "dat": "DAT", "cassette": "Cassette"}
+        aliases = {"cd": "CD", "web": "WEB", "vinyl": "Vinyl", "sacd": "SACD", "dvd": "DVD", "bd": "Blu-ray", "soundboard": "Soundboard", "dat": "DAT", "cassette": "Cassette"}
         return aliases.get(source.casefold(), source)
 
     @staticmethod
@@ -497,47 +513,75 @@ class Zenith(UNIT3D):
             return ""
 
     @classmethod
+    def _music_artist(cls, release: dict[str, Any], artist: str, tracks: list[dict[str, Any]]) -> str:
+        """Drop featured artists, and use Various Artists for compilations or three or more artists."""
+        if cls._music_field_source(release, "artist") == MetadataSource.INFERRED:
+            # This is every track artist joined together, so drop the guests from each track.
+            names = dict.fromkeys(name.strip() for track in tracks for name in MUSIC_FEATURING.sub("", str(track.get("artist") or "")).split(" & "))
+            artist = " & ".join(name for name in names if name) or artist
+        artist = MUSIC_FEATURING.sub("", artist).strip()
+        credits = {artist.casefold()}
+        # A Various Artists tag only survives on the tracks. Ignore it if the uploader typed an artist.
+        if cls._music_field_source(release, "artist") != MetadataSource.USER:
+            credits.update(str(track.get("album_artist") or "").strip().casefold() for track in tracks)
+        return "Various Artists" if credits & MUSIC_VARIOUS_ARTISTS or artist.count(" & ") >= 2 else artist
+
+    @staticmethod
+    def _music_bitrate(meta: Meta, tracks: list[dict[str, Any]]) -> str:
+        """V0 or V2 if every track uses it, otherwise the average bitrate with CBR or VBR."""
+        presets = [MUSIC_LAME_PRESET.match(str(track.get("encoder_settings") or "")) for track in tracks]
+        levels = {preset.group(1) if preset else "" for preset in presets}
+        if levels in ({"0"}, {"2"}):
+            return f"V{levels.pop()}"
+        bitrates = [int(track["bitrate"]) for track in tracks if track.get("bitrate")]
+        if not bitrates:
+            return ""
+        # The tags don't give a mode for some codecs, like AC3.
+        modes = {track.get("bitrate_mode") for track in tracks} - {None, ""} or {str(track.get("BitRate_Mode") or "") for track in _audio_tracks(meta)[:1]}
+        mode = "VBR" if modes & {"VBR", "ABR"} else "CBR" if "CBR" in modes else ""
+        return f"{round(sum(bitrates) / len(bitrates) / 1000)} {mode}".strip()
+
+    @classmethod
     def _music_name(cls, meta: Meta) -> str:
-        """Format MUSIC as ``Artist - Album (Year) - [Format]`` for Zenith."""
+        """``Artist - Album (Edition) (Year) - [Source Codec Quality Release]``"""
         release = cast(dict[str, Any], meta.music_release) if isinstance(meta.music_release, dict) else {}
+        tracks_raw = release.get("tracks")
+        tracks = [cast(dict[str, Any], track) for track in cast(list[Any], tracks_raw) if isinstance(track, dict)] if isinstance(tracks_raw, list) else []
+        first_track: dict[str, Any] = tracks[0] if tracks else {}
         artist_value = cls._music_field(release, "artist", meta.artist)
         artist = str(artist_value).strip() if isinstance(artist_value, str) else ""
         if not artist:
             artists = cls._music_field(release, "artists", [])
             artist_list = cast(list[Any], artists) if isinstance(artists, list) else []
             artist = " & ".join(str(item).strip() for item in artist_list if str(item).strip()) if artist_list else str(artists or "").strip()
-        album = cls._music_field(release, "album", meta.title or meta.name)
-        year = cls._music_field(release, "release_year", cls._music_field(release, "year", meta.year))
+        artist = cls._music_artist(release, artist, tracks)
+        # Zenith doesn't want disc numbers.
+        album = MUSIC_DISC_NUMBER.sub("", str(cls._music_field(release, "album", meta.title or meta.name) or "").strip())
+        # Folder names are too messy to trust for the edition.
+        is_guessed = cls._music_field_source(release, "edition") in (MetadataSource.DIRECTORY, MetadataSource.INFERRED)
+        edition = "" if is_guessed else str(cls._music_field(release, "edition") or "").strip()
+        year = cls._music_field(release, "edition_year") or cls._music_field(release, "release_year", cls._music_field(release, "year", meta.year))
         source = cls._music_source(cls._music_field(release, "media", meta.source))
-        tracks_raw = release.get("tracks")
-        tracks = cast(list[Any], tracks_raw) if isinstance(tracks_raw, list) else []
-        first_track: dict[str, Any] = {}
-        if tracks and isinstance(tracks[0], dict):
-            first_track = cast(dict[str, Any], tracks[0])
         codec = str(cls._music_field(release, "format", first_track.get("codec") or first_track.get("format") or meta.format or meta.type) or "").upper().strip()
 
         format_parts: list[str] = [part for part in (source, codec) if part]
-        bit_depth = first_track.get("bit_depth") or cls._music_field(release, "nfo_bit_depth")
-        sample_rate = first_track.get("sample_rate") or cls._music_field(release, "nfo_sample_rate")
-        bit_depth_name = f"{bit_depth}bit" if bit_depth else ""
-        sample_rate_name = cls._music_sample_rate(sample_rate) if sample_rate else ""
-        if bit_depth_name and sample_rate_name:
-            format_parts.append(f"{bit_depth_name}-{sample_rate_name}")
-        elif bit_depth_name or sample_rate_name:
-            format_parts.append(bit_depth_name or sample_rate_name)
-        bitrate = first_track.get("bitrate")
-        if bitrate and codec not in {"FLAC", "ALAC", "WAV", "AIFF"}:
-            try:
-                bitrate_kbps = round(float(bitrate) / 1000)
-                bitrate_mode = str(first_track.get("bitrate_mode") or "").upper().strip()
-                format_parts.append(f"{bitrate_kbps} {bitrate_mode}".strip())
-            except TypeError, ValueError:
-                pass
+        if codec == "FLAC":
+            bit_depth = first_track.get("bit_depth") or cls._music_field(release, "nfo_bit_depth")
+            sample_rate = first_track.get("sample_rate") or cls._music_field(release, "nfo_sample_rate")
+            quality = [f"{bit_depth}bit" if bit_depth else "", cls._music_sample_rate(sample_rate) if sample_rate else ""]
+            format_parts.append("-".join(part for part in quality if part))
+        elif codec not in {"ALAC", "WAV", "AIFF"}:
+            format_parts.append(cls._music_bitrate(meta, tracks))
         release_type = str(cls._music_field(release, "release_type", "")).casefold()
         if release_type == "single":
             format_parts.append("Single")
+        # Skip EP when it's only a guess from the track count.
+        elif release_type == "ep" and cls._music_field_source(release, "release_type") != MetadataSource.INFERRED and not MUSIC_EP.search(album):
+            format_parts.append("EP")
 
-        title_parts = [str(artist or "").strip(), "-", str(album or "").strip()]
+        title_parts = [artist, "-", album]
+        if edition and edition.casefold() not in album.casefold():
+            title_parts.append(f"({edition})")
         if year:
             title_parts.append(f"({year})")
         if format_parts:
@@ -589,6 +633,8 @@ class Zenith(UNIT3D):
             "DVDRIP": "11",
             "FLAC": "7",
             "MP3": "8",
+            "AAC": "20",
+            "AC3": "21",
             "EPUB": "9",
             "M4B": "10",
             "PDF": "19",
@@ -618,7 +664,7 @@ class Zenith(UNIT3D):
             fmt = meta.format
             if not fmt and isinstance(meta.music_release, dict):
                 fmt = self._music_field(meta.music_release, "format")
-            resolved_id = type_id.get(str(fmt or "").upper(), "0")
+            resolved_id = type_id.get(str(fmt or "").upper(), type_id["OTHER"])
         else:
             resolved_id = type_id.get(meta_type or "", "0")
 

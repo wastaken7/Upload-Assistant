@@ -15,6 +15,8 @@ from src.trackers.UNIT3D import UNIT3D
 from src.trackers.UNIT3D.zenith import Zenith
 
 CONFIG: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"ZENITH": {}}}
+CBR_320: dict[str, Any] = {"bitrate": 320000, "bitrate_mode": "CBR", "sample_rate": 44100}
+V0: dict[str, Any] = {"bitrate": 245000, "bitrate_mode": "VBR", "sample_rate": 44100, "encoder_settings": "-V 0"}
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +74,13 @@ def _book(**overrides: Any) -> Meta:
 
 def _audiobook(**overrides: Any) -> Meta:
     return _book(**({"type": "M4B", "audiobook": True, "narrator": "Nora Reader", "audiobook_bitrate": 64} | overrides))
+
+
+def _music(*tracks: dict[str, Any], **fields: Any) -> Meta:
+    """A CD album. Pass a field as (value, source) to say where it came from."""
+    values: dict[str, Any] = {"artist": "Example Band", "album": "Invented Album", "release_year": "2010", "media": "CD", "format": "MP3", "release_type": "Album"}
+    serialized = {name: dict(zip(("value", "source"), value if isinstance(value, tuple) else (value, "file_tag"), strict=True)) for name, value in (values | fields).items()}
+    return Meta(category="MUSIC", music_release={"fields": serialized, "tracks": list(tracks) or [CBR_320]})
 
 
 def _mediainfo(*audio: dict[str, Any], **video: Any) -> dict[str, Any]:
@@ -132,6 +141,119 @@ def test_zenith_music_name_omits_calculated_lossless_bitrate():
     assert name == "Example Rapper - Invented Album (2008) - [CD FLAC 16bit-44.1kHz]"
 
 
+@pytest.mark.parametrize(
+    "meta,quality",
+    [
+        (_music(CBR_320), "CD MP3 320 CBR"),
+        (_music(V0, V0), "CD MP3 V0"),
+        (_music(V0 | {"encoder_settings": "-V 2", "bitrate": 190000}), "CD MP3 V2"),
+        (_music(V0, V0 | {"bitrate": 255000, "encoder_settings": ""}), "CD MP3 250 VBR"),
+        (_music(V0, V0 | {"encoder_settings": "-V 2"}), "CD MP3 245 VBR"),
+        (_music(V0 | {"encoder_settings": "--preset extreme"}), "CD MP3 245 VBR"),
+        (_music(CBR_320 | {"bitrate": 192000, "bitrate_mode": "ABR"}), "CD MP3 192 VBR"),
+        (_music(CBR_320, V0 | {"bitrate": 240000, "encoder_settings": ""}), "CD MP3 280 VBR"),
+        (_music({"bit_depth": 16, "sample_rate": 44100, "bitrate": 1411000}, format="WAV"), "CD WAV"),
+        (_music({"bitrate": 256000, "bit_depth": 16, "sample_rate": 44100}, format="AAC", media="WEB"), "WEB AAC 256"),
+        (_music({"bit_depth": 24, "sample_rate": 96000, "bitrate": 2800000}, format="FLAC", media="BD"), "Blu-ray FLAC 24bit-96kHz"),
+        (_music({"bit_depth": 16, "sample_rate": 44100}, format="FLAC", media="DVD"), "DVD FLAC 16bit-44.1kHz"),
+    ],
+)
+def test_zenith_music_quality(meta: Meta, quality: str) -> None:
+    assert _name(meta) == f"Example Band - Invented Album (2010) - [{quality}]"
+
+
+def test_zenith_music_bitrate_mode_falls_back_to_mediainfo() -> None:
+    meta = _music({"bitrate": 640000, "sample_rate": 48000}, format="AC3", media="BD")
+    meta.mediainfo = _mediainfo({"BitRate_Mode": "CBR"})
+    assert _name(meta) == "Example Band - Invented Album (2010) - [Blu-ray AC3 640 CBR]"
+
+    # The tags win over MediaInfo.
+    tagged = _music(V0 | {"encoder_settings": ""})
+    tagged.mediainfo = meta.mediainfo
+    assert _name(tagged) == "Example Band - Invented Album (2010) - [CD MP3 245 VBR]"
+
+    # A missing value is exported as an empty dict.
+    meta.mediainfo = _mediainfo({"BitRate_Mode": {}})
+    assert _name(meta) == "Example Band - Invented Album (2010) - [Blu-ray AC3 640]"
+
+
+@pytest.mark.parametrize(
+    "artist,album_artist,expected",
+    [
+        ("Example Band", "", "Example Band"),
+        ("Example Band & Sample Singer", "", "Example Band & Sample Singer"),
+        ("Example, Wind & Sample", "", "Example, Wind & Sample"),
+        ("Example Band & Sample Singer & Third Act", "", "Various Artists"),
+        ("VA", "", "Various Artists"),
+        ("Example Band & Sample Singer", "Various Artists", "Various Artists"),
+        (("Example Band", "user"), "Various Artists", "Example Band"),
+        ("Example Band feat. Sample Singer", "", "Example Band"),
+        ("Example Band (ft. Sample Singer)", "", "Example Band"),
+        ("Example Band featuring Sample Singer & Third Act & Fourth Act", "", "Example Band"),
+        ("Example Feat", "", "Example Feat"),
+    ],
+)
+def test_zenith_music_artist(artist: str | tuple[str, str], album_artist: str, expected: str) -> None:
+    meta = _music(CBR_320 | {"album_artist": album_artist}, artist=artist)
+    assert _name(meta) == f"{expected} - Invented Album (2010) - [CD MP3 320 CBR]"
+
+
+@pytest.mark.parametrize(
+    "track_artists,expected",
+    [
+        (("Example Band", "Example Band feat. Sample Singer", "Example Band feat. Third Act"), "Example Band"),
+        (("Example Band & Sample Singer", "Example Band & Sample Singer feat. Third Act"), "Example Band & Sample Singer"),
+        (("Example Band", "Example Band feat. Third Act", "Example Band & Sample Singer"), "Example Band & Sample Singer"),
+        (("Example Band feat. Guest", "Sample Singer", "Third Act"), "Various Artists"),
+    ],
+)
+def test_zenith_music_artist_without_an_album_artist(track_artists: tuple[str, ...], expected: str) -> None:
+    meta = _music(*(CBR_320 | {"artist": artist} for artist in track_artists), artist=(" & ".join(track_artists), "inferred"))
+    assert _name(meta) == f"{expected} - Invented Album (2010) - [CD MP3 320 CBR]"
+
+
+@pytest.mark.parametrize(
+    "fields,expected",
+    [
+        ({"edition": ("Deluxe Edition", "external")}, "Invented Album (Deluxe Edition) (2010) - [CD MP3 320 CBR]"),
+        ({"edition": ("Deluxe Edition", "user"), "unknown_release": (True, "user")}, "Invented Album (Deluxe Edition) (2010) - [CD MP3 320 CBR]"),
+        ({"edition": ("Deluxe Edition", "user")}, "Invented Album (Deluxe Edition) (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Album (Deluxe Edition)", "edition": ("Deluxe Edition", "user")}, "Invented Album (Deluxe Edition) (2010) - [CD MP3 320 CBR]"),
+        ({"edition": ("Deluxe Edition FLAC", "directory")}, "Invented Album (2010) - [CD MP3 320 CBR]"),
+        ({"edition_year": "2021"}, "Invented Album (2021) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Song (feat. Sample Singer)"}, "Invented Song (feat. Sample Singer) (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Album (CD1)"}, "Invented Album (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Album [Disc 2]"}, "Invented Album (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Disc 1"}, "Invented Disc 1 (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Album (CD Version)"}, "Invented Album (CD Version) (2010) - [CD MP3 320 CBR]"),
+        ({"release_type": ("EP", "user")}, "Invented Album (2010) - [CD MP3 320 CBR EP]"),
+        ({"release_type": ("EP", "external")}, "Invented Album (2010) - [CD MP3 320 CBR EP]"),
+        ({"release_type": ("EP", "inferred")}, "Invented Album (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented EP", "release_type": ("EP", "user")}, "Invented EP (2010) - [CD MP3 320 CBR]"),
+        ({"album": "Invented Step", "release_type": ("EP", "user")}, "Invented Step (2010) - [CD MP3 320 CBR EP]"),
+    ],
+)
+def test_zenith_music_edition_year_and_release_type(fields: dict[str, Any], expected: str) -> None:
+    assert _name(_music(**fields)) == f"Example Band - {expected}"
+
+
+def test_zenith_music_must_be_in_a_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    track = tmp_path / "01 - Invented Song.mp3"
+    track.touch()
+    meta = _music()
+
+    meta.path = str(track)
+    passed, messages = _checks(meta, monkeypatch)
+    assert not passed
+    assert "must be inside a folder" in messages
+
+    meta.path = str(tmp_path)
+    assert _checks(meta, monkeypatch) == (True, "")
+
+    # Only music needs a folder.
+    assert _checks(_video(path=str(track)), monkeypatch) == (True, "")
+
+
 def test_zenith_music_additional_data_sends_valid_external_ids():
     meta = Meta(
         category="MUSIC",
@@ -174,12 +296,10 @@ def test_zenith_additional_data_opts_into_moderation_queue():
     assert asyncio.run(tracker.get_additional_data(Meta(modq=True))) == {"mod_queue_opt_in": "1"}
 
 
-def test_zenith_music_type_id_comes_from_the_analyzed_codec():
-    meta = Meta(category="MUSIC", music_release={"fields": {"format": {"value": "FLAC"}}})
-
-    type_data = asyncio.run(Zenith({"DEFAULT": {}, "TRACKERS": {"ZENITH": {}}}).get_type_id(meta))
-
-    assert type_data == {"type_id": "7"}
+@pytest.mark.parametrize("codec,type_id", [("FLAC", "7"), ("MP3", "8"), ("AAC", "20"), ("AC3", "21"), ("DTS", "16"), ("WAV", "16"), ("OPUS", "16"), ("FLAC, MP3", "16")])
+def test_zenith_music_type_id_comes_from_the_analyzed_codec(codec: str, type_id: str) -> None:
+    for media in ("CD", "DVD"):
+        assert asyncio.run(Zenith(CONFIG).get_type_id(_music(format=codec, media=media))) == {"type_id": type_id}
 
 
 def test_zenith_reported_ids():
