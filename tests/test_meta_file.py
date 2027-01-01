@@ -12,7 +12,7 @@ from src.meta_file import write_meta_file
 from src.prep import Prep
 
 
-def _meta(tmp_path):
+def _meta(tmp_path: Path) -> tuple[Meta, Path]:
     directory = tmp_path / "tmp" / "Fictional.Release"
     directory.mkdir(parents=True)
     return Meta(base_dir=str(tmp_path), uuid=directory.name, path="Fictional.Release"), directory / "meta.json"
@@ -135,3 +135,42 @@ def test_write_meta_file_serializes_before_yielding_to_thread(tmp_path, monkeypa
     written = json.loads(meta_file.read_text(encoding="utf-8"))
     assert written["tracker_status"] == {"ALPHA": {"status": "pending"}}
     assert list(meta_file.parent.glob(".meta-*.json")) == []
+
+
+@pytest.mark.asyncio
+async def test_recovery_reads_after_competing_writer_releases_lock(tmp_path: Path) -> None:
+    from src.config_sync import config_write_lock
+
+    meta, path = _meta(tmp_path)
+    meta.tracker_status = {"A": {"upload_success": True, "torrent_id": "1", "release_pending": True}}
+    await write_meta_file(meta)
+    meta.tracker_status["A"]["release_pending"] = False
+    with config_write_lock(path):
+        recovery = asyncio.create_task(write_meta_file(meta, recovered_tracker="A"))
+        await asyncio.sleep(0)
+        assert not recovery.done()
+        saved = json.loads(path.read_bytes())
+        saved["tracker_status"]["B"] = {"upload_success": True}
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    await recovery
+    statuses = json.loads(path.read_bytes())["tracker_status"]
+    assert statuses["A"]["release_pending"] is False
+    assert statuses["B"]["upload_success"]
+
+
+@pytest.mark.asyncio
+async def test_stale_full_save_preserves_ack_and_completed_release(tmp_path):
+    stale, path = _meta(tmp_path)
+    stale.tracker_status = {"A": {"upload_success": True, "torrent_id": "1", "release_pending": True}}
+    await write_meta_file(stale)
+    recovery = Meta(base_dir=stale.base_dir, uuid=stale.uuid, path=stale.path)
+    recovery.tracker_status = {"A": {"torrent_id": "1", "release_pending": False, "status_message": "Published"}}
+    stale.tracker_status["B"] = {"upload_success": True}
+    await write_meta_file(stale)
+    await write_meta_file(recovery, recovered_tracker="A")
+    del stale.tracker_status["B"]
+    await write_meta_file(stale)
+    statuses = json.loads(path.read_bytes())["tracker_status"]
+    assert statuses["A"]["release_pending"] is False
+    assert statuses["A"]["status_message"] == "Published"
+    assert statuses["B"]["upload_success"]

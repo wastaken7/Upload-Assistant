@@ -55,6 +55,34 @@ def test_first_account_requires_console_setup_code(auth_root):
     assert webui_security._first_run_setup_code_value is None
 
 
+@pytest.mark.parametrize("session_dir", [None, ""])
+def test_login_does_not_read_working_directory_without_session_dir(auth_root, monkeypatch, session_dir):
+    username = "fictional-user"
+    auth_mod.create_user(username, PASSWORD)
+    monkeypatch.chdir(auth_root.parent)
+    if session_dir is None:
+        monkeypatch.delitem(server.app.config, "SESSION_FILE_DIR", raising=False)
+    else:
+        monkeypatch.setitem(server.app.config, "SESSION_FILE_DIR", session_dir)
+
+    unrelated_file = auth_root.parent / "unrelated.txt"
+    unrelated_file.write_text("Unrelated file contents", encoding="utf-8")
+    reads = []
+    read_text = type(unrelated_file).read_text
+
+    def track_read(path, *args, **kwargs):
+        if path.resolve() == unrelated_file:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(unrelated_file), "read_text", track_read)
+    response = server.app.test_client().post("/login", data={"username": username, "password": PASSWORD})
+
+    assert response.status_code == 302
+    assert response.location == "/"
+    assert not reads
+
+
 def test_sessions_and_remember_cookies_end_when_account_is_recreated(auth_root):
     auth_mod.create_user("fictional-user", PASSWORD)
     fingerprint = webui_security._account_fingerprint()

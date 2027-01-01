@@ -212,6 +212,7 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
 
         clients_config = self.config.get("TORRENT_CLIENTS", {})
         added_to_a_client = False
+        legacy_added = False
         for client_name in inject_clients:
             if client_name in routed_clients:
                 await self.inject_delay(meta, tracker, client_name)
@@ -280,6 +281,8 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                         added = self.transmission(content_path, torrent, local_path, remote_path, client, meta)
                 elif torrent_client.lower() == "watch":
                     shutil.copy(torrent_path, client["watch_folder"])
+                else:
+                    added = False
                 await record_event_async(
                     "api",
                     service=client_name,
@@ -287,10 +290,13 @@ class Clients(QbittorrentClientMixin, RtorrentClientMixin, DelugeClientMixin, Tr
                     outcome="success" if added else "error",
                     duration_ms=(time.monotonic() - operation_started) * 1000,
                 )
+                legacy_added = legacy_added or added
                 added_to_a_client = added_to_a_client or added
             except Exception as e:
                 await record_event_async("api", service=client_name, operation="torrent_client_add", outcome="error", duration_ms=(time.monotonic() - operation_started) * 1000)
                 logger.info(f"[bold red]Failed to add torrent to {client_name}: {e}")
+        if legacy_added and after_client_add and not meta.debug:
+            await after_client_add(meta)
         if cross and added_to_a_client:
             # One cross-seed per tracker, however many clients received it.
             await record_event_async("post_upload", service="cross_seed", operation="injected", outcome="success", destination=str(tracker).replace(" ", "").upper())

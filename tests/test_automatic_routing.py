@@ -2843,6 +2843,47 @@ async def test_legacy_pending_release_still_checks_tracker_after_client_failure(
     hook.assert_awaited_once_with(meta)
 
 
+@pytest.mark.parametrize("mode", ["mixed", "verified", "save_failure", "both"])
+@pytest.mark.asyncio
+async def test_pending_release_saved_after_verified_or_legacy_add(job, server, routing_upload, mode, monkeypatch):
+    from src.meta_file import write_meta_file
+
+    async def fail_release_save(verified, *, recovered_tracker=None):
+        if recovered_tracker:
+            raise OSError("disk full")
+        await write_meta_file(verified)
+
+    if mode == "save_failure":
+        monkeypatch.setattr("src.trackerhandle.write_meta_file", fail_release_save)
+    clients, meta, _ = job
+    run, upload, add, _ = routing_upload
+    meta.client = "qui:7,legacy" if mode in ("mixed", "both") else "qui:7"
+    clients.config.setdefault("TORRENT_CLIENTS", {})["legacy"] = {"torrent_client": "transmission"}
+    server.rows.clear()
+    add.side_effect = Clients.add_to_client.__get__(clients)
+
+    def accept(_meta):
+        meta.tracker_status["TEST"].update(torrent_id="42", release_pending=True)
+        return True
+
+    async def publish(verified):
+        verified.tracker_status["TEST"]["release_pending"] = False
+        return True
+
+    upload.side_effect = accept
+    hook = AsyncMock(side_effect=publish)
+    with patch.object(clients, "transmission", return_value=True), patch("src.clients.record_event_async", new=AsyncMock()):
+        if mode == "mixed":
+            with patch("src.clients.inject", side_effect=RouteHold("offline")):
+                await run("TEST", hook=hook)
+        else:
+            await run("TEST", hook=hook)
+    hook.assert_awaited_once_with(meta)
+    assert json.loads((snapshot(meta).parent / "meta.json").read_bytes())["tracker_status"]["TEST"]["release_pending"] is (mode == "save_failure")
+    if mode == "save_failure":
+        assert json.loads(snapshot(meta).read_bytes())["intents"]["TEST/normal/qui:7"]["awaiting_release"]
+
+
 @pytest.mark.parametrize("http", [True, False])
 @pytest.mark.asyncio
 async def test_after_client_add_requires_successful_injection(job, server, routing_upload, http):

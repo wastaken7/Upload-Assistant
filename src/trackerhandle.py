@@ -263,7 +263,19 @@ async def process_trackers(
                 return
             if hook and status.get("release_pending"):
                 # Complete the tracker handoff while the verified add is still journaled.
-                await client.add_to_client(meta, name, after_client_add=hook)
+                attempted = False
+                published = False
+
+                async def release_once(verified: Meta) -> bool:
+                    nonlocal attempted, published
+                    if not attempted:
+                        attempted = True
+                        if await hook(verified) is not False:
+                            await write_meta_file(verified, recovered_tracker=name)
+                            published = True
+                    return published
+
+                await client.add_to_client(meta, name, after_client_add=release_once)
                 return
         added = await client.add_to_client(meta, name)
         # On the legacy path the site can see a seed even if our local client is unavailable.

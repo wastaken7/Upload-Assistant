@@ -574,6 +574,11 @@ const DEFAULT_WORKFLOW_GROUPS = [
       "POST-UPLOAD",
     ],
   },
+  {
+    id: "notifications",
+    label: "Notifications",
+    headings: ["NOTIFICATIONS"],
+  },
 ];
 
 const TRACKER_NAVIGATION_GROUPS = [
@@ -726,6 +731,7 @@ const CONFIG_HEADING_LABELS = {
   "UPLOAD BEHAVIOUR": "Upload Behaviour",
   "UPLOAD CONSOLE OUTPUT": "Upload Console Output",
   "POST-UPLOAD": "Post-Upload",
+  NOTIFICATIONS: "Notifications",
   "GENERAL SETTINGS": "General Settings",
   "SERVER CONNECTION": "Server Connection",
   "ARCHIVING AND PARITY": "Archiving and Parity",
@@ -2449,7 +2455,11 @@ function ConfigLeaf(props) {
       window.removeEventListener(CONFIG_FIELD_RESET_EVENT, resetField);
   }, [pathKey]);
 
-  return <ConfigLeafEditor key={resetVersion} {...props} />;
+  return (
+    <div className="contents" data-config-path={pathKey}>
+      <ConfigLeafEditor key={resetVersion} {...props} />
+    </div>
+  );
 }
 
 function ExternalToolStatus({ status }) {
@@ -4037,6 +4047,7 @@ function MetadataCacheServices({
 
   return (
     <section
+      data-config-path={groupKey}
       className="ua-config-accordion overflow-hidden rounded-xl border"
       data-open={isOpen ? "true" : "false"}
     >
@@ -4128,6 +4139,8 @@ function MetadataCacheServices({
 /** Keep disabled override drafts across settings pages until the editing session is reset. */
 const OverrideDraftContext = React.createContext(null);
 const TrackerDefaultValuesContext = React.createContext({});
+/** The setting being opened from the search, so collapsed blocks can expand. */
+const ConfigSearchTargetContext = React.createContext(null);
 
 /** Read stored or staged overrides without substituting example groups. */
 const parseReleaseGroupOverrides = (value) => {
@@ -4186,6 +4199,10 @@ function ReleaseGroupOverrides({
   const fields = item.override_fields || [];
   const path = [...pathParts, item.key];
   const pathKey = path.join("/");
+  const searchTarget = React.useContext(ConfigSearchTargetContext);
+  useEffect(() => {
+    if (searchTarget?.paths[0] === pathKey) setIsOpen(true);
+  }, [searchTarget, pathKey]);
   const fieldPrefix = path.join("--");
   const groupNames = Object.keys(groups || {});
   const globalGroups = parseReleaseGroupOverrides(defaults.tag_overrides);
@@ -4291,6 +4308,7 @@ function ReleaseGroupOverrides({
 
   return (
     <section
+      data-config-path={pathKey}
       className="ua-config-accordion overflow-hidden rounded-xl border"
       data-open={isOpen ? "true" : "false"}
     >
@@ -5584,7 +5602,10 @@ function TorrentClientSettings({
       ))}
 
       {localPathItem && remotePathItem && (
-        <section className="ua-config-client-settings-group overflow-hidden rounded-lg border">
+        <section
+          data-config-path={[...pathParts, "local_path"].join("/")}
+          className="ua-config-client-settings-group overflow-hidden rounded-lg border"
+        >
           <div className="ua-config-section-heading border-b px-4 py-2.5">
             <h3 className="text-sm font-semibold">Path Mapping</h3>
           </div>
@@ -5743,6 +5764,12 @@ function TrackerDefaultOverrides({
   const drafts = React.useContext(OverrideDraftContext);
   const defaults = React.useContext(TrackerDefaultValuesContext);
   const [isOpen, setIsOpen] = useState(false);
+  const searchTarget = React.useContext(ConfigSearchTargetContext);
+  useEffect(() => {
+    const isTarget = (item) =>
+      searchTarget?.paths[0] === [...pathParts, item.key].join("/");
+    if (items.some(isTarget)) setIsOpen(true);
+  }, [searchTarget]);
   const { fieldState, updateField, coerceFieldValue, setFieldEnabled } =
     window.UATrackerDefaultOverrides.createEditor({
       pathParts,
@@ -6374,7 +6401,11 @@ function TrackerManager({
     setCategoryFilter("all");
   }, [requestedTracker]);
   useEffect(() => {
-    if (!requestedTracker || focusedRequest.current === requestedTracker)
+    if (
+      !requestedTracker ||
+      requestedTracker.skipFocus ||
+      focusedRequest.current === requestedTracker
+    )
       return;
     const frame = window.requestAnimationFrame(() => {
       const card = document.getElementById(
@@ -7158,6 +7189,7 @@ function TrackerManager({
           <section
             key={name}
             id={`tracker-settings-${name}`}
+            data-config-path={groupKey}
             className="ua-config-accordion overflow-hidden rounded-xl border"
             data-open={isOpen ? "true" : "false"}
             data-removing={isRemoving ? "true" : "false"}
@@ -7803,7 +7835,11 @@ function ScreenshotOverlaySettings({
     const fieldId = [...pathParts, key].join("--");
     const value = valueFor(key);
     return (
-      <div key={key} className="space-y-2">
+      <div
+        key={key}
+        data-config-path={[...pathParts, key].join("/")}
+        className="space-y-2"
+      >
         <label htmlFor={fieldId} className="block text-sm font-semibold">
           {label}
         </label>
@@ -10063,8 +10099,312 @@ function AccessLogTab({ isDarkMode }) {
   );
 }
 
+const CONFIG_PAGE_KEYWORDS = {
+  "torrent-clients": [
+    "qBittorrent",
+    "rTorrent",
+    "Deluge",
+    "Transmission",
+    "watch folder",
+    "seedbox",
+  ],
+  security: ["2FA", "TOTP", "two-factor", "authenticator", "API token"],
+  "access-log": ["IP", "allowlist", "whitelist", "blocklist", "blacklist"],
+};
+
+/** List every setting the page can show, without its value. */
+const buildConfigSearchEntries = (sections, torrentClients, trackerCatalog) => {
+  const { createEntry } = window.UAConfigSearch;
+  const entries = [];
+  const sectionByName = new Map(
+    sections.map((section) => [section.section, section]),
+  );
+  const addPage = (label, breadcrumb, tab, subTab = "") =>
+    entries.push(
+      createEntry({
+        id: `page:${tab}/${subTab}`,
+        label,
+        breadcrumb: [breadcrumb],
+        keywords: CONFIG_PAGE_KEYWORDS[tab.replace("_", "-")],
+        target: { tab, subTab, paths: [] },
+      }),
+    );
+  const addField = (item, pathParts, breadcrumb, target, options = {}) => {
+    const path = [...pathParts, item.key].join("/");
+    entries.push(
+      createEntry({
+        id: path,
+        key: item.key,
+        label: formatConfigFieldLabel(item.key, pathParts),
+        breadcrumb: Array.from(new Set(breadcrumb)),
+        help: getConfigHelpText(item, pathParts),
+        ...options,
+        target: { ...target, paths: [path, ...(target.paths || [])] },
+      }),
+    );
+  };
+
+  const defaultSection = sectionByName.get("DEFAULT");
+  const defaultGroups = getDefaultNavigationGroups(defaultSection);
+  for (const group of defaultGroups) {
+    addPage(group.label, "Settings", "default", group.id);
+  }
+  // Group before splitting the upload blocks, whose new headings have no page.
+  const defaultEntries = [
+    ...new Set((defaultSection?.items || []).map(getDefaultItemGroupId)),
+  ].flatMap((groupId) => {
+    const items = defaultSection.items.filter(
+      (item) => getDefaultItemGroupId(item) === groupId,
+    );
+    return (
+      groupId === "upload" ? prepareUploadWorkflowItems(items) : items
+    ).map((entry) => ({ entry, groupId }));
+  });
+  for (const { entry, groupId } of defaultEntries) {
+    const isClientSelection = groupId === "torrent-clients";
+    const breadcrumb = [
+      isClientSelection
+        ? getConfigSectionLabel("TORRENT_CLIENTS")
+        : defaultGroups.find((group) => group.id === groupId)?.label,
+      entry.subsection === true ? formatConfigHeading(entry.key) : "",
+    ].filter(Boolean);
+    const target = isClientSelection
+      ? { tab: "torrent_clients", subTab: "" }
+      : { tab: "default", subTab: groupId };
+    for (const item of entry.subsection === true ? entry.children : [entry]) {
+      // Unused extra Sonarr/Radarr instances are not shown on the page.
+      if (
+        /^(sonarr|radarr)_(url|api_key)_\d$/.test(item.key) &&
+        item.source !== "config"
+      ) {
+        continue;
+      }
+      addField(
+        item,
+        ["DEFAULT"],
+        breadcrumb,
+        target,
+        item.key === "metadata_cache_services"
+          ? {
+              label: "Service Cache Overrides",
+              keywords: Object.values(METADATA_CACHE_SERVICE_LABELS),
+            }
+          : {},
+      );
+      if (item.key !== "metadata_cache_services") continue;
+      const servicesPath = `DEFAULT/${item.key}`;
+      for (const service of item.children || []) {
+        const serviceLabel =
+          METADATA_CACHE_SERVICE_LABELS[String(service.key).toLowerCase()] ||
+          formatDisplayLabel(service.key);
+        for (const field of service.children || []) {
+          // Every service repeats these fields, so they require its name.
+          const isRepeated = ["enabled", "ttl_hours"].includes(field.key);
+          addField(
+            field,
+            ["DEFAULT", item.key, service.key],
+            [breadcrumb[0], "Service Cache Overrides", serviceLabel],
+            { ...target, expand: servicesPath, paths: [servicesPath] },
+            {
+              keywords: [service.key],
+              scope: isRepeated ? `${serviceLabel} ${service.key}` : "",
+            },
+          );
+        }
+      }
+    }
+  }
+  for (const item of sectionByName.get("IMAGES")?.items || []) {
+    addField(
+      item,
+      ["IMAGES"],
+      ["Description Formatting", getConfigSectionLabel("IMAGES")],
+      { tab: "default", subTab: "descriptions" },
+    );
+  }
+
+  for (const section of sections) {
+    const name = section.section;
+    if (["DEFAULT", "IMAGES", "TRACKERS"].includes(name)) continue;
+    const sectionLabel = getConfigSectionLabel(name);
+    const tab = name.toLowerCase();
+    addPage(sectionLabel, "Settings", tab);
+    if (name !== "TORRENT_CLIENTS") {
+      for (const entry of section.items || []) {
+        const isHeading = entry.subsection === true;
+        for (const item of isHeading ? entry.children : [entry]) {
+          addField(
+            item,
+            [name],
+            [
+              sectionLabel,
+              ...(isHeading ? [formatConfigHeading(entry.key)] : []),
+            ],
+            { tab, subTab: "" },
+          );
+        }
+      }
+      continue;
+    }
+    const configuredClients = new Set(
+      torrentClients.map((client) => String(client).toLowerCase()),
+    );
+    for (const client of section.items || []) {
+      if (
+        client.source === "removing" ||
+        !configuredClients.has(String(client.key).toLowerCase())
+      ) {
+        continue;
+      }
+      const clientPath = `${name}/${client.key}`;
+      for (const item of client.children || []) {
+        if (item.key === "torrent_client") continue;
+        // Paths share one editor; link options stay hidden until linking is on.
+        const fallback =
+          item.key === "remote_path"
+            ? [`${clientPath}/local_path`]
+            : ["allow_fallback", "linked_folder"].includes(item.key)
+              ? [`${clientPath}/linking`]
+              : [];
+        addField(
+          item,
+          [name, client.key],
+          [sectionLabel, getConfigBlockLabel(client.key)],
+          { tab, subTab: "", expand: clientPath, paths: fallback },
+        );
+      }
+    }
+  }
+
+  const trackersSection = sectionByName.get("TRACKERS");
+  if (trackersSection) {
+    for (const group of TRACKER_NAVIGATION_GROUPS) {
+      addPage(group.label, "Trackers", "trackers", group.id);
+    }
+    const trackerItems = new Map(
+      trackersSection.items.map((item) => [
+        String(item.key).toUpperCase(),
+        item,
+      ]),
+    );
+    // Trackers repeat the same fields, so they rank after equal matches above.
+    for (const tracker of trackerCatalog.trackers || []) {
+      const name = String(tracker.name).toUpperCase();
+      const label = tracker.display_name || getTrackerDisplayName(name);
+      const subTab = tracker.configured ? "configured" : "available";
+      const trackerPath = `TRACKERS/${name}`;
+      const target = {
+        tab: "trackers",
+        subTab,
+        expand: trackerPath,
+        tracker: name,
+        paths: [trackerPath],
+      };
+      entries.push(
+        createEntry({
+          id: trackerPath,
+          label,
+          key: name,
+          breadcrumb: [
+            tracker.configured ? "Configured Trackers" : "Available Trackers",
+          ],
+          target,
+        }),
+      );
+      if (!tracker.configured) continue;
+      const item = trackerItems.get(name);
+      if (item?.source === "removing") continue;
+      for (const field of item?.children || []) {
+        const repeatsDefault =
+          field.key === "tag_overrides" ||
+          trackerDefaultOverrideKeys.has(field.key);
+        addField(
+          field,
+          ["TRACKERS", item.key],
+          ["Configured Trackers", label],
+          target,
+          {
+            // The code can differ from the name, such as MTEAM and M-Team.
+            keywords: [name],
+            scope: repeatsDefault ? `${label} ${name}` : "",
+          },
+        );
+      }
+    }
+  }
+  addPage("Security", "Administration", "security");
+  addPage("Access Log", "Administration", "access-log");
+  return entries;
+};
+
+/** Scroll to the first path on the page. Returns false if none is rendered. */
+const revealConfigPath = (paths) => {
+  for (const path of paths) {
+    const marker = document.querySelector(
+      `[data-config-path="${CSS.escape(path)}"]`,
+    );
+    // Field markers use display: contents, so highlight what they wrap.
+    const element = marker?.classList.contains("contents")
+      ? marker.firstElementChild
+      : marker;
+    if (!element) continue;
+    const isTall = element.offsetHeight > window.innerHeight / 2;
+    element.style.scrollMarginTop = "6rem";
+    element.scrollIntoView({ block: isTall ? "start" : "center" });
+    // Focusing the input itself would reveal/clear its redacted placeholder.
+    if (!element.hasAttribute("tabindex")) element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+    element.dataset.searchHighlight = "true";
+    window.setTimeout(() => delete element.dataset.searchHighlight, 2500);
+    return true;
+  }
+  return false;
+};
+
+const CONFIG_SEARCH_RESULT_LIMIT = 40;
+
+function ConfigSearchResults({ results, onOpen }) {
+  const visible = results.slice(0, CONFIG_SEARCH_RESULT_LIMIT);
+  return (
+    <div>
+      <p
+        className="ua-config-nav-heading px-3 pb-2 text-xs font-semibold"
+        role="status"
+      >
+        {results.length === 0
+          ? "No settings found. Try another word."
+          : results.length > visible.length
+            ? `Showing ${visible.length} of ${results.length} results`
+            : `${results.length} ${results.length === 1 ? "result" : "results"}`}
+      </p>
+      <ul className="space-y-1">
+        {visible.map((entry) => (
+          <li key={entry.id}>
+            <button
+              type="button"
+              className="ua-config-nav-button"
+              onClick={() => onOpen(entry.target)}
+            >
+              <span className="min-w-0">
+                <span className="ua-config-search-result-label block break-words">
+                  {entry.label}
+                </span>
+                <span className="block break-words text-xs font-normal">
+                  {entry.breadcrumb.join(" › ")}
+                </span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ConfigSidebar({
   trackers,
+  searchEntries,
+  onOpenSearchResult,
   onOpenTracker,
   isMobileLayout,
   sections,
@@ -10088,6 +10428,12 @@ function ConfigSidebar({
       ? !window.matchMedia("(max-width: 767px), (max-height: 760px)").matches
       : true,
   );
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchResults = useMemo(
+    () => window.UAConfigSearch.search(searchEntries, searchQuery),
+    [searchEntries, searchQuery],
+  );
+  const isSearching = searchQuery.trim() !== "";
   const defaultSection = sections.find(
     (section) => section.section === "DEFAULT",
   );
@@ -10240,9 +10586,43 @@ function ConfigSidebar({
         />
       </div>
 
+      {sections.length > 0 && (
+        <div className="shrink-0 px-3 pt-4" role="search">
+          <input
+            type="search"
+            value={searchQuery}
+            aria-label="Search settings"
+            placeholder="Search settings..."
+            autoComplete="off"
+            className="ua-config-input w-full rounded-lg border px-3 py-2 text-sm"
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && searchResults.length > 0) {
+                onOpenSearchResult(searchResults[0].target);
+              } else if (event.key === "Escape" && searchQuery) {
+                // Clear the search without also closing the mobile navigation.
+                event.preventDefault();
+                event.stopPropagation();
+                setSearchQuery("");
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {isSearching && (
+        <div className="ua-config-sidebar-nav min-h-0 flex-1 overflow-y-auto px-3 py-4">
+          <ConfigSearchResults
+            results={searchResults}
+            onOpen={onOpenSearchResult}
+          />
+        </div>
+      )}
+
       <nav
         className="ua-config-sidebar-nav min-h-0 flex-1 overflow-y-auto px-3 py-4"
         aria-label="Configuration sections"
+        hidden={isSearching}
       >
         {configurationNavigationItems.length > 0 && (
           <div className="mb-5">
@@ -10472,6 +10852,32 @@ function ConfigApp() {
     trackers: [],
   });
   const [requestedTracker, setRequestedTracker] = useState(null);
+  const [searchTarget, setSearchTarget] = useState(null);
+  const searchEntries = useMemo(
+    () => buildConfigSearchEntries(sections, torrentClients, trackerCatalog),
+    [sections, torrentClients, trackerCatalog],
+  );
+  useEffect(() => {
+    if (!searchTarget) return undefined;
+    // The page and any collapsed block around the setting may need a few
+    // renders to appear; until then only the setting itself is accepted.
+    let framesLeft = 10;
+    let frame = 0;
+    const reveal = () => {
+      framesLeft -= 1;
+      const { paths } = searchTarget;
+      if (revealConfigPath(framesLeft > 0 ? paths.slice(0, 1) : paths)) {
+        setSearchTarget(null);
+      } else if (framesLeft > 0) {
+        frame = window.requestAnimationFrame(reveal);
+      } else {
+        window.scrollTo(0, 0);
+        setSearchTarget(null);
+      }
+    };
+    frame = window.requestAnimationFrame(reveal);
+    return () => window.cancelAnimationFrame(frame);
+  }, [searchTarget]);
   const trackerDeepLink = useRef(
     new URLSearchParams(window.location.search).get("tracker"),
   );
@@ -10657,6 +11063,7 @@ function ConfigApp() {
 
   const navigateTo = (tab, subTab = "") => {
     setRequestedTracker(null);
+    setSearchTarget(null);
     setActiveTab(tab);
     setActiveSubTab(subTab);
     setIsMobileNavOpen(false);
@@ -10669,6 +11076,18 @@ function ConfigApp() {
       (current) => new Set([...current, `TRACKERS/${normalized}`]),
     );
     setRequestedTracker({ name: normalized });
+  };
+
+  const openSearchResult = (target) => {
+    navigateTo(target.tab, target.subTab);
+    if (target.expand) {
+      setExpandedGroups((current) => new Set([...current, target.expand]));
+    }
+    if (target.tracker) {
+      // Clears the tracker filters, which could hide the requested tracker.
+      setRequestedTracker({ name: target.tracker, skipFocus: true });
+    }
+    setSearchTarget({ ...target });
   };
 
   const updateSavedApiKeyStatus = (name, expiry) => {
@@ -12818,6 +13237,8 @@ function ConfigApp() {
         >
           <ConfigSidebar
             trackers={trackerCatalog.trackers}
+            searchEntries={searchEntries}
+            onOpenSearchResult={openSearchResult}
             onOpenTracker={openTrackerSettings}
             isMobileLayout={isMobileLayout}
             sections={sections}
@@ -13124,7 +13545,9 @@ function ConfigApp() {
           ]),
         )}
       >
-        {configPage}
+        <ConfigSearchTargetContext.Provider value={searchTarget}>
+          {configPage}
+        </ConfigSearchTargetContext.Provider>
       </TrackerDefaultValuesContext.Provider>
     </OverrideDraftContext.Provider>
   );

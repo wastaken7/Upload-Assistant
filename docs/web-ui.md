@@ -257,11 +257,14 @@ Configuration is arranged by task rather than mirroring the raw Python dictionar
 | Settings       | Description Formatting | General descriptions, packs, headers, Blu-ray details, spectrograms, and HDR plots.        |
 | Settings       | Upload Workflow        | Tracker search/import, tracker checks, torrent creation, upload, and post-upload behavior. |
 | Settings       | Usenet Uploads         | Usenet-specific services and upload configuration.                                         |
+| Settings       | Notifications          | Discord, Telegram, ntfy, and Pushover alerts.                                              |
 | Trackers       | Default Trackers       | The trackers selected by default for uploads.                                              |
 | Trackers       | Configured Trackers    | Existing tracker credentials and overrides.                                                |
 | Trackers       | Available Trackers     | Templates for adding supported trackers.                                                   |
 | Administration | Security               | Two-factor authentication and API tokens.                                                  |
 | Administration | Access Log             | IP controls, logging level, and recent access activity.                                    |
+
+Use **Search settings** at the top of the sidebar to find a setting without knowing its page. It matches names, configuration keys, page names, help text, and common synonyms, so `hardlink` finds **Linking**. Results replace the page list while you search. Select one, or press Enter for the first, to open its page and highlight the setting; press Escape to clear the search. All supported trackers are listed by name, but individual tracker fields are searchable only for configured trackers. Add the tracker's name to find fields that override a global setting, for example `aither signature`. The search never looks at configured values.
 
 Hover or focus an information icon beside a setting to read its description. The [configuration reference](example-config.md) remains the authoritative detailed reference for defaults and implementation notes.
 
