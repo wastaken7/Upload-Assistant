@@ -613,8 +613,13 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
                 if progress_event.get("op") == "preview_target":
                     target_path = progress_event.get("path")
                     meta_uuid = progress_event.get("meta_uuid")
-                    if isinstance(target_path, str) and (meta_uuid is None or isinstance(meta_uuid, str)):
-                        set_execution_preview_target(session_id, str(process_state["run_token"]), target_path, meta_uuid)
+                    if (
+                        isinstance(target_path, str)
+                        and (meta_uuid is None or isinstance(meta_uuid, str))
+                        and set_execution_preview_target(session_id, str(process_state["run_token"]), target_path, meta_uuid)
+                    ):
+                        # Wake the preview poll without putting paths or UUIDs in the event log.
+                        _publish_session_event(process_state, {"type": "preview_changed"})
                         _refresh_session_label(session_id, process_state)
                     continue
                 _set_process_progress_if_current(session_id, process_state, progress_event)

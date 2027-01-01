@@ -3013,6 +3013,7 @@ function AudionutsUAGUI() {
   );
   // Media id of the item the description draft state belongs to; a queue moves on without a new session.
   const descriptionMediaRef = useRef(null);
+  const refreshPreviewRef = useRef(null);
   const descriptionEditorRef = useRef(null);
   const [descriptionAction, setDescriptionAction] = useState("");
   const [canAddExecutionScreenshot, setCanAddExecutionScreenshot] = useState(
@@ -4488,24 +4489,25 @@ function AudionutsUAGUI() {
       return undefined;
     }
 
-    let cancelled = false;
     let timeoutId;
     let activeController = null;
 
     const loadExecutionPreview = async () => {
       const controller = new AbortController();
       activeController = controller;
+      const { signal } = controller;
       try {
         const response = await apiFetch(
           `${API_BASE}/execution_preview?session_id=${encodeURIComponent(sessionId)}`,
           // This endpoint changes throughout a queue run.  Do not allow a
           // browser or intermediary cache to keep showing an earlier item.
-          { cache: "no-store", signal: controller.signal },
+          { cache: "no-store", signal },
         );
+        if (signal.aborted) return;
         if (!response.ok) {
           // Do not keep showing the previous queue item when the backend has
           // already moved on (or the session was briefly unavailable).
-          if (response.status === 404 && !cancelled) {
+          if (response.status === 404) {
             setExecutionPreview(null);
             setProgressItems([]);
             setExecutionScreenshots([]);
@@ -4515,7 +4517,8 @@ function AudionutsUAGUI() {
           return;
         }
         const data = await response.json();
-        if (!cancelled && data && data.success && data.media) {
+        if (signal.aborted) return;
+        if (data && data.success && data.media) {
           setExecutionPreview(data.media);
           if (data.media.media_id !== descriptionMediaRef.current) {
             // A new queue item: forget the previous item's draft and version,
@@ -4537,11 +4540,13 @@ function AudionutsUAGUI() {
         }
         const screenshotsResponse = await apiFetch(
           `${API_BASE}/execution_screenshots?session_id=${encodeURIComponent(sessionId)}`,
-          { cache: "no-store", signal: controller.signal },
+          { cache: "no-store", signal },
         );
+        if (signal.aborted) return;
         if (screenshotsResponse.ok) {
           const screenshotsData = await screenshotsResponse.json();
-          if (!cancelled && screenshotsData?.success) {
+          if (signal.aborted) return;
+          if (screenshotsData?.success) {
             setExecutionScreenshots(
               Array.isArray(screenshotsData.screenshots)
                 ? screenshotsData.screenshots
@@ -4552,17 +4557,18 @@ function AudionutsUAGUI() {
         }
         const descriptionResponse = await apiFetch(
           `${API_BASE}/execution_description?session_id=${encodeURIComponent(sessionId)}`,
-          { cache: "no-store", signal: controller.signal },
+          { cache: "no-store", signal },
         );
+        if (signal.aborted) return;
         if (descriptionResponse.ok) {
           const descriptionData = await descriptionResponse.json();
+          if (signal.aborted) return;
           const polledVersion = Number.isInteger(descriptionData?.version)
             ? descriptionData.version
             : null;
           // The queue can advance between the preview and description
           // requests; keep the draft bound to the item the editor shows.
           if (
-            !cancelled &&
             descriptionData?.success &&
             descriptionData.media_id === descriptionMediaRef.current &&
             polledVersion !== null &&
@@ -4581,21 +4587,32 @@ function AudionutsUAGUI() {
       } finally {
         if (activeController === controller) {
           activeController = null;
-        }
-        if (!cancelled) {
-          timeoutId = window.setTimeout(loadExecutionPreview, 2000);
+          timeoutId = window.setTimeout(
+            loadExecutionPreview,
+            signal.aborted ? 0 : 2000,
+          );
         }
       }
     };
 
+    // A queue item or its metadata changed. Coalesce bursts and let any
+    // obsolete request unwind before starting the next preview cycle.
+    refreshPreviewRef.current = (changedSession) => {
+      if (changedSession !== sessionId) return;
+      if (activeController) {
+        activeController.abort();
+      } else {
+        window.clearTimeout(timeoutId);
+        timeoutId = window.setTimeout(loadExecutionPreview, 0);
+      }
+    };
     loadExecutionPreview();
 
     return () => {
-      cancelled = true;
-      if (timeoutId) {
-        window.clearTimeout(timeoutId);
-      }
+      refreshPreviewRef.current = null;
+      window.clearTimeout(timeoutId);
       activeController?.abort();
+      activeController = null;
     };
   }, [API_BASE, isExecuting, sessionId]);
 
@@ -6699,6 +6716,14 @@ function AudionutsUAGUI() {
         }
       } else if (data.type === "progress") {
         applyProgressEvent(data.data || {}, tabId);
+      } else if (data.type === "preview_changed") {
+        if (
+          live &&
+          tabId === activeTabIdRef.current &&
+          runtime.controller === controller
+        ) {
+          refreshPreviewRef.current?.(runtime.run.sessionId);
+        }
       } else if (data.type === "gui") {
         applyRunGuiEvent(data, tabId);
       } else if (data.type === "prompt_sound") {

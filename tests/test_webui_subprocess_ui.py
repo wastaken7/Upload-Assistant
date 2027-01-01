@@ -116,6 +116,13 @@ def test_queue_preview_follows_child_targets(tmp_path, monkeypatch) -> None:
             assert preview["poster_url"].startswith("https://example.invalid/poster-")
             assert preview["awaiting_input"] is True
 
+        def preview_events():
+            with webui_sessions._session_condition(state):
+                events = [json.loads(payload) for _seq, payload in webui_sessions._session_events(state)]
+            return [event for event in events if event["type"] == "preview_changed"]
+
+        _wait_for(lambda: len(preview_events()) == 3 * len(targets))
+        assert all(set(event) == {"type", "seq"} for event in preview_events())
         with webui_sessions._session_condition(state):
             logged = "".join(payload for _seq, payload in webui_sessions._session_events(state))
         assert "preview_target" not in logged
@@ -127,7 +134,7 @@ def test_queue_preview_follows_child_targets(tmp_path, monkeypatch) -> None:
 def test_replaced_execution_cannot_change_preview(monkeypatch) -> None:
     state = webui_session_state._make_process_state("Fictional Finale.mkv", "")
     monkeypatch.setattr(webui_session_state, "active_processes", {"preview-session": state})
-    webui_session_state.set_execution_preview_target("preview-session", "old-run-token", "Fictional Journey.mkv", "old-release")
+    assert not webui_session_state.set_execution_preview_target("preview-session", "old-run-token", "Fictional Journey.mkv", "old-release")
     assert state["path"] == "Fictional Finale.mkv"
     assert "meta_uuid" not in state
 

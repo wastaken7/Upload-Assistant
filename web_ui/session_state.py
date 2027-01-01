@@ -164,25 +164,26 @@ def _make_process_state(path: str, args: str) -> dict[str, object]:
     }
 
 
-def set_execution_preview_target(session_id: str, expected_run_token: str, path: str, meta_uuid: str | None = None) -> None:
-    """Update the active preview target for a Web UI execution."""
+def set_execution_preview_target(session_id: str, expected_run_token: str, path: str, meta_uuid: str | None = None) -> bool:
+    """Return whether the active execution accepted this preview target."""
     cleaned_session_id = str(session_id or "").strip()
     cleaned_run_token = str(expected_run_token or "").strip()
     cleaned_path = str(path or "").strip()
     if not cleaned_session_id or not cleaned_run_token or not cleaned_path:
-        return
+        return False
 
     with active_processes_lock:
         process_info = active_processes.get(cleaned_session_id)
         if process_info is None:
-            return
+            return False
         if str(process_info.get("run_token") or "").strip() != cleaned_run_token:
-            return
+            return False
         process_info["path"] = cleaned_path
         if meta_uuid:
             process_info["meta_uuid"] = str(meta_uuid).strip()
         else:
             process_info.pop("meta_uuid", None)
+        return True
 
 
 def _session_state_is_current(session_id: str, process_state: Mapping[str, object]) -> bool:
