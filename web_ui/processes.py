@@ -160,6 +160,7 @@ def _terminate_process_tree(process: _WebUIProcess, timeout: float = 2.0) -> boo
 
 # Lines the child writes for the server rather than the terminal.
 STRUCTURED_STDOUT_PREFIXES = (PROGRESS_STDOUT_PREFIX, GUI_EVENT_STDOUT_PREFIX)
+TERMINAL_CHUNK_SIZE = 513
 # Secret part of the GUI event prefix, passed to every child. Text the child
 # prints (e.g. release names from a tracker) cannot know it, so it cannot
 # forge an event by printing the prefix itself.
@@ -244,7 +245,7 @@ def _is_blank_output(chunk: str) -> bool:
 
 
 def _should_flush_subprocess_output(buffer: str, char: str, *, idle: bool = False) -> bool:
-    if char == "\n" or (len(buffer) > 512 and not buffer.lstrip().startswith(STRUCTURED_STDOUT_PREFIXES)):
+    if char == "\n" or (len(buffer) >= TERMINAL_CHUNK_SIZE and not buffer.lstrip().startswith(STRUCTURED_STDOUT_PREFIXES)):
         return True
     # Wait for a pause in output before flushing unterminated prompts. Checking
     # each character would split ordinary lines at their first colon/question mark.

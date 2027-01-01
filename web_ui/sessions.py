@@ -439,7 +439,7 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
     """Read one upload's output into its session log until the process exits."""
     exit_code: int | None = None
     try:
-        output_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        output_queue: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
         # At the drain cutoff the readers stop handing output to the pump. They
         # keep reading, so a descendant writing to the pipe never blocks on it.
         output_gate = threading.Lock()
@@ -515,13 +515,7 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
             markup=False,
         )
 
-        def _read_output(q: queue.Queue[tuple[str, str]]) -> tuple[bool, tuple[str, str] | None]:
-            try:
-                return True, q.get(timeout=0.1)
-            except queue.Empty:
-                return False, None
-
-        buffers: dict[str, str] = {"stdout": "", "stderr": ""}
+        buffers: dict[str, list[str]] = {"stdout": [], "stderr": []}
         last_prompt_state: tuple[bool, object] = (False, None)
         held_blank: tuple[str, str] | None = None
         prompt_timed_out = False
@@ -556,22 +550,19 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
                 with contextlib.suppress(Exception):
                     processes_mod._terminate_process_tree(process)
 
-            has_output, output = _read_output(output_queue)
-            previous_prompt_type = str(process_state.get("input_type") or "text") if process_state.get("awaiting_input") else None
-            if has_output and output is not None:
-                output_type, char = output
-                if output_type not in buffers:
-                    buffers[output_type] = ""
-                buffers[output_type] += char
-                prompt_type = _subprocess_prompt_type(buffers[output_type], previous_prompt_type)
-
-                if not processes_mod._should_flush_subprocess_output(buffers[output_type], char):
-                    continue
-            else:
+            try:
+                output_type, char = output_queue.get(timeout=0.1)
+            except queue.Empty:
                 # cli_ui writes its input marker without a newline.
                 # Flush it when output has been idle for the queue timeout.
-                pending_type = next((kind for kind, buffer in buffers.items() if processes_mod._should_flush_subprocess_output(buffer, "", idle=True)), None)
-                if pending_type is None:
+                for kind, buffer in buffers.items():
+                    if not buffer or len(buffer) >= processes_mod.TERMINAL_CHUNK_SIZE:
+                        continue
+                    chunk = "".join(buffer)
+                    if processes_mod._should_flush_subprocess_output(chunk, "", idle=True):
+                        output_type = kind
+                        break
+                else:
                     # A dismissed or replaced session has nobody left to report to.
                     if not _session_state_is_current(session_id, process_state):
                         orphaned = True
@@ -579,13 +570,22 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
                     if time.time() - float(cast(float, process_state.get("label_checked_at") or 0)) >= SESSION_LABEL_REFRESH_SECONDS:
                         _refresh_session_label(session_id, process_state)
                     continue
-                output_type = pending_type
-                prompt_type = _subprocess_prompt_type(buffers[output_type], previous_prompt_type)
+            else:
+                buffer = buffers[output_type]
+                buffer.append(char)
+                # Only structured records survive the terminal chunk boundary.
+                # They must stay together until their newline, even for large dupe lists.
+                if char != "\n" and len(buffer) != processes_mod.TERMINAL_CHUNK_SIZE:
+                    continue
+                chunk = "".join(buffer)
+                if not processes_mod._should_flush_subprocess_output(chunk, char):
+                    continue
 
-            chunk = buffers[output_type]
-            buffers[output_type] = ""
+            buffer.clear()
             stripped_chunk = chunk.strip()
             structured = stripped_chunk == PROMPT_SOUND_STDOUT_MARKER or stripped_chunk.startswith(STRUCTURED_STDOUT_PREFIXES)
+            previous_prompt_type = str(process_state.get("input_type") or "text") if process_state.get("awaiting_input") else None
+            prompt_type = None if structured else _subprocess_prompt_type(chunk, previous_prompt_type)
             if held_blank is not None:
                 # Structured lines start with a newline so they never join a
                 # terminal line; drop the blank line that newline produced.
@@ -641,9 +641,9 @@ def _pump_session(session_id: str, process_state: dict[str, object], process: _W
         # Flush remaining buffers as HTML
         if held_blank is not None:
             _publish_session_event(process_state, {"type": "html", "data": _subprocess_html_fragment(held_blank[1]), "origin": held_blank[0]})
-        for output_type, remaining in list(buffers.items()):
+        for output_type, remaining in buffers.items():
             if remaining:
-                _publish_session_event(process_state, {"type": "html", "data": _subprocess_html_fragment(remaining), "origin": output_type})
+                _publish_session_event(process_state, {"type": "html", "data": _subprocess_html_fragment("".join(remaining)), "origin": output_type})
 
         if not orphaned:
             exit_code = process.wait()
