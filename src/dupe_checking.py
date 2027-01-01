@@ -186,16 +186,14 @@ class DupeChecker:
 
         filenames: list[str] = []
         filelist_value = meta.filelist
-        filelist: list[str] = []
         if not meta.is_disc:
             if isinstance(filelist_value, Sequence) and not isinstance(filelist_value, (str, bytes)):
-                filelist = [str(file_path) for file_path in cast(Sequence[Any], filelist_value)]
-                for file_path in filelist:
-                    # Extract just the filename without the path
-                    filename = Path(file_path).name
-                    filenames.append(filename)
+                filenames = [Path(str(file_path)).name for file_path in cast(Sequence[Any], filelist_value)]
             if meta.debug:
                 logger.debug(f"dupe checking filenames: {filenames[:10]}{'...' if len(filenames) > 10 else ''}")
+        # Index basenames once per search. Distinct paths can share a basename,
+        # so file counts and ordered substring comparisons still use the list.
+        local_names = {name.lower() for name in filenames}
 
         attribute_checks: list[AttributeCheck] = [
             {
@@ -353,6 +351,21 @@ class DupeChecker:
                     meta[matched_count_key] = file_count
                 if entry.get("id"):
                     meta[matched_torrent_id] = entry.get("id")
+
+            def record_filename_match() -> bool:
+                """Remember any shared filename and report whether the counts also match."""
+                if not local_names or local_names.isdisjoint(name.lower() for name in files):
+                    return False
+                meta.filename_match = f"{entry.get('name')} = {entry.get('link', None)}"
+                logger.debug(f"[debug] Filename match found: {meta.filename_match}")
+                remember_match("filename")
+                remember_match("id")
+                if not file_count or file_count != len(filenames):
+                    return False
+                meta.file_count_match = file_count
+                logger.debug(f"[debug] File count match found: {meta.file_count_match}")
+                remember_match("file_count")
+                return True
 
             if meta.category == "GAME":
                 target_title = meta.title or meta.name
@@ -554,18 +567,7 @@ class DupeChecker:
                             return True
 
                 # Check for exact file/filename match for cross-seeding
-                if not meta.is_disc and filenames and files:
-                    for file in filenames:
-                        if any(file.lower() == f.lower() for f in files):
-                            meta.filename_match = f"{entry.get('name')} = {entry.get('link', None)}"
-                            logger.debug(f"[debug] Book filename match found: {meta.filename_match}")
-                            remember_match("filename")
-                            remember_match("id")
-                            if file_count and file_count == len(filelist):
-                                meta.file_count_match = file_count
-                                logger.debug(f"[debug] Book file count match found: {meta.file_count_match}")
-                                remember_match("file_count")
-                                break
+                record_filename_match()
 
                 # Title and format match! It is a duplicate.
                 remember_match("title")
@@ -579,12 +581,12 @@ class DupeChecker:
                 entry["trump_target"] = True
 
             if not meta.is_disc:
-                for file in filenames:
-                    if tracker_name in ["ALPHARATIO", "RETROFLIX"]:
+                if tracker_name in ("ALPHARATIO", "RETROFLIX"):
+                    for file in filenames:
                         if any(f.lower() in file.lower() for f in files):
                             meta.filename_match = f"{entry.get('name')} = {entry.get('link', None)}"
                             remember_match("filename")
-                            if file_count and file_count == len(filelist):
+                            if file_count and file_count == len(filenames):
                                 meta.file_count_match = file_count
                                 remember_match("file_count")
                                 return False
@@ -596,19 +598,8 @@ class DupeChecker:
                             return False
                         if meta.debug and entry_size is None and meta.source_size is not None:
                             logger.debug(f"[debug] Size comparison failed due to ValueError: entry_size={entry.get('size')}, source_size={meta.source_size}")
-                    else:
-                        logger.debug(f"[debug] Comparing file: {file} against dupe files list.")
-                        logger.debug(f"[debug] Dupe files list: {files[:10]}{'...' if len(files) > 10 else ''}")
-                        if any(file.lower() == f.lower() for f in files):
-                            meta.filename_match = f"{entry.get('name')} = {entry.get('link', None)}"
-                            logger.debug(f"[debug] Filename match found: {meta.filename_match}")
-                            remember_match("filename")
-                            remember_match("id")
-                            if file_count and file_count == len(filelist):
-                                meta.file_count_match = file_count
-                                logger.debug(f"[debug] File count match found: {meta.file_count_match}")
-                                remember_match("file_count")
-                                return False
+                elif record_filename_match():
+                    return False
                 if tracker_name in ["BEYONDHD"]:
                     # BEYONDHD: compare sizes
                     entry_size = coerce_int(entry.get("size"))
