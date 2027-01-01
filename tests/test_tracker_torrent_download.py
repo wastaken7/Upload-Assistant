@@ -102,3 +102,49 @@ async def test_replacement_error_preserves_existing_file(tmp_path, monkeypatch):
     assert await Common({}).download_tracker_torrent(meta, "TEST", downurl="https://example.invalid/download") is None
     assert path.read_bytes() == original
     assert list(path.parent.iterdir()) == [path]
+
+
+@pytest.mark.asyncio
+async def test_download_preserves_redirect_cookies_without_leaking_or_pooling(tmp_path, monkeypatch):
+    from src import http_client
+
+    meta, path = _target(tmp_path)
+    seen_cookies: list[tuple[str, str | None]] = []
+    orig_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_cookies.append((request.url.path, request.headers.get("Cookie")))
+        if request.url.path == "/download":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://example.invalid/final", "Set-Cookie": "dl_token=hop1; Path=/"},
+                request=request,
+            )
+        if request.url.path == "/final":
+            if request.headers.get("Cookie") != "dl_token=hop1":
+                return httpx.Response(403, content=b"missing cookie", request=request)
+            return httpx.Response(200, content=TORRENT, request=request)
+        return httpx.Response(404, request=request)
+
+    class RealSubclassClient(orig_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", RealSubclassClient)
+    assert not http_client.is_mocked_async_client()
+
+    result1 = await Common({}).download_tracker_torrent(meta, "TEST", downurl="https://example.invalid/download")
+    result2 = await Common({}).download_tracker_torrent(meta, "TEST", downurl="https://example.invalid/download")
+
+    assert result1 == f"{tmp_path}/tmp/download/[TEST].torrent"
+    assert result2 == f"{tmp_path}/tmp/download/[TEST].torrent"
+    assert path.read_bytes() == TORRENT
+    # Hop 1 never sees the previous download's cookie; hop 2 receives the transient hop-1 cookie.
+    assert seen_cookies == [
+        ("/download", None),
+        ("/final", "dl_token=hop1"),
+        ("/download", None),
+        ("/final", "dl_token=hop1"),
+    ]
+    assert len(http_client._LOOP_CLIENTS) == 0
