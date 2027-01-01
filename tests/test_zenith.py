@@ -2,12 +2,16 @@
 """Regression tests for Zenith-specific names."""
 
 import asyncio
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from torf import Torrent
 
 from src.meta import Meta
+from src.torrent_manifest import TorrentManifest
+from src.trackers.UNIT3D import UNIT3D
 from src.trackers.UNIT3D.zenith import Zenith
 
 CONFIG: dict[str, Any] = {"DEFAULT": {}, "TRACKERS": {"ZENITH": {}}}
@@ -496,3 +500,62 @@ def test_zenith_ebook_description_has_language_and_series() -> None:
     assert language in standalone
     assert "Series" not in standalone
     assert language not in description(_audiobook())
+
+
+def _upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *files: str, in_folder: bool = True, keep_folder: bool = False) -> tuple[bool, list[tuple[str, ...]], Meta]:
+    """Fake an upload and return the files in the torrent Zenith would get."""
+    folder = tmp_path / "Ada Example - Invented Novel (2020)"
+    folder.mkdir()
+    for name in (*files, "cover.jpg"):
+        (folder / name).write_bytes(bytes(range(256)) * 400)
+    books = [str(folder / name) for name in files]
+    meta = _audiobook(base_dir=str(tmp_path / "ua"), uuid="release", path=str(folder) if in_folder else books[0], isdir=in_folder, filelist=books)
+    # UA drops the folder around a single file by default.
+    torrent = Torrent(path=folder if len(books) > 1 or keep_folder else books[0], private=True, piece_size=16384)
+    torrent.generate()
+    staging = tmp_path / "BASE.torrent"
+    torrent.write(staging)
+    manifest = TorrentManifest(meta.base_dir, meta.uuid)
+    manifest.register(staging, "base", "generated", make_default=True)
+    monkeypatch.setattr(UNIT3D, "upload", AsyncMock(return_value=True))
+
+    result = asyncio.run(Zenith(CONFIG).upload(meta))
+
+    selected = manifest.selected_path("ZENITH") or manifest.default_path("base")
+    assert selected is not None
+    return result, sorted(Path(str(file)).parts for file in Torrent.read(selected).files), meta
+
+
+def test_zenith_wraps_a_single_m4b_in_its_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, files, _ = _upload(tmp_path, monkeypatch, "Invented Novel.m4b")
+    assert result is True
+    assert files == [("Ada Example - Invented Novel (2020)", "Invented Novel.m4b")]
+
+
+@pytest.mark.parametrize(
+    "names,options,expected",
+    [
+        (("Invented Novel.m4b",), {"in_folder": False}, [("Invented Novel.m4b",)]),
+        (("Invented Novel.mp3",), {}, [("Invented Novel.mp3",)]),
+        (("Invented Novel.m4b",), {"keep_folder": True}, [("Ada Example - Invented Novel (2020)", name) for name in ("Invented Novel.m4b", "cover.jpg")]),
+        (("01.mp3", "02.mp3"), {}, [("Ada Example - Invented Novel (2020)", name) for name in ("01.mp3", "02.mp3", "cover.jpg")]),
+    ],
+)
+def test_zenith_leaves_other_audiobook_torrents_alone(
+    names: tuple[str, ...], options: dict[str, bool], expected: list[tuple[str, ...]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, files, _ = _upload(tmp_path, monkeypatch, *names, **options)
+    assert result is True
+    assert files == expected
+
+
+@pytest.mark.parametrize("failure", [None, OSError("unreadable torrent")])
+def test_zenith_stops_when_the_m4b_cannot_be_wrapped(failure: Exception | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(*_args: Any) -> None:
+        if failure:
+            raise failure
+
+    monkeypatch.setattr("src.trackers.UNIT3D.zenith.select_folder_variant", wrap)
+    result, _, meta = _upload(tmp_path, monkeypatch, "Invented Novel.m4b")
+    assert result is False
+    assert "top-level folder" in meta.tracker_status["ZENITH"]["status_message"]

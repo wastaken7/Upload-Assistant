@@ -1,3 +1,4 @@
+import asyncio
 import re
 import unicodedata
 from dataclasses import replace
@@ -9,6 +10,7 @@ from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.get_name import NameComponents, build_name_components
 from src.meta import Meta
+from src.torrent_folder import select_folder_variant
 from src.trackers.common import Common
 from src.trackers.naming import BLU_EDITION_TERMS, VideoNameRules, build_video_name
 from src.trackers.UNIT3D import UNIT3D, ParamsList
@@ -676,6 +678,21 @@ class Zenith(UNIT3D):
             if meta.asin:
                 data["asin"] = meta.asin
         return data
+
+    async def upload(self, meta: Meta) -> bool:
+        """Zenith wants a single M4B inside its folder."""
+        if meta.audiobook and meta.isdir and len(meta.filelist) == 1 and Path(meta.filelist[0]).suffix.lower() == ".m4b":
+            current = await self.common.get_base_torrent_path(meta, self.tracker, self.tracker_config)
+            if current is not None:
+                try:
+                    wrapped = await asyncio.to_thread(select_folder_variant, meta, self.tracker, current)
+                except Exception as e:
+                    wrapped = None
+                    logger.info(f"{self.tracker}: [yellow]Could not wrap the torrent in a folder: {e}[/yellow]")
+                if wrapped is None:
+                    meta.tracker_status.setdefault(self.tracker, {})["status_message"] = "data error: no torrent with a top-level folder could be prepared"
+                    return False
+        return await super().upload(meta)
 
     async def get_additional_files(self, meta: Meta) -> dict[str, tuple[str, bytes, str]]:
         files = await super().get_additional_files(meta)
