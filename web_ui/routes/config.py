@@ -17,6 +17,7 @@ from web_ui.config_store import (
     ConfigSection,
     _audit_config_updates,
     _build_config_items,
+    _ConfigEditor,
     _configured_torrent_client_names,
     _extract_example_metadata,
     _parse_config_source,
@@ -238,8 +239,9 @@ def config_set_tracker_overrides():
     config_path = context_mod.STATE_DIR / "data" / "config.py"
     original_bytes = config_path.read_bytes()
     source = original_bytes.decode("utf-8")
-    user_config = _parse_config_source(source)
-    user_trackers = _as_dict(user_config.get("TRACKERS")) or {}
+    editor = _ConfigEditor(source)
+    trackers = editor.read(["TRACKERS"])
+    user_trackers = _as_dict(trackers) or {}
     actual_user_name = next(
         (str(name) for name in user_trackers if str(name).upper() == tracker_name),
         actual_example_name,
@@ -251,17 +253,13 @@ def config_set_tracker_overrides():
         return jsonify({"success": False, "error": "This tracker has no DEFAULT override block"}), 400
 
     try:
-        if not isinstance(user_config.get("TRACKERS"), Mapping):
-            source = _replace_config_value_in_source(source, ["TRACKERS"], "{}")
+        if not isinstance(trackers, Mapping):
+            editor.replace(["TRACKERS"], "{}")
         if not isinstance(user_trackers.get(actual_user_name), Mapping):
-            source = _replace_config_value_in_source(source, ["TRACKERS", actual_user_name], "{}")
+            editor.replace(["TRACKERS", actual_user_name], "{}")
         for key in override_keys:
-            source = _replace_config_value_in_source(
-                source,
-                ["TRACKERS", actual_user_name, key],
-                _python_literal(example_tracker[key] if enabled else None),
-            )
-        replace_config_source(config_path, source, original_bytes)
+            editor.replace(["TRACKERS", actual_user_name, key], _python_literal(example_tracker[key] if enabled else None))
+        replace_config_source(config_path, editor.render(), original_bytes)
         try:
             security_mod._write_audit_log(
                 "set_tracker_default_overrides",
@@ -304,14 +302,13 @@ def config_update():
     example_config = config_store_mod._load_config_from_file(context_mod.CODE_DIR / "data" / "example_config.py") or {}
     records: list[dict[str, Any]] = []
     try:
-        for update in cast(list[dict[str, Any]], updates):
-            source, record = config_store_mod._apply_config_update(source, example_config, update)
-            records.append(record)
+        editor = _ConfigEditor(source)
+        records.extend(config_store_mod._apply_config_update(editor, example_config, update) for update in cast(list[dict[str, Any]], updates))
         if any(record["path"][0] == "TRACKERS" and (len(record["path"]) <= 2 or record["path"][2] == "cli_alias") for record in records):
             # Validate the final batch, so two aliases can be swapped together.
-            tracker_cli_aliases(_parse_config_source(source))
+            tracker_cli_aliases(editor.read([]))
         # A bad edit anywhere in the batch leaves the original file untouched.
-        replace_config_source(config_path, source, original_bytes)
+        replace_config_source(config_path, editor.render(), original_bytes)
     except (ValueError, TypeError) as error:
         return jsonify({"success": False, "error": str(error)}), 400
     except ConfigSyncError as error:

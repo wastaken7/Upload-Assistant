@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
+from src.config_sync import _config_assignment
 from web_ui import context as context_mod
 from web_ui import security as security_mod
 from web_ui.context import console
@@ -217,135 +218,95 @@ def _format_dict(dict_node: ast.Dict, indent_level: int) -> list[str]:
     return lines
 
 
+class _ConfigEditor:
+    """Stage one save in a request-local syntax tree, keeping edits visible in order."""
+
+    def __init__(self, source: str) -> None:
+        self._source = source
+        self._tree = ast.parse(source)
+        assignment = _config_assignment(self._tree)
+        if assignment is None or not isinstance(assignment.value, ast.Dict):
+            raise ValueError("Config assignment not found")
+        self._root = assignment.value
+        # Validate the original config before editing, even for keys we will replace.
+        ast.literal_eval(self._root)
+        self._changed = False
+
+    @staticmethod
+    def _index(node: ast.Dict, key: str) -> int | None:
+        # As in literal_eval, the last occurrence of a key is the effective one.
+        for index in reversed(range(len(node.keys))):
+            candidate = node.keys[index]
+            if isinstance(candidate, ast.Constant) and candidate.value == key:
+                return index
+        return None
+
+    def read(self, path: list[str]) -> Any:
+        """Return a snapshot so later edits cannot change earlier audit records."""
+        node: ast.expr = self._root
+        for key in path:
+            if not isinstance(node, ast.Dict):
+                return None
+            index = self._index(node, key)
+            if index is None:
+                return None
+            node = node.values[index]
+        return ast.literal_eval(node)
+
+    def replace(self, path: list[str], literal: str) -> None:
+        value = ast.parse(literal, mode="eval").body
+        ast.literal_eval(value)
+        self._edit(path, value)
+
+    def remove(self, path: list[str]) -> None:
+        self._edit(path, None)
+
+    def _edit(self, path: list[str], value: ast.expr | None) -> None:
+        node = self._root
+        for key in path[:-1]:
+            index = self._index(node, key)
+            if index is None:
+                if value is None:
+                    return
+                child = ast.Dict(keys=[], values=[])
+                node.keys.append(ast.Constant(value=key))
+                node.values.append(child)
+            else:
+                child = node.values[index]
+                if not isinstance(child, ast.Dict):
+                    if value is None:
+                        return
+                    raise ValueError("Invalid path for config update")
+            node = child
+
+        key = path[-1]
+        index = self._index(node, key)
+        if value is None:
+            if index is None:
+                return
+            del node.keys[index]
+            del node.values[index]
+        elif index is None:
+            node.keys.append(ast.Constant(value=key))
+            node.values.append(value)
+        else:
+            node.values[index] = value
+        self._changed = True
+
+    def render(self) -> str:
+        return _format_config_tree(self._tree) if self._changed else self._source
+
+
 def _replace_config_value_in_source(source: str, key_path: list[str], new_value: str) -> str:
-    tree = ast.parse(source)
-    config_assign: ast.Assign | ast.AnnAssign | None = None
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "config":
-                    config_assign = node
-                    break
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "config":
-            config_assign = node
-        if config_assign:
-            break
-
-    if config_assign is None or not isinstance(config_assign.value, ast.Dict):
-        raise ValueError("Config assignment not found")
-
-    current_dict = config_assign.value
-    target_node: ast.AST | None = None
-
-    for i, key in enumerate(key_path):
-        found = False
-        for k_node, v_node in zip(current_dict.keys, current_dict.values, strict=False):
-            if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str) and k_node.value == key:
-                if isinstance(v_node, ast.Dict):
-                    if i < len(key_path) - 1:  # Not the final key
-                        current_dict = v_node
-                        found = True
-                        break
-                    # Final key - update existing value
-                    target_node = v_node
-                    found = True
-                    break
-                target_node = v_node
-                found = True
-                break
-
-        if not found:
-            if i == len(key_path) - 1:  # Final key doesn't exist - need to add it
-                # Add new key-value pair to current_dict
-                new_key_node = ast.Constant(value=key)
-                new_value_node = ast.parse(new_value, mode="eval").body
-
-                current_dict.keys.append(new_key_node)
-                current_dict.values.append(new_value_node)
-
-                # Reconstruct the source with the new key using proper formatting
-                return _format_config_tree(tree)
-            # Sparse user configs may omit an entire example-backed section.
-            # Build its parents in the staged AST, without replacing scalars.
-            new_dict_node = ast.Dict(keys=[], values=[])
-            current_dict.keys.append(ast.Constant(value=key))
-            current_dict.values.append(new_dict_node)
-            current_dict = new_dict_node
-            continue
-
-        if target_node is not None and i < len(key_path) - 1:
-            raise ValueError("Invalid path for config update")
-
-    if target_node is None:
-        raise ValueError("Target node not found")
-
-    if not hasattr(target_node, "lineno") or not hasattr(target_node, "end_lineno"):
-        raise ValueError("Unable to locate config value position")
-
-    lineno = cast(int | None, getattr(target_node, "lineno", None))
-    end_lineno = cast(int | None, getattr(target_node, "end_lineno", None))
-    col_offset = cast(int, getattr(target_node, "col_offset", 0))
-    end_col_offset = cast(int, getattr(target_node, "end_col_offset", 0))
-    if lineno is None or end_lineno is None:
-        raise ValueError("Unable to locate config value position")
-
-    lines = source.splitlines(keepends=True)
-    start = sum(len(line) for line in lines[: lineno - 1]) + col_offset
-    end = sum(len(line) for line in lines[: end_lineno - 1]) + end_col_offset
-
-    updated_source = f"{source[:start]}{new_value}{source[end:]}"
-
-    # Reformat the entire config to ensure consistent styling
-    updated_tree = ast.parse(updated_source)
-    return _format_config_tree(updated_tree)
+    editor = _ConfigEditor(source)
+    editor.replace(key_path, new_value)
+    return editor.render()
 
 
 def _remove_config_key_in_source(source: str, key_path: list[str]) -> str:
-    """Remove a key from the config source if it exists"""
-    tree = ast.parse(source)
-    config_assign: ast.Assign | ast.AnnAssign | None = None
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "config":
-                    config_assign = node
-                    break
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "config":
-            config_assign = node
-        if config_assign:
-            break
-
-    if config_assign is None or not isinstance(config_assign.value, ast.Dict):
-        return source  # No config found, return as-is
-
-    current_dict = config_assign.value
-
-    for i, key in enumerate(key_path):
-        found = False
-        for j, (k_node, v_node) in enumerate(zip(current_dict.keys, current_dict.values, strict=False)):
-            if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str) and k_node.value == key:
-                if isinstance(v_node, ast.Dict):
-                    if i < len(key_path) - 1:  # Not the final key
-                        current_dict = v_node
-                        found = True
-                        break
-                    # Final key - remove it
-                    # Remove the key-value pair
-                    del current_dict.keys[j]
-                    del current_dict.values[j]
-                    # Reconstruct the source
-                    return _format_config_tree(tree)
-                if i == len(key_path) - 1:  # Final key - remove it
-                    del current_dict.keys[j]
-                    del current_dict.values[j]
-                    return _format_config_tree(tree)
-                found = True
-                break
-
-        if not found:
-            return source  # Key not found, return as-is
-
-    return source  # Should not reach here
+    editor = _ConfigEditor(source)
+    editor.remove(key_path)
+    return editor.render()
 
 
 _RELEASE_GROUP_OVERRIDE_FIELDS = (
@@ -939,9 +900,8 @@ def _configured_torrent_client_names(
     return sorted(configured, key=str.casefold)
 
 
-def _apply_config_update(source: str, example_config: dict[str, Any], data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _apply_config_update(editor: _ConfigEditor, example_config: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     """Validate and stage one edit without writing any changes to disk."""
-    prior_config = _parse_config_source(source)
     path_raw = data.get("path", [])
     path: list[str] = []
     if _is_obj_list(path_raw) and all(isinstance(part, str) and part for part in path_raw):
@@ -953,7 +913,7 @@ def _apply_config_update(source: str, example_config: dict[str, Any], data: dict
     example_value = _get_nested_value(example_config, path)
 
     if example_value is None and len(path) >= 3 and path[0] == "TORRENT_CLIENTS":
-        user_client = _get_nested_value(prior_config, path[:2])
+        user_client = editor.read(path[:2])
         example_clients = _as_dict(example_config.get("TORRENT_CLIENTS")) or {}
         user_client_config = _as_dict(user_client)
         if user_client_config:
@@ -976,7 +936,7 @@ def _apply_config_update(source: str, example_config: dict[str, Any], data: dict
     if is_tracker_default_override and example_value is None and isinstance(_get_nested_value(example_config, path[:2]), Mapping):
         # Existing overrides may outlive a field's entry in the tracker template.
         # Keep those displayed fields editable/inheritable without adding new ones.
-        saved_tracker = _as_dict(_get_nested_value(prior_config, path[:2])) or {}
+        saved_tracker = _as_dict(editor.read(path[:2])) or {}
         if key in saved_tracker:
             example_value = _get_nested_value(example_config, ["DEFAULT", key])
             if example_value is None:
@@ -1006,7 +966,7 @@ def _apply_config_update(source: str, example_config: dict[str, Any], data: dict
     if redacted_path is not None:
         raise ValueError(f"Refusing to save the redacted placeholder for {'/'.join(redacted_path)}; re-enter the value")
     if len(path) == 2 and path[0] == "TRACKERS" and coerced_value == {} and isinstance(example_value, Mapping):
-        saved_trackers = _as_dict(prior_config.get("TRACKERS")) or {}
+        saved_trackers = _as_dict(editor.read(["TRACKERS"])) or {}
         if path[1].casefold() not in {str(name).casefold() for name in saved_trackers}:
             # Startup sync never fills tracker blocks, so persist the template
             # values the WebUI displays. DEFAULT overrides remain inherited.
@@ -1023,34 +983,34 @@ def _apply_config_update(source: str, example_config: dict[str, Any], data: dict
         raise ValueError(f"Invalid {key} value")
     if is_release_group_override:
         _validate_release_group_overrides(coerced_value)
-    new_value_literal = _python_literal(coerced_value)
 
     # Keep optional WebUI-managed values out of config.py when they are unused.
     # Tracker overrides instead retain None to inherit subsequent DEFAULT changes.
-    key = path[-1] if path else ""
     should_remove_empty_value = (key in ["injecting_client_list", "searching_client_list"] and coerced_value == []) or (
         is_optional_arr_field and (coerced_value == "" or force_remove_optional_arr_field)
     )
-    prior_value = _get_nested_value(prior_config, path)
+    prior_value = editor.read(path)
     if should_remove_empty_value:
-        updated_source = _remove_config_key_in_source(source, path)
+        editor.remove(path)
     else:
         if len(path) == 2 and path[0] == "DEFAULT":
             from src.screenshot_overlays import OVERLAY_KEYS, overlay_enabled, overlay_options
 
-            prior_defaults = _as_dict(prior_config.get("DEFAULT")) or {}
             if key == "frame_overlay":
                 # Freeze legacy label preferences before changing the master so
                 # switching off and back on restores exactly the same selections.
+                prior_defaults = _as_dict(editor.read(["DEFAULT"])) or {}
                 for overlay_key, selected in overlay_options(prior_defaults).items():
                     if overlay_key not in prior_defaults:
-                        source = _replace_config_value_in_source(source, ["DEFAULT", overlay_key], _python_literal(selected))
-            elif key in OVERLAY_KEYS and "frame_overlay" not in prior_defaults:
+                        editor.replace(["DEFAULT", overlay_key], _python_literal(selected))
+            elif key in OVERLAY_KEYS:
                 # Editing labels must preserve the master state shown in the UI,
                 # including configs that have never saved an explicit master.
-                source = _replace_config_value_in_source(source, ["DEFAULT", "frame_overlay"], _python_literal(overlay_enabled(prior_defaults)))
-        updated_source = _replace_config_value_in_source(source, path, new_value_literal)
-    return updated_source, {
+                prior_defaults = _as_dict(editor.read(["DEFAULT"])) or {}
+                if "frame_overlay" not in prior_defaults:
+                    editor.replace(["DEFAULT", "frame_overlay"], _python_literal(overlay_enabled(prior_defaults)))
+        editor.replace(path, _python_literal(coerced_value))
+    return {
         "path": path,
         "value": coerced_value,
         "prior_value": prior_value,
