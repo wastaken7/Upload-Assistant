@@ -151,6 +151,7 @@ DEFAULT_KEY_TYPES: dict[str, tuple[type, ...]] = {
     "print_tracker_links": (bool,),
     "search_requests": (bool,),
     "check_predb": (bool,),
+    "check_name_against_mediainfo": (bool,),
     "prefer_max_16_torrent": (bool,),
     "cross_seeding": (bool,),
     "cross_seed_check_everything": (bool,),

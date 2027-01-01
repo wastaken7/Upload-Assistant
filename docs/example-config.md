@@ -320,6 +320,15 @@ Implementation notes:
 - `mkbrr`/`mkbrr_threads` are copied into `meta` during prep (`src/prep.py`) and applied during torrent creation (`src/torrentcreate.py`).
 - If mkbrr fails, Upload Assistant falls back to the internal `torf` torrent builder.
 
+### Release name check
+
+- `check_name_against_mediainfo` (bool): Compare the release name with MediaInfo and warn about claims the file disproves (resolution, video and audio codecs, channels, HDR/DV, Atmos, and DUAL/MULTi with a single audio language).
+
+Implementation notes:
+
+- The check runs in `src/prep_helpers.py` (`validate_media`) for movies and TV that are not discs. Attended runs ask whether to go on (default: no); unattended runs only log the warning.
+- A track language is the tag written in the file, not the spoken language, and the source (WEB-DL, BluRay) and service are not in MediaInfo, so none of these are checked.
+
 ### User overrides
 
 - `user_overrides` (bool): Use argument overrides from `data/templates/user-args.json`.
