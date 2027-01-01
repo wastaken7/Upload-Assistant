@@ -562,8 +562,8 @@ class Prep:
 
     async def get_cat(self, _video: str, meta: Meta) -> str | None:
         if meta.manual_category and meta.manual_category.strip().upper() != "SPORTS":
-            manual_category = meta.manual_category
-            return manual_category.upper() if isinstance(manual_category, str) else None
+            manual_category = meta.manual_category.strip().upper()
+            return "GAME" if manual_category == "SOFTWARE" else manual_category
 
         candidate = Path(meta.path or "")
         if prep_helpers.is_music_release_name(str(candidate)):

@@ -246,7 +246,6 @@ INCOMPLETE_PACK_TRACKERS = frozenset(
         "AITHER",
         "AVISTAZ",
         "CINEMAZ",
-        "DARKPEERS",
         "HAWKEUNO",
         "HDBITS",
         "HDSPACE",

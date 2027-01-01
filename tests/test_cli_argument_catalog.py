@@ -49,7 +49,7 @@ def test_webui_catalog_describes_value_shapes() -> None:
 
     assert catalog["--debug"]["kind"] == "flag"
     assert catalog["--category"]["kind"] == "choice"
-    assert catalog["--category"]["choices"] == ["movie", "tv", "sports", "fanres", "book", "game", "music", "xxx"]
+    assert catalog["--category"]["choices"] == ["movie", "tv", "sports", "fanres", "book", "game", "software", "music", "xxx"]
     assert "-c" in catalog["--category"]["aliases"]
     assert catalog["--tag"]["kind"] == "multi"
     assert catalog["--tracker-id"]["kind"] == "append"

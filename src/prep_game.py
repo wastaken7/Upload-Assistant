@@ -931,6 +931,11 @@ async def gather_game_prep(
         title_query = Path(videopath).stem
     title_query = clean_game_search_title(str(title_query or ""))
 
+    if (meta.manual_category or "").upper() == "SOFTWARE":
+        meta.title = meta.title or title_query
+        meta.igdb_id = 0
+        return
+
     # An exact GGN torrent comment is authoritative; otherwise search by title.
     ggn_fields: set[str] = set()
     steam_enriched_id: str | None = None

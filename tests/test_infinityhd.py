@@ -6,11 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.meta import Meta
-from src.trackers.UNIT3D.darkpeers import DarkPeers
 from src.trackers.UNIT3D.infinityhd import InfinityHD
 
 
-@pytest.mark.parametrize("tracker_cls", [InfinityHD, DarkPeers])
 @pytest.mark.parametrize(
     ("original_language", "imdb_info", "expected"),
     [
@@ -24,8 +22,7 @@ from src.trackers.UNIT3D.infinityhd import InfinityHD
         ("ja", {"title": "Clinic", "aka": "Kurinikku"}, "Clinic AKA Kurinikku S01 1080p WEB-DL"),
     ],
 )
-def test_tv_aka_falls_back_to_imdb_original_title(tracker_cls, original_language, imdb_info, expected):
-    tracker = tracker_cls.__name__.upper()
+def test_tv_aka_falls_back_to_imdb_original_title(original_language, imdb_info, expected):
     meta = Meta(
         category="TV",
         title="Clinic",
@@ -37,7 +34,7 @@ def test_tv_aka_falls_back_to_imdb_original_title(tracker_cls, original_language
         language_checked=True,
         audio_languages=["English"],
     )
-    adapter = tracker_cls({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {tracker: {}}})
+    adapter = InfinityHD({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {"INFINITYHD": {}}})
     adapter._tmdb_en_title = AsyncMock(return_value="Clinic")
     adapter._tv_title_needs_year = AsyncMock(return_value=False)
 

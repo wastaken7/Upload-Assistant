@@ -22,7 +22,6 @@ TRACKERS = (
     "AVISTAZ",
     "HDTORRENTS",
     "RASTASTUGAN",
-    "DARKPEERS",
     "IPTORRENTS",
     "HDSPACE",
     "TORRENTLEECH",
@@ -54,10 +53,7 @@ def make_meta(**overrides):
 
 
 def make_tracker(name):
-    tracker = tracker_class_map[name]({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {name: {}}})
-    if name == "DARKPEERS":
-        tracker._tv_title_needs_year = AsyncMock(return_value=False)
-    return tracker
+    return tracker_class_map[name]({"DEFAULT": {"tmdb_api": "test-key"}, "TRACKERS": {name: {}}})
 
 
 @pytest.mark.asyncio
