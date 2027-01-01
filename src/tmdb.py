@@ -809,12 +809,12 @@ async def get_tmdb_id(
             if converted:
                 converted_title = " ".join(words)
                 logger.debug(f"[bold yellow]Trying with roman numerals converted: {converted_title}[/bold yellow]")
+                # This is the first query. Any caller-requested retry delay ran above.
                 result = await search_tmdb_id(
                     converted_title,
                     search_year,
                     original_category,
                     untouched_filename,
-                    attempted + 1,
                     debug=debug,
                     secondary_title=secondary_title,
                     path=path,
