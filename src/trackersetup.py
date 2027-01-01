@@ -499,7 +499,8 @@ class TrackerSetup:
         if not meta.tag:
             return False
 
-        group_tags = meta.tag[1:].lower()
+        lst_video = tracker.upper() == "LST" and meta.category in ("MOVIE", "TV")
+        group_tags = meta.tag.removeprefix("-").strip().casefold() if lst_video else meta.tag[1:].lower()
         if "taoe" in group_tags:
             group_tags = "taoe"
 
@@ -519,6 +520,8 @@ class TrackerSetup:
             "ZENITH",
         ):
             file_path = await self.get_banned_groups(meta, tracker)
+            if lst_video and (not file_path or file_path == "empty"):
+                return self._lst_ban_list_unavailable(meta)
             if file_path == "empty":
                 logger.info(f"[bold red]No banned groups found for '{tracker}'.")
                 return False
@@ -535,13 +538,28 @@ class TrackerSetup:
             try:
                 if file_path:
                     content = await asyncio.to_thread(self._read_file, file_path)
-                    data = json.loads(content)
-                    raw_data = data.get("raw_data")
+                    data: JsonDict = json.loads(content)
+                    if lst_video and not _is_str_dict(data):
+                        return self._lst_ban_list_unavailable(meta)
+                    raw_data: object = data.get("raw_data")
                     # Keep the site's reason, when it sends one, to show it as the note.
                     raw_items = [cast(JsonDict, item) for item in (cast(list[Any], raw_data) if isinstance(raw_data, list) else []) if isinstance(item, dict)]
                     with_reasons = [[str(item["name"]), str(item.get("reason") or "")] for item in raw_items if item.get("name")]
                     banned_groups = data.get("banned_groups", "")
-                    if with_reasons:
+                    if lst_video:
+                        names: list[str] = []
+                        if _is_obj_list(raw_data) and raw_data:
+                            for item in cast(list[object], raw_data):
+                                name = item.get("name") if _is_str_dict(item) else item
+                                if not isinstance(name, str):
+                                    return self._lst_ban_list_unavailable(meta)
+                                names.append(name.strip().casefold())
+                        elif isinstance(banned_groups, str):
+                            names = [name.strip().casefold() for name in banned_groups.split(",")]
+                        if not names or not all(names):
+                            return self._lst_ban_list_unavailable(meta)
+                        banned_group_list = names
+                    elif with_reasons:
                         banned_group_list = with_reasons
                     elif banned_groups:
                         banned_group_list = banned_groups.split(", ")
@@ -551,7 +569,11 @@ class TrackerSetup:
                         synced = {str(item[0] if isinstance(item, list) else item).lower() for item in banned_group_list}
                         banned_group_list = [*banned_group_list, *(group for group in built_in_groups if str(group).lower() not in synced)]
 
-            except (FileNotFoundError, json.JSONDecodeError) as e:
+            except (OSError, ValueError) as e:
+                if lst_video:
+                    return self._lst_ban_list_unavailable(meta)
+                if not isinstance(e, (FileNotFoundError, json.JSONDecodeError)):
+                    raise
                 problem = "not found" if isinstance(e, FileNotFoundError) else "could not be parsed"
                 if not banned_group_list:
                     logger.info(f"[bold red]Banned group file for '{tracker}' {problem}.")
@@ -579,6 +601,9 @@ class TrackerSetup:
                     result = True
 
         if result:
+            if lst_video:
+                meta.tracker_status.setdefault("LST", {})["status_message"] = f"Banned release group: {meta.tag.lstrip('-')}"
+                return True
             if not meta.unattended or meta.unattended_confirm:
                 try:
                     with webui_events.field_prompt(
@@ -598,6 +623,13 @@ class TrackerSetup:
             return True
 
         return False
+
+    @staticmethod
+    def _lst_ban_list_unavailable(meta: Meta) -> bool:
+        message = "Cannot verify the LST banned group list. Retry when the list is available."
+        logger.info(f"[bold red]{message}[/bold red]")
+        meta.tracker_status.setdefault("LST", {})["status_message"] = message
+        return True
 
     async def write_internal_claims_to_file(self, file_path: str | Path, data: list[JsonDict]) -> None:
         try:

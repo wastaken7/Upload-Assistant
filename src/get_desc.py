@@ -2263,8 +2263,13 @@ class DescriptionBuilder:
         *,
         main_screenshots: bool = True,
     ) -> str:
+        # LST requires a VOB report per DVD, independent of screenshot settings.
+        lst_dvd = self.tracker == "LST" and meta.category in ("MOVIE", "TV") and meta.is_disc == "DVD"
         if main_screenshots and not images:
-            return ""
+            if not lst_dvd:
+                return ""
+            main_screenshots = False
+            multi_screens = 0
         if not main_screenshots:
             images = []  # The tracker gallery carries the primary captures.
             if meta.category == "GAME" or (not meta.discs and len(meta.filelist) < 2 and not (meta.comparison and meta.comparison_groups)):
@@ -2456,6 +2461,10 @@ class DescriptionBuilder:
                         self._append_screenshot_row_separator(desc_parts, img_index, screens_per_row)
                     desc_parts.append("[/center]\n\n")
                 else:
+                    if multi_screens != 0 or lst_dvd:
+                        desc_parts.append("[center]")
+                        self._append_disc_mediainfo(desc_parts, each, disc_bdinfo)
+                        desc_parts.append("[/center]\n\n")
                     if multi_screens != 0:
                         processed_count += 1
                         disc_name = each.get("name", f"Disc {i}")
@@ -2482,9 +2491,6 @@ class DescriptionBuilder:
                         drop_unapproved(new_images_key)
                         if meta.get(new_images_key):
                             logger.debug(f"[yellow]Found needed image URLs for {new_images_key}")
-                            desc_parts.append("[center]")
-                            self._append_disc_mediainfo(desc_parts, each, disc_bdinfo)
-                            desc_parts.append("[/center]\n\n")
                             # Use existing URLs from meta to write to descfile
                             desc_parts.append("[center]")
                             for img_index, img in enumerate(meta[new_images_key]):
@@ -2498,9 +2504,6 @@ class DescriptionBuilder:
                             # Increment retry_count for tracking but use unique disc keys for each disc
                             meta.retry_count += 1
                             meta[new_images_key] = []
-                            desc_parts.append("[center]")
-                            self._append_disc_mediainfo(desc_parts, each, disc_bdinfo)
-                            desc_parts.append("[/center]\n\n")
                             # Check if new screenshots already exist before running prep.screenshots
                             new_screens = [f.name for f in manifest_files(meta.base_dir, meta.uuid, f"FILE_{i}")]
                             if not new_screens:

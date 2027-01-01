@@ -35,7 +35,7 @@ RULES_PAGES: dict[str, RulesPage] = {
     "GREATPOSTERWALL": RulesPage("https://greatposterwall.com/rules.php?p=slots", date(2021, 12, 31)),
     "HDTORRENTS": RulesPage("https://hd-torrents.org/rules.php#dupe", date(2026, 4, 24)),
     "HOMIEHELPDESK": RulesPage("https://homiehelpdesk.net/pages/7#trumping-and-coexistence-rules", date(2026, 10, 4)),
-    "LST": RulesPage("https://lst.gg/wiki/26#slots-coexistence-trumping", date(2026, 11, 29)),
+    "LST": RulesPage("https://lst.gg/wiki/26#slots-coexistence-trumping", date(2026, 12, 22)),
     "LUMINARR": RulesPage("https://luminarr.me/wikis/10#coexistence", date(2026, 8, 11)),
     "MTEAM": RulesPage("https://wiki.m-team.cc/zh-tw/upload-rules", date(2026, 11, 14)),
     # The page shows no update date; this is when the rules were transcribed.
