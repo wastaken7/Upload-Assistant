@@ -21,7 +21,6 @@ ZENITH_NAME_RULES = VideoNameRules(
     english_dub_only=True,
     edition_terms=BLU_EDITION_TERMS,
     label_by_language_count=True,
-    disc_distributor=True,
 )
 # Zenith doesn't put a language label on discs.
 ZENITH_DISC_NAME_RULES = replace(ZENITH_NAME_RULES, label_by_language_count=False)

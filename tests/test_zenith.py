@@ -241,7 +241,7 @@ def test_zenith_disc_names_have_no_language_label() -> None:
     disc = {"type": "DISC", "is_disc": "BDMV", "source": "Blu-ray", "region": "GER", "audio": "DTS-HD MA 5.1", "audio_languages": ["English", "German"]}
 
     assert _name(_video(**disc)) == "Synthetic Feature 1999 1080p GER Blu-ray AVC DTS-HD MA 5.1-GRP"
-    assert _name(_video(**disc, distributor="CRITERION")) == "Synthetic Feature 1999 1080p Criterion GER Blu-ray AVC DTS-HD MA 5.1-GRP"
+    assert _name(_video(**disc, distributor="CRITERION")) == "Synthetic Feature 1999 1080p GER Blu-ray AVC DTS-HD MA 5.1-GRP"
 
 
 def test_zenith_uhd_is_cleared_only_for_web() -> None:
