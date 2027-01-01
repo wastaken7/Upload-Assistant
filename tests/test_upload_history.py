@@ -150,6 +150,17 @@ async def test_finished_item_is_recorded_with_ids_results_and_details(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_preflight_history_preserves_literal_clients_and_strips_ordinary_markup(tmp_path, history_on):
+    message = "Upload held before posting. Already on [red], routed to my [box] (MOVIE)."
+    statuses = {
+        "HELD": {"upload_success": False, "status_message": message, "retry_clients": []},
+        "OTHER": {"upload_success": False, "status_message": "[red]API error[/red]"},
+    }
+    await upload_history.record_item_async(_finished_meta(tmp_path, tracker_status=statuses), {})
+    assert dict(_rows(history_on, "SELECT tracker, message FROM history_trackers")) == {"HELD": message, "OTHER": "API error"}
+
+
+@pytest.mark.asyncio
 async def test_debug_runs_and_disabled_history_are_not_recorded(tmp_path, history_on):
     upload_history.begin_item()
     await upload_history.record_item_async(_finished_meta(tmp_path, debug=True), {})

@@ -15,8 +15,12 @@ import traceback
 from pathlib import Path
 from typing import cast
 
+from src.meta import Meta
+from src.torrent_clients.qui import RouteHold, torrent_endpoint
+from src.torrent_clients.routing import client_label, retry_clients
 from src.webui_events import GUI_ITEM_POSITION_ENV, GUI_RETRY_TRACKERS_ENV
 from src.webui_paths import MAX_UPLOAD_PATHS, QUEUE_ENV, QUEUE_HASH_ENV, ROOTS_ENV, InspectedDirectories
+from web_ui import config_store
 from web_ui import context as context_mod
 from web_ui import paths as paths_mod
 from web_ui import processes as processes_mod
@@ -106,6 +110,20 @@ def argument_presets():
         return jsonify({"success": True, "presets": next_presets})
 
 
+def _is_recovery(args: list[str]) -> bool:
+    return any(arg.partition("=")[0] == "--retry-injection" for arg in args)
+
+
+def _raw_recovery_args(raw: str) -> bool:
+    # Argparse accepts prefixes down to --ret. Never partially extract such
+    # a command, but leave option-like text in paths and labels alone.
+    fields = re.split(r"""(?:^|[,\s{])["']?(args|path|session_id|label|schedule)["']?\s*[:=]""", raw)
+    for key, value in zip(fields[1::2], fields[2::2], strict=True):
+        if key == "args" and any("--retry-injection".startswith(flag) for flag in re.findall(r"--ret[\w-]*", value)):
+            return True
+    return False
+
+
 def _save_queue_created_file(response: _ResponseLike) -> bool:
     """Only issued queue files count against the quota, not path validation."""
     data = response.get_json(silent=True)
@@ -148,6 +166,8 @@ def save_queue():
         file_path = tmp_dir / filename
 
         validated_items: list[tuple[str, list[str]]] = []
+        # Single-item requests get their global arguments only at /api/execute.
+        return_single_path = len(items) == 1 and data.get("return_single_path") is True
         inspected_directories: InspectedDirectories = set()
         # Item number by normalized content path, and by each of its parent folders.
         claimed_paths: dict[str, int] = {}
@@ -161,13 +181,15 @@ def save_queue():
             try:
                 if not isinstance(path, str) or not path.strip() or not isinstance(args, str):
                     raise ValueError("Path and arguments must be strings; path cannot be empty")
-                validated_path = paths_mod._validate_execution_path(path.strip(), inspected_directories=inspected_directories)
+                validated_args = paths_mod._validate_upload_assistant_args(shlex.split(args) if args else [], inspected_directories=inspected_directories)
+                validated_path = paths_mod._validate_execution_path(
+                    path.strip(), inspected_directories=inspected_directories, preserve_alias=return_single_path or _is_recovery(validated_args)
+                )
                 if paths_mod._is_generated_queue(validated_path):
                     raise ValueError("Nested queues are not allowed")
-                validated_args = paths_mod._validate_upload_assistant_args(shlex.split(args) if args else [], inspected_directories=inspected_directories)
             except (ValueError, TypeError) as err:
                 return jsonify({"error": f"Invalid queue item {number}: {err}", "success": False, "item": number}), 400
-            content_key = os.path.normcase(validated_path)
+            content_key = os.path.normcase(os.path.realpath(validated_path))
             parent_keys = [str(parent) for parent in Path(content_key).parents]
             # The same content twice, or a folder plus something inside it, would upload twice.
             overlapping = next((claimed_paths[key] for key in (content_key, *parent_keys) if key in claimed_paths), claimed_parents.get(content_key))
@@ -181,7 +203,7 @@ def save_queue():
         if not validated_items:
             return jsonify({"error": "No valid items provided", "success": False}), 400
 
-        if len(validated_items) == 1 and data.get("return_single_path") is True:
+        if return_single_path:
             return jsonify({"success": True, "path": validated_items[0][0], "queued": False})
 
         content = "".join(shlex.join([path, *args]) + "\n" for path, args in validated_items)
@@ -284,7 +306,13 @@ def execute_command():
             # `session_id` values.
             try:
                 raw = (request.get_data(as_text=True) or "").strip()
-                if raw:
+                if _raw_recovery_args(raw):
+                    # A partial parse could lose the recovery flag and launch a normal upload.
+                    try:
+                        data = _json_load_dict(raw)
+                    except ValueError:
+                        return jsonify({"error": "Client recovery requires valid JSON or form data", "success": False}), 400
+                elif raw:
                     # Quick normalization: single -> double quotes
                     candidate = raw.replace("'", '"')
                     # Quote unquoted keys like: {path:...} -> {"path":...}
@@ -321,7 +349,9 @@ def execute_command():
             return jsonify({"error": "No JSON data received", "success": False}), 400
 
         path = str(data.get("path", ""))
-        args = str(data.get("args", ""))
+        args = data.get("args", "")
+        if not isinstance(args, str):
+            return jsonify({"error": "Arguments must be a string", "success": False}), 400
         session_id = str(data.get("session_id", "default"))
         label = str(data.get("label", "")).strip()[:SESSION_LABEL_MAX_LENGTH]
         schedule_requested = data.get("schedule") is True
@@ -336,7 +366,8 @@ def execute_command():
             process_state: dict[str, object] | None = None
             try:
                 # Build command to run upload.py directly
-                validated_path = paths_mod._validate_execution_path(path)
+                parsed_args = shlex.split(args) if args else []
+                validated_path = paths_mod._validate_execution_path(path, preserve_alias=_is_recovery(parsed_args))
 
                 # Additional explicit assertion for static analysis: ensure the
                 # resolved path is within allowed browse roots and contains no
@@ -354,7 +385,6 @@ def execute_command():
 
                 # Add arguments if provided
                 if args:
-                    parsed_args = shlex.split(args)
                     try:
                         validated_args = paths_mod._validate_upload_assistant_args(parsed_args)
                     except ValueError as err:
@@ -738,6 +768,30 @@ def retry_session_trackers():
     if not _is_obj_list(raw_trackers) or not raw_trackers or not all(isinstance(name, str) and name.strip() for name in raw_trackers):
         return jsonify({"error": "Select at least one tracker to retry", "success": False}), 400
     trackers = list(dict.fromkeys(cast(str, name).strip().upper() for name in raw_trackers))
+    client = data.get("client")
+    # An explicit Automatic selection drops the old --client. A retry without
+    # a routing selector keeps its original client arguments.
+    if client is not None:
+        names = (Meta(client=client).requested_clients() or []) if isinstance(client, str) else []
+        try:
+            if (not names and client != "") or any(n.startswith("-") or n != client_label(n) for n in names):
+                raise ValueError
+            named = {n for n in names if not n.startswith("qui:")}
+            config = config_store._load_config_from_file(context_mod.STATE_DIR / "data" / "config.py") or {}
+            # Fallback choices may include unchanged example clients omitted from the general picker.
+            fallback = named.difference(config_store.configured_client_names()) if named else named
+            if fallback and not all(fallback.issubset(retry_clients(config, tracker)) for tracker in trackers):
+                raise ValueError
+            if client == "" or len(named) != len(names):
+                routing = config.get("TORRENT_ROUTING")
+                if not _is_str_dict(routing) or routing.get("enabled") is not True:
+                    return jsonify({"error": "Automatic routing is disabled. Select a named client.", "success": False}), 400
+                for name in names:
+                    if name.startswith("qui:"):
+                        torrent_endpoint(name)
+            client = ",".join(names)
+        except ValueError, RouteHold:
+            return jsonify({"error": "Invalid retry client", "success": False}), 400
 
     with active_processes_lock:
         process_state = session_state_mod.active_processes.get(session_id)
@@ -767,7 +821,7 @@ def retry_session_trackers():
         paths_mod._assert_safe_resolved_path(validated_path)
         if paths_mod._is_generated_queue(validated_path):
             raise ValueError("Nested queues are not allowed")
-        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon)
+        retry_args = tracker_retry_mod.retry_arguments(cast(list[str], process_state.get("retry_args") or []), item_args, trackers, anon=anon, client=client)
         validated_args = paths_mod._validate_upload_assistant_args(retry_args)
     except (OSError, ValueError, TypeError) as err:
         console.print(f"Refusing tracker retry for session {session_id}: {err}", markup=False)

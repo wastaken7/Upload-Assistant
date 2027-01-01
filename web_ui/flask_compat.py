@@ -133,7 +133,7 @@ class _LimiterLike(Protocol):
 
     def limit(
         self,
-        limit_value: str,
+        limit_value: str | Callable[[], str],
         *,
         key_func: Callable[[], str] | None = None,
         error_message: str | None = None,

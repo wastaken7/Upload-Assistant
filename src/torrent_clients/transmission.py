@@ -12,7 +12,7 @@ from src.torrent_folder import link_into_folder, wrapped_release_file
 
 
 class TransmissionClientMixin:
-    def transmission(self, path: str, torrent: Torrent, local_path: str, remote_path: str, client: dict[str, Any], meta: Meta) -> None:
+    def transmission(self, path: str, torrent: Torrent, local_path: str, remote_path: str, client: dict[str, Any], meta: Meta) -> bool:
         try:
             tr_client = transmission_rpc.Client(
                 protocol=client["transmission_protocol"],
@@ -24,7 +24,7 @@ class TransmissionClientMixin:
             )
         except Exception as e:
             logger.info(f"[bold red]Unable to connect to transmission: {e}")
-            return
+            return False
 
         logger.info("Connected to Transmission")
         wrapped = wrapped_release_file(torrent, meta.filelist)
@@ -51,3 +51,4 @@ class TransmissionClientMixin:
         tr_client.add_torrent(torrent=torrent.dump(), download_dir=path, labels=label)
 
         logger.debug(f"[cyan]Path: {path}")
+        return True

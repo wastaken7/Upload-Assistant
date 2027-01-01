@@ -991,7 +991,7 @@ class AmigosShare:
         tracker_status["status_message"] = f"{self.tracker} torrent uploaded successfully: {torrent_url}{pending}"
         return True
 
-    async def after_client_add(self, meta: Meta) -> None:
+    async def after_client_add(self, meta: Meta) -> bool:
         """Release our pending upload once the site sees the seed, as the page's Liberar button does.
 
         Only roles that release their own torrents can (Uploader and up); for the others the site answers 403 with the
@@ -999,8 +999,10 @@ class AmigosShare:
         """
         status = meta.tracker_status.get(self.tracker, {})
         torrent_id = status.get("torrent_id")
-        if not torrent_id or not status.get("release_pending"):
-            return
+        if not status.get("release_pending"):
+            return True
+        if not torrent_id:
+            return False
         url = f"{self.api_url}/torrents/{torrent_id}/release"
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.release_timeout
@@ -1014,15 +1016,16 @@ class AmigosShare:
                 body = response_json(response)
                 if response.status_code == 200 and _is_str_dict(body) and body.get("status") == "published":
                     status["status_message"] = str(status.get("status_message", "")).replace(PENDING_NOTE, " Released once the site saw the seed.")
-                    return
+                    status["release_pending"] = False
+                    return True
                 if response.status_code not in (422, 429):
                     logger.info(f"{self.tracker}: Not released ({error_text(body, f'HTTP {response.status_code}')}); it waits for moderation.", extra={"markup": False})
-                    return
+                    return False
                 if response.status_code == 429:
                     delay = retry_after_seconds(response.headers.get("Retry-After"), default=self.release_poll)
             if loop.time() + delay > deadline:
                 logger.info(
                     f"{self.tracker}: The site saw no seeder within {int(self.release_timeout)} s; release it at {self.torrent_url}{torrent_id}", extra={"markup": False}
                 )
-                return
+                return False
             await asyncio.sleep(delay)

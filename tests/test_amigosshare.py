@@ -392,6 +392,7 @@ def test_a_pending_upload_is_released_once_the_site_sees_the_seed() -> None:
 
     assert [(request.method, request.url.path) for request in requests] == [("POST", "/api/v1/torrents/123/release")] * 2
     assert requests[0].headers["Authorization"] == "Bearer asc_fictional"
+    assert meta.tracker_status["AMIGOSSHARE"]["release_pending"] is False
     assert meta.tracker_status["AMIGOSSHARE"]["status_message"] == "Uploaded. Released once the site saw the seed."
 
 
@@ -399,6 +400,7 @@ def test_a_role_that_cannot_release_leaves_the_upload_pending() -> None:
     meta, requests = _released([httpx.Response(403, json={"detail": "Seu cargo não libera os próprios torrents."})])
 
     assert len(requests) == 1
+    assert meta.tracker_status["AMIGOSSHARE"]["release_pending"] is True
     assert meta.tracker_status["AMIGOSSHARE"]["status_message"] == f"Uploaded.{asc_module.PENDING_NOTE}"
 
 

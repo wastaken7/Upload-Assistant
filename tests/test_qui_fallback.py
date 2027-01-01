@@ -113,7 +113,7 @@ async def test_add_falls_back_to_webui_credentials_after_qui_retries(tmp_path):
         patch.object(client, "init_qbittorrent_client", AsyncMock(return_value=direct)),
         patch.object(client, "_add_torrent_via_proxy", AsyncMock(side_effect=_RetryableProxyResponseError("proxy returned HTTP 502"))),
         patch.object(client, "_add_torrent_direct", add_direct),
-        patch.object(client, "retry_qbt_operation", AsyncMock(return_value=[object()])),
+        patch.object(client, "retry_qbt_operation", AsyncMock(return_value=[{"hash": torrent.infohash}])),
         patch.object(client, "create_ssl_context_for_client", return_value=None),
         patch("src.torrent_clients.qbittorrent.httpx.AsyncClient", return_value=session),
     ):
@@ -124,6 +124,40 @@ async def test_add_falls_back_to_webui_credentials_after_qui_retries(tmp_path):
     # Confirming, resuming and debugging the torrent continue without qui.
     session.get.assert_not_awaited()
     session.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_add_does_not_fall_back_to_webui_on_existing_409(tmp_path):
+    release = tmp_path / "Fictional.Movie.2025-GROUP"
+    release.mkdir()
+    video = release / "fictional.mkv"
+    video.write_bytes(b"fictional video")
+    torrent = Torrent(path=release)
+    torrent.generate()
+    meta = Meta({"path": str(release), "filelist": [str(video)]})
+    client = Clients({"TRACKERS": {"EXAMPLE": {}}})
+    info_row = {"hash": torrent.infohash, "state": "stalledUP", "progress": 1.0, "save_path": str(tmp_path)}
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=httpx.Response(200, json=[info_row])),
+        post=AsyncMock(side_effect=[httpx.Response(409), httpx.Response(200, text="Ok.")]),
+        aclose=AsyncMock(),
+    )
+    init_client = AsyncMock()
+    add_direct = AsyncMock()
+
+    with (
+        patch.object(client, "init_qbittorrent_client", init_client),
+        patch.object(client, "_add_torrent_direct", add_direct),
+        patch.object(client, "create_ssl_context_for_client", return_value=None),
+        patch("src.torrent_clients.qbittorrent.httpx.AsyncClient", return_value=session),
+    ):
+        added = await client.qbittorrent(str(release), torrent, str(tmp_path), str(tmp_path), dict(WEBUI_CLIENT, qui_proxy_url=PROXY_URL), "", meta.filelist, meta, "EXAMPLE")
+
+    assert added is True
+    init_client.assert_not_awaited()
+    add_direct.assert_not_awaited()
+    assert session.post.await_count == 2
+    assert session.get.await_count >= 2
 
 
 def test_wait_falls_back_to_webui_credentials(monkeypatch):
@@ -146,7 +180,7 @@ def webui_client_test(monkeypatch):
     import web_ui.server as server
 
     for guard in ("_is_authenticated", "_verify_csrf_header", "_verify_same_origin", "_is_ip_allowed"):
-        monkeypatch.setattr(webui_security, guard, lambda *args: True)
+        monkeypatch.setattr(webui_security, guard, lambda *_args: True)
     qbit = MagicMock()
     qbit.return_value.app_version.return_value = "v5.1.0"
     monkeypatch.setattr("qbittorrentapi.Client", qbit)

@@ -35,7 +35,7 @@ def is_retryable_args(args: Sequence[str]) -> bool:
     return not any(_option_name(arg) in _MULTI_ITEM_OPTIONS for arg in args)
 
 
-def strip_retry_args(args: Sequence[str], *, drop_anon: bool = False) -> list[str]:
+def strip_retry_args(args: Sequence[str], *, drop_anon: bool = False, drop_client: bool = False) -> list[str]:
     """Drop tracker selection and options that would discard prepared data."""
     kept: list[str] = []
     skip_value = False
@@ -44,7 +44,7 @@ def strip_retry_args(args: Sequence[str], *, drop_anon: bool = False) -> list[st
             skip_value = False
             continue
         name = _option_name(arg)
-        if name in _TRACKER_OPTIONS or name in _DROPPED_OPTIONS_WITH_VALUE:
+        if name in _TRACKER_OPTIONS or name in _DROPPED_OPTIONS_WITH_VALUE or (drop_client and name in ("-client", "--client")):
             # "--trackers BLU" takes the next argument; "--trackers=BLU" does not.
             skip_value = "=" not in arg
             continue
@@ -66,7 +66,7 @@ def execution_items(validated_path: str) -> list[tuple[str, list[str]]]:
     return items
 
 
-def retry_arguments(run_args: Sequence[str], item_args: Sequence[str], trackers: Sequence[str], *, anon: bool | None = None) -> list[str]:
+def retry_arguments(run_args: Sequence[str], item_args: Sequence[str], trackers: Sequence[str], *, anon: bool | None = None, client: str | None = None) -> list[str]:
     """Build the retry's arguments: the run's, then the item's (which override them), then the trackers.
 
     ``anon`` is the Anonymous choice confirmed in the Web UI; it replaces the
@@ -74,7 +74,9 @@ def retry_arguments(run_args: Sequence[str], item_args: Sequence[str], trackers:
     one passing tracker is enough to upload.
     """
     drop_anon = anon is not None
-    args = [*strip_retry_args(run_args, drop_anon=drop_anon), *strip_retry_args(item_args, drop_anon=drop_anon)]
+    args = [arg for group in (run_args, item_args) for arg in strip_retry_args(group, drop_anon=drop_anon, drop_client=client is not None)]
+    if client:
+        args.extend(["--client", client])
     if anon:
         args.append("--anon")
     return [*args, "--trackers", ",".join(trackers), "--trackers-pass", "1"]

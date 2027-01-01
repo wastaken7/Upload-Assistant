@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.app_paths import CONFIG_PATH, LegacyConfigLocationError, bundled_example_config_path, ensure_legacy_config_absent, ensure_user_config
-from src.config_sync import ConfigSyncError, sync_user_config
+from src.config_sync import ConfigSyncError, remember_config, sync_user_config
 
 _entrypoint_name = Path(sys.argv[0]).stem.lower()
 _is_uploader_entrypoint = __name__ == "__main__" or _entrypoint_name == "ua"
@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from src.queuemanage import QueueManager
     from src.rehostimages import check_tracker_image_hosts
     from src.takescreens import TakeScreensManager, download_artwork_from_meta
+    from src.torrent_clients.injection import prepare_routing
     from src.torrent_manifest import TorrentManifest
     from src.trackerhandle import process_trackers
     from src.trackers.common import Common
@@ -213,6 +214,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "check_tracker_image_hosts": ("src.rehostimages", "check_tracker_image_hosts"),
     "TakeScreensManager": ("src.takescreens", "TakeScreensManager"),
     "download_artwork_from_meta": ("src.takescreens", "download_artwork_from_meta"),
+    "prepare_routing": ("src.torrent_clients.injection", "prepare_routing"),
     "TorrentManifest": ("src.torrent_manifest", "TorrentManifest"),
     "TorrentCreator": ("src.torrentcreate", "TorrentCreator"),
     "TORRENT_CREATOR": ("src.torrentcreate", "TorrentCreator"),
@@ -464,6 +466,7 @@ _config_loaded_once = False
 
 if Path(_config_path).exists():
     try:
+        remember_config(Path(_config_path))
         from data.config import config as _imported_config  # pyright: ignore[reportMissingImports,reportUnknownVariableType]
 
         config = cast(dict[str, Any], _imported_config)
@@ -1553,13 +1556,16 @@ async def _handle_edit_confirmation_loop(
         # Carry original args over, let parse handle duplicates
         original_args = meta.item_args if meta.item_args is not None else list(sys.argv[1:])
         try:
-            edited_meta, edit_parser, _before_args = cast(
-                tuple[Meta, Any, Any], parser.parse(list(original_args) + list(next_editargs), meta.copy() if webui_roots is not None else meta)
-            )
+            edited_meta, edit_parser, _before_args = cast(tuple[Meta, Any, Any], parser.parse(list(original_args) + list(next_editargs), meta.copy()))
         except SystemExit:
             # argparse exits on an unknown option or a value outside its choices;
             # ask again instead of ending the upload over a typo.
             logger.info("[red]Those arguments are not valid; check them and try again.[/red]")
+            continue
+        if edited_meta.retry_injection is not None:
+            message = "Run --retry-injection separately with the original release path. Enter 'skip' to cancel this upload."
+            logger.warning(message)
+            webui_events.notice("attention", message)
             continue
         if webui_roots is not None:
             try:
@@ -1567,9 +1573,8 @@ async def _handle_edit_confirmation_loop(
             except ValueError as error:
                 logger.info("%s", error, extra={"markup": False})
                 continue
-        if edited_meta is not meta:
-            # Apply the validated copy in place: the caller keeps using this object for the upload.
-            meta.update(edited_meta)
+        # Apply the validated copy in place: the caller keeps using this object for the upload.
+        meta.update(edited_meta)
         upload_history.keep_given_ids(meta, edit_parser, next_editargs)
         editargs_tracking = next_editargs
         if not meta.trackers:
@@ -2243,6 +2248,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         "get_early_artifact_tasks",
         "name_manager",
         "parser",
+        "prepare_routing",
         "release_early_artifact_progress",
         "start_early_artifact_tasks",
         "takescreens_manager",
@@ -2636,6 +2642,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
             logger.warning("[yellow]Skipping randomized torrents: no base torrent is available and --nohash is set.")
     webui_events.stage("torrent", "done")
 
+    prepare_routing(config, meta)
     await write_meta_file(meta)
     _publish_webui_preview_target(cast(str, meta.path or ""), meta.uuid or None)
     return True
@@ -3175,6 +3182,26 @@ async def _execute_upload_flows(
             await process_cross_seeds(meta)
 
 
+async def _run_client_recovery(meta: Meta, *, lexical_path: str | None = None) -> bool:
+    """Handle a client-only request without starting or cleaning up an upload."""
+    from src.torrent_clients.qui import RouteHold
+    from src.torrent_clients.recovery import retry_injection
+
+    try:
+        _ensure_globals("client", "tracker_class_map")
+        # The queue's lexical basename locates the saved record. Keep the
+        # authorized target separate so the loader can check both identities.
+        validated_target = Path(validate_subprocess_path(meta.path or "")) if subprocess_roots() is not None else None
+        await retry_injection(meta, client, tracker_class_map, validated_target=validated_target, lexical_path=lexical_path)
+    except RouteHold as error:
+        logger.error(f"[yellow]Client recovery held: {escape(str(error))}")
+    except Exception as error:
+        logger.error(f"[yellow]Client recovery failed ({type(error).__name__}). Check the client before retrying.")
+    else:
+        return True
+    return False
+
+
 async def do_the_thing(base_dir: str) -> None:
     webui_roots = subprocess_roots()
     if webui_roots is not None:
@@ -3315,9 +3342,14 @@ async def do_the_thing(base_dir: str) -> None:
         else:
             meta, _help, _before_args = cast(tuple[Meta, Any, Any], parser.parse(sys.argv[1:], meta))
 
+        meta.debug = meta.debug or bool(config["DEFAULT"].get("debug", False))
+        if meta.retry_injection is not None:
+            if not await _run_client_recovery(meta):
+                raise SystemExit(1)
+            return
+
         # Dynamically set logging level to DEBUG if debug argument is passed or enabled in config
-        if meta.debug or bool(config["DEFAULT"].get("debug", False)):
-            meta.debug = True
+        if meta.debug:
             logger.setLevel(logging.DEBUG)
             # Update RichHandler settings for debug mode
 
@@ -3508,6 +3540,7 @@ async def do_the_thing(base_dir: str) -> None:
 
         processed_files_count = 0
         skipped_files_count = 0
+        queue_failed = False
         upload_pacer = UploadPacer()
         base_meta = meta.copy()
 
@@ -3530,7 +3563,16 @@ async def do_the_thing(base_dir: str) -> None:
                     queue_item_mapping = cast(Mapping[str, Any], queue_item)
                     args_list = cast(list[str], queue_item_mapping["args"])
                     # We parse the arguments for this specific item using the parser, updating the cloned meta dict.
-                    meta, parser_obj, _before_args = cast(tuple[Meta, Any, Any], parser.parse(args_list, meta))
+                    try:
+                        meta, parser_obj, _before_args = cast(tuple[Meta, Any, Any], parser.parse(args_list, meta))
+                    except SystemExit as error:
+                        # argparse exits on a missing or invalid value. Leave that line pending.
+                        if error.code:
+                            logger.error(f"[red]Invalid arguments for queue item {item_number}. Skipping this item.")
+                            queue_failed = True
+                        processed_files_count += 1
+                        skipped_files_count += 1
+                        continue
 
                     # Preserve global defaults from base_meta if they were not explicitly overridden in args_list
                     dest_to_options: dict[str, list[str]] = {}
@@ -3552,6 +3594,16 @@ async def do_the_thing(base_dir: str) -> None:
                     path = str(queue_item_mapping.get("path") or meta.path or "")
                     current_item_path = str(queue_item_mapping.get("line") or path or "")
                     meta.item_args = args_list
+                    if meta.retry_injection is not None:
+                        # Recovery needs the original tmp files, even with --delete-tmp.
+                        meta.path = path
+                        processed_files_count += 1
+                        skipped_files_count += 1
+                        if not await _run_client_recovery(meta, lexical_path=str(queue_item_mapping.get("path") or "")):
+                            queue_failed = True
+                        elif log_file:
+                            await save_processed_file(log_file, current_item_path)
+                        continue
                 else:
                     # Regular queue processing
                     path = queue_item if isinstance(queue_item, str) else str(queue_item)
@@ -3613,6 +3665,8 @@ async def do_the_thing(base_dir: str) -> None:
             except Exception as e:
                 logger.info(f"[red]Exception: '{path}': {e}")
                 cleanup_manager.reset_terminal()
+                queue_failed = True
+                continue
 
             start_time = time.time()
 
@@ -3822,6 +3876,8 @@ async def do_the_thing(base_dir: str) -> None:
             gc.collect()
             cleanup_manager.reset_terminal()
         current_release_log_path.set(None)
+        if queue_failed:
+            raise SystemExit(1)
 
     except Exception as e:
         webui_events.fail_active_stage()

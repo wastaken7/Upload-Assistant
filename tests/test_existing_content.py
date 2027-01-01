@@ -126,6 +126,7 @@ def test_select_candidates_checks_same_name_copies_before_the_limit() -> None:
         ("/data/seed/", "Folder/Sub", "/data/seed/Folder/Sub"),
         ("D:\\Seed\\", "Folder/Sub", "D:\\Seed\\Folder\\Sub"),
         ("D:/Seed", "Folder", "D:/Seed/Folder"),
+        ("/data/seed\\", "Folder", "/data/seed\\/Folder"),
     ],
 )
 def test_join_client_path_keeps_the_client_separator(save_path: str, prefix: str, expected: str) -> None:

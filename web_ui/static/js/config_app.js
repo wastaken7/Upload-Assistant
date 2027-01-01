@@ -7973,6 +7973,8 @@ function ItemList({
   toggleGroup,
   torrentClients,
   clientSelectionItem,
+  routing,
+  isSaving,
   trackerView,
   trackerCatalog,
   pendingChanges,
@@ -8222,6 +8224,7 @@ function ItemList({
         )}
       {isTorrentClientsRoot && (
         <React.Fragment>
+          <window.UARouting routing={routing} saving={isSaving} />
           {clientSelectionItem && (
             <section className="ua-config-section relative overflow-visible rounded-xl border">
               <div className="ua-config-section-heading border-b px-4 py-3">
@@ -10808,6 +10811,12 @@ function ConfigApp() {
     new Set(),
   );
   const [isSaving, setIsSaving] = useState(false);
+  const routing = window.useRoutingSettings(
+    apiFetch,
+    API_BASE,
+    pendingRenamedTorrentClients,
+    pendingRemovedTorrentClients,
+  );
   const [configWarning, setConfigWarning] = useState("");
   const [activeTab, setActiveTab] = useState(() => {
     try {
@@ -11205,7 +11214,7 @@ function ConfigApp() {
     });
   };
 
-  const loadConfigOptions = async (isRetry = false) => {
+  const loadConfigOptions = async (isRetry = false, remaining = null) => {
     try {
       setStatus({
         text: isRetry ? "Retrying..." : "Loading config options...",
@@ -11217,6 +11226,23 @@ function ConfigApp() {
         throw new Error(data.error || "Failed to load config options");
       }
       const newSections = data.sections || [];
+      // A late removal can fail after the fields and client names committed.
+      // Restore their new baselines while retaining the outstanding removals.
+      if (remaining) {
+        for (const section of newSections) {
+          const removing = remaining[section.section];
+          if (!removing) continue;
+          const prior = sections.find((s) => s.section === section.section);
+          for (const item of section.items || []) {
+            if (!removing.has(item.key)) continue;
+            item.previousSource = item.source;
+            item.source = "removing";
+            item.wasDefaultBeforeRemoval = prior?.items?.find(
+              (old) => old.key === item.key,
+            )?.wasDefaultBeforeRemoval;
+          }
+        }
+      }
       overrideDrafts.current.clear();
       const fallbackSection =
         newSections.find((section) => section.section === "DEFAULT") ||
@@ -11224,9 +11250,9 @@ function ConfigApp() {
       setSections(newSections);
       setPendingChanges(new Map());
       setPendingTorrentClients(new Map());
-      setPendingRemovedTorrentClients(new Set());
+      setPendingRemovedTorrentClients(remaining?.TORRENT_CLIENTS ?? new Set());
       setPendingRenamedTorrentClients(new Map());
-      setPendingRemovedTrackers(new Set());
+      setPendingRemovedTrackers(remaining?.TRACKERS ?? new Set());
       setClientTestStates(new Map());
       setProwlarrTestState(null);
       setRenameClientSource("");
@@ -11381,6 +11407,7 @@ function ConfigApp() {
       setPendingChanges(new Map());
     }
 
+    routing.discard();
     overrideDrafts.current.clear();
 
     fieldPathsToReset.forEach((pathKey) => {
@@ -12239,12 +12266,6 @@ function ConfigApp() {
   };
 
   const saveAllChanges = async () => {
-    const pendingChangeCount =
-      pendingChanges.size +
-      pendingTorrentClients.size +
-      pendingRenamedTorrentClients.size +
-      pendingRemovedTorrentClients.size +
-      pendingRemovedTrackers.size;
     if (pendingChangeCount === 0) {
       setStatusWithClear("No changes to save.", "warn", 1500);
       return;
@@ -12275,6 +12296,16 @@ function ConfigApp() {
         return;
       }
     }
+    if (routing.blockedRemoval) {
+      setStatusWithClear(
+        "Remove the routing card for " +
+          routing.blockedRemoval +
+          " before deleting this client.",
+        "error",
+        5000,
+      );
+      return;
+    }
     for (const clientName of pendingRemovedTorrentClients) {
       const references = torrentClientReferences(clientName);
       if (references.length > 0) {
@@ -12291,40 +12322,28 @@ function ConfigApp() {
       `Saving ${pendingChangeCount} change${pendingChangeCount === 1 ? "" : "s"}...`,
       "info",
     );
+    const pending = Array.from(pendingChanges.values());
+    // A request can commit even if the response never reaches this page.
+    const clientsMayChange =
+      pendingRenamedTorrentClients.size > 0 ||
+      pendingTorrentClients.size > 0 ||
+      pendingRemovedTorrentClients.size > 0 ||
+      pending.some((change) => change.path[0] === "TORRENT_CLIENTS");
+    let routingPending = routing.dirty;
+    const remaining = {
+      TORRENT_CLIENTS: new Set(pendingRemovedTorrentClients),
+      TRACKERS: new Set(pendingRemovedTrackers),
+    };
+    let committed = false;
     try {
-      for (const [oldName, newName] of pendingRenamedTorrentClients) {
-        const response = await apiFetch(
-          `${API_BASE}/config_rename_torrent_client`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ old_name: oldName, new_name: newName }),
-          },
-        );
-        const data = await window.UAConfigSave.readResponse(response);
-        if (!data.success) {
-          throw new Error(data.error || "Failed to rename torrent client");
-        }
-      }
-      for (const [clientName, templateName] of pendingTorrentClients) {
-        const response = await apiFetch(
-          `${API_BASE}/config_add_torrent_client`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: clientName, template: templateName }),
-          },
-        );
-        const data = await window.UAConfigSave.readResponse(response);
-        if (!data.success && response.status !== 409) {
-          throw new Error(data.error || "Failed to add torrent client");
-        }
-      }
+      const clients = window.UAConfigSave.clientOperations(
+        pendingRenamedTorrentClients,
+        pendingTorrentClients,
+      );
 
       // Some updates may target keys inside subsections that only exist in the example-config.
       // Ensure we create an empty subsection object in the user's config first so subsequent
       // nested updates succeed. Collect unique subsection creations needed.
-      const pending = Array.from(pendingChanges.values());
       const toCreate = [];
       const createdKeys = new Set();
       for (const update of pending) {
@@ -12359,15 +12378,43 @@ function ConfigApp() {
 
       // Stage subsection creation and field edits together. One Save Config
       // action uses one update request, regardless of the number of fields.
-      await window.UAConfigSave.saveUpdates(apiFetch, API_BASE, [
+      const updates = [
         ...toCreate.map((path) => ({ path, value: "{}" })),
-        ...pending.map((update) => ({
-          path: update.path,
-          value: update.value,
-          remove: Boolean(update.removeKey),
-        })),
-      ]);
+        ...pending.map(({ path, value, removeKey }) => {
+          // A pending edit must not put an old client name back after rename.
+          if (path[0] === "TRACKERS" && path[2] === "client_to_skip") {
+            for (const [oldName, newName] of pendingRenamedTorrentClients) {
+              value = replaceClientNameInValue(value, oldName, newName);
+            }
+          }
+          return { path, value, remove: Boolean(removeKey) };
+        }),
+      ];
+      if (routingPending) {
+        // Activate a policy only with the client endpoints and paths it uses.
+        await routing.save(updates, clients);
+        routingPending = false;
+        if (pendingChangeCount === 1) {
+          setStatusWithClear("Saved", "success", 1500);
+          return;
+        }
+      } else {
+        await window.UAConfigSave.saveUpdates(
+          apiFetch,
+          API_BASE,
+          updates,
+          clients,
+        );
+      }
 
+      // Never replay a successful batch if a subsequent removal fails.
+      committed = Boolean(
+        routing.dirty || updates.length || clients.operation_id,
+      );
+      setPendingChanges(new Map());
+      setPendingRenamedTorrentClients(new Map());
+      setPendingTorrentClients(new Map());
+      overrideDrafts.current.clear();
       for (const clientName of pendingRemovedTorrentClients) {
         const response = await apiFetch(
           `${API_BASE}/config_remove_subsection`,
@@ -12380,9 +12427,12 @@ function ConfigApp() {
           },
         );
         const data = await window.UAConfigSave.readResponse(response);
-        if (!data.success) {
+        if (!response.ok || !data.success) {
           throw new Error(data.error || "Failed to remove torrent client");
         }
+        committed = true;
+        remaining.TORRENT_CLIENTS.delete(clientName);
+        setPendingRemovedTorrentClients(new Set(remaining.TORRENT_CLIENTS));
       }
       for (const trackerName of pendingRemovedTrackers) {
         const response = await apiFetch(
@@ -12396,17 +12446,22 @@ function ConfigApp() {
           },
         );
         const data = await window.UAConfigSave.readResponse(response);
-        if (!data.success) {
+        if (!response.ok || !data.success) {
           throw new Error(
             data.error || "Failed to remove tracker configuration",
           );
         }
+        committed = true;
+        remaining.TRACKERS.delete(trackerName);
+        setPendingRemovedTrackers(new Set(remaining.TRACKERS));
       }
       setStatusWithClear("Saved", "success", 1500);
       await loadConfigOptions();
     } catch (error) {
+      if (committed) await loadConfigOptions(false, remaining);
       setStatusWithClear(error.message || "Failed to save", "error");
     } finally {
+      if (clientsMayChange) routing.invalidate(routingPending);
       setIsSaving(false);
     }
   };
@@ -12573,6 +12628,7 @@ function ConfigApp() {
     }
   }
   const pendingChangeCount =
+    Number(routing.dirty) +
     pendingFieldChangeCount +
     pendingArrInstanceIds.size +
     pendingTorrentClients.size +
@@ -12581,6 +12637,14 @@ function ConfigApp() {
     pendingRemovedTrackers.size;
   const pendingChangeSummaries = useMemo(() => {
     const summaries = [];
+    if (routing.dirty) {
+      summaries.push({
+        id: "routing",
+        kind: "routing",
+        title: "Automatic torrent routing",
+        detail: "Updated routing settings",
+      });
+    }
     const availableTrackerNames = new Set(
       (trackerCatalog?.trackers || [])
         .filter((tracker) => !tracker.configured)
@@ -12974,6 +13038,7 @@ function ConfigApp() {
     pendingRemovedTrackers,
     pendingRenamedTorrentClients,
     pendingTorrentClients,
+    routing.dirty,
     trackerCatalog,
   ]);
   useEffect(() => {
@@ -12982,7 +13047,9 @@ function ConfigApp() {
     }
   }, [pendingChangeCount]);
   const discardPendingSummary = (summary) => {
-    if (summary.kind === "field") {
+    if (summary.kind === "routing") {
+      routing.discard();
+    } else if (summary.kind === "field") {
       setPendingChanges((currentChanges) => {
         const next = new Map(currentChanges);
         next.delete(summary.pathKey);
@@ -13029,7 +13096,7 @@ function ConfigApp() {
       undoRemoveTracker(summary.trackerName);
     }
   };
-  const saveDisabled = isSaving || pendingChangeCount === 0;
+  const saveDisabled = isSaving || routing.busy || pendingChangeCount === 0;
   const isAdministrationTab =
     activeTab === "security" || activeTab === "access-log";
   const saveButtonClass =
@@ -13296,6 +13363,7 @@ function ConfigApp() {
                               <button
                                 type="button"
                                 className="ua-config-pending-item-discard shrink-0 rounded-md border px-2.5 py-1.5 text-xs font-semibold"
+                                disabled={isSaving || routing.busy}
                                 onClick={() => discardPendingSummary(summary)}
                                 aria-label={`Discard change: ${summary.title}`}
                               >
@@ -13309,7 +13377,7 @@ function ConfigApp() {
                             type="button"
                             className="ua-config-discard-button w-full rounded-lg border px-3 py-2 text-sm font-semibold"
                             onClick={discardAllChanges}
-                            disabled={isSaving}
+                            disabled={isSaving || routing.busy}
                           >
                             Discard all changes
                           </button>
@@ -13390,7 +13458,7 @@ function ConfigApp() {
                   )}
 
                   {/* Tab Content */}
-                  <div className="space-y-4">
+                  <div className="space-y-4" inert={isSaving ? "" : undefined}>
                     {activeTab === "security" && (
                       <SecurityTab isDarkMode={isDarkMode} />
                     )}
@@ -13413,6 +13481,8 @@ function ConfigApp() {
                           toggleGroup={toggleGroup}
                           torrentClients={torrentClients}
                           clientSelectionItem={clientSelectionItem}
+                          routing={routing}
+                          isSaving={isSaving}
                           trackerView={
                             activeSection.section === "TRACKERS"
                               ? activeSubTab

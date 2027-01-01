@@ -5,8 +5,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-import aiofiles
-
 from src.meta import Meta
 
 if TYPE_CHECKING:
@@ -174,13 +172,9 @@ class Redaction:
         if "matched_episode_ids" in meta:
             meta.pop("matched_episode_ids")
 
-        output_path = f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/meta.json"
-        async with aiofiles.open(output_path, "w", encoding="utf-8") as f:
-            export_data = meta.to_dict()
-            export_data.pop("archive_password", None)
-            # Trump plans belong to one duplicate review; a reused meta file must not send them again.
-            export_data.pop("trump_plans", None)
-            await f.write(json.dumps(export_data, indent=4, cls=PathAwareEncoder))
+        from src.meta_file import write_meta_file
+
+        await write_meta_file(meta, sanitized=True)
 
         return meta
 

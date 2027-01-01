@@ -110,4 +110,4 @@ def join_client_path(save_path: str, prefix: str) -> str:
     if not prefix:
         return save_path
     separator = "\\" if "\\" in save_path and "/" not in save_path else "/"
-    return save_path.rstrip("/\\") + separator + prefix.replace("/", separator)
+    return save_path.rstrip(separator) + separator + prefix.replace("/", separator)

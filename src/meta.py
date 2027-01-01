@@ -49,6 +49,17 @@ def _field_specs(cls: type) -> tuple[tuple[str, Any, Any], ...]:
     return specs
 
 
+def _client_tokens(value: object) -> list[str]:
+    if not isinstance(value, str):
+        return []
+    return [name for part in value.split(",") if (name := part.strip().strip("\"'").strip())]
+
+
+def client_disabled(value: object) -> bool:
+    tokens = _client_tokens(value)
+    return bool(tokens) and all(token.casefold() == "none" for token in tokens)
+
+
 @dataclass(init=False)
 class Meta:
     """
@@ -406,6 +417,7 @@ class Meta:
     no_edition: bool = False
     no_ids: bool = False
     no_imdb: bool = False
+    no_metadata_cache: bool = False
     automatic_imdb_rejected: bool = False
     no_override: bool = False
     no_saved_ids: bool = False
@@ -499,6 +511,7 @@ class Meta:
     retake: bool = False
     retrieved_aka: str | None = None
     retry_count: int = 0
+    retry_injection: str | None = None
     reuse_torrent_client: str | None = None
     reuse_torrent_infohash: str | None = None
     reuse_torrent_path: str | None = None
@@ -720,20 +733,13 @@ class Meta:
         new.set_tracker_ids(new.tracker_ids)
         return new
 
-    def requested_clients(self) -> list[str] | None:
-        """Return the clients named by --client, or None when it was not given.
+    def client_disabled(self) -> bool:
+        return client_disabled(self.client)
 
-        The value may name several clients separated by commas. "none" (which
-        disables client use) and an unset value both return None.
-        """
-        if not isinstance(self.client, str) or self.client == "none":
-            return None
-        names: list[str] = []
-        for part in self.client.split(","):
-            name = part.strip().strip("\"'")
-            if name and name != "none" and name not in names:
-                names.append(name)
-        return names or None
+    def requested_clients(self, *, search: bool = False) -> list[str] | None:
+        """Native Qui IDs are injection destinations only. Searches can still use configured named clients."""
+        names = [name for name in _client_tokens(self.client) if name.casefold() != "none" and not (search and name.startswith("qui:"))]
+        return list(dict.fromkeys(names)) or None
 
     def populate_cast(self, limit: int = 5) -> None:
         """Build the canonical cast list from manual, IMDb, and TMDb sources."""

@@ -18,6 +18,15 @@ def _meta() -> Meta:
 
 
 @pytest.mark.asyncio
+async def test_recovery_cannot_be_enabled_by_an_upload_override():
+    meta = _meta()
+    with pytest.raises(SystemExit) as error:
+        await ApplyOverrides(CONFIG).apply_args_to_meta(meta, ["--retry-injection=TEST"])
+    assert error.value.code == 2
+    assert meta.retry_injection is None
+
+
+@pytest.mark.asyncio
 async def test_flags_with_a_different_dest_are_applied():
     meta = await ApplyOverrides(CONFIG).apply_args_to_meta(
         _meta(), ["--season", "2", "--type", "webdl", "--year", "1999", "--name", "Custom Name"]

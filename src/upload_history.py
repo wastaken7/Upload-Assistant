@@ -307,7 +307,7 @@ def _tracker_rows(meta: Any, tracker_class_map: Mapping[str, Any], state: _ItemS
             text = _text(message)
             message_text = "" if "data error" in text.lower() else text
         else:
-            message_text = _text(message) or webui_events.DEFAULT_STATUS_MESSAGES.get(resolved, "")
+            message_text = _text(message, markup=status.get("retry_clients") is None) or webui_events.DEFAULT_STATUS_MESSAGES.get(resolved, "")
         duration = getattr(meta, "get", lambda *_args: None)(f"{tracker}_upload_duration")
         published = state.links.get(tracker, {}) if state else {}
         link = (published.get("link") or _tracker_link(status, tracker_class_map.get(tracker))) if resolved == "success" else ""

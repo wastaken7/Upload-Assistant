@@ -186,6 +186,61 @@ def test_generated_queue_executes_with_policy_and_is_cleaned_up(workspace, monke
         webui_session_state.active_processes.pop("generated-queue-test", None)
 
 
+@pytest.mark.parametrize("args", [None, False, 1, ["--retry-injection", "TEST"], {"--retry-injection": "TEST"}])
+def test_execute_rejects_non_string_args_before_spawn(workspace, monkeypatch, args):
+    client, _, _, first, _ = workspace
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", lambda *_args: pytest.fail("Invalid arguments launched an upload"))
+    response = client.post("/api/execute", json={"path": str(first), "args": args})
+    assert response.status_code == 400
+    assert response.json["success"] is False
+
+
+@pytest.mark.parametrize("option", ["--retry-injection TEST", "--retry-injection=TEST", "--retry-inj TEST", "--debug --ret=TEST", "--retry TEST"])
+def test_execute_rejects_malformed_recovery_instead_of_extracting_only_the_path(workspace, monkeypatch, option):
+    client, _, _, first, _ = workspace
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", lambda *_args: pytest.fail("Recovery became an ordinary upload"))
+    raw = f'{{path:"{first.as_posix()}", "args":"{option}",}}'
+    response = client.post("/api/execute", data=raw, content_type="application/json")
+    assert response.status_code == 400
+    assert response.json["success"] is False
+
+
+@pytest.mark.parametrize("option", ["--retry-injection", "--retry-inj"])
+def test_execute_legacy_path_containing_option_is_not_a_recovery(workspace, monkeypatch, option):
+    client, root, _, _, _ = workspace
+    film = root / f"Film {option} (2026).mkv"
+    film.touch()
+    launch = Mock(return_value=(CompletedProcess(), "subprocess"))
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", launch)
+    monkeypatch.setattr(webui_session_state, "active_processes", {})
+    with client.post("/api/execute", data=f"path:{film.as_posix()},args:--debug", content_type="text/plain") as response:
+        assert response.status_code == 200
+        assert '"type": "error"' not in response.get_data(as_text=True)
+        launch.assert_called_once()
+        assert launch.call_args.args[0][3:] == [str(film), "--debug"]
+
+
+@pytest.mark.parametrize("kind", ["json", "form", "text", "legacy"])
+def test_execute_preserves_recovery_args_and_ordinary_legacy_requests(workspace, monkeypatch, kind):
+    client, _, _, first, _ = workspace
+    launch = Mock(return_value=(CompletedProcess(), "subprocess"))
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", launch)
+    monkeypatch.setattr(webui_session_state, "active_processes", {})
+    data = {"path": first.as_posix(), "args": "--retry-injection TEST"}
+    if kind == "legacy":
+        response = client.post("/api/execute", data=f"path:{first.as_posix()},args:--debug", content_type="text/plain")
+    elif kind == "text":
+        response = client.post("/api/execute", data=json.dumps(data), content_type="text/plain")
+    elif kind == "form":
+        response = client.post("/api/execute", data=data)
+    else:
+        response = client.post("/api/execute", json=data)
+    with response:
+        assert '"type": "error"' not in response.get_data(as_text=True)
+        launch.assert_called_once()
+        assert launch.call_args.args[0][4:] == (["--debug"] if kind == "legacy" else ["--retry-injection", "TEST"])
+
+
 def test_direct_execute_rejects_external_path_before_spawn(workspace, monkeypatch):
     client, root, _, _, _ = workspace
     external = root.parent / "external.mkv"
@@ -257,6 +312,50 @@ def _directory_link(link, target):
             pytest.fail(f"Could not create test junction: {result.stderr!r}")
     else:
         link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_webui_execution_keeps_alias_only_for_recovery(workspace, monkeypatch, recovery):
+    client, root, _, _, _ = workspace
+    disk = root / "Film"
+    disk.mkdir()
+    alias = root / "Alias"
+    _directory_link(alias, disk)
+    args = "--retry-injection=TEST" if recovery else "--debug"
+    # The UI combines global arguments with per-item arguments only at execution.
+    item = {"path": alias.name}
+    path = client.post("/api/save_queue", json={"items": [item], "return_single_path": True}).json["path"]
+    assert path == str(alias)
+    launch = Mock(return_value=(CompletedProcess(), "subprocess"))
+    monkeypatch.setattr(webui_processes, "_spawn_webui_upload_process", launch)
+    monkeypatch.setattr(webui_session_state, "active_processes", {})
+    with client.post("/api/execute", json={"path": path, "args": args}) as response:
+        assert '"type": "error"' not in response.get_data(as_text=True)
+        launch.assert_called_once()
+        assert launch.call_args.args[0][3:] == [str(alias if recovery else disk), args]
+        assert json.loads(launch.call_args.args[2][ROOTS_ENV]) == [str(root)]
+
+
+@pytest.mark.asyncio
+async def test_generated_recovery_queue_keeps_alias_but_checks_overlap_and_roots(workspace, monkeypatch):
+    client, root, state, first, _ = workspace
+    disk = root / "Film"
+    disk.mkdir()
+    alias = root / "Alias"
+    _directory_link(alias, disk)
+    item = {"path": str(alias), "args": "--retry-injection TEST"}
+    duplicate = client.post("/api/save_queue", json={"items": [item, {"path": str(disk)}]})
+    assert duplicate.status_code == 400
+    path = client.post("/api/save_queue", json={"items": [item, {"path": str(first)}]}).json["path"]
+    monkeypatch.setenv(ROOTS_ENV, json.dumps([str(root)]))
+    monkeypatch.setenv(QUEUE_ENV, path)
+    monkeypatch.setenv(QUEUE_HASH_ENV, hashlib.sha256(Path(path).read_bytes()).hexdigest())
+    queue, _ = await QueueManager.handle_queue(path, Meta(), [path], str(state))
+    validate_subprocess_queue(queue)
+    assert queue[0]["args"] == [str(alias), "--retry-injection", "TEST"]
+    outside = root / "Outside"
+    _directory_link(outside, state)
+    assert client.post("/api/save_queue", json={"items": [{**item, "path": str(outside)}]}).status_code == 400
 
 
 @pytest.mark.parametrize("external", [False, True])

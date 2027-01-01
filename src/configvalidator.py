@@ -15,7 +15,7 @@ from src.upload_schedule import parse_duration
 REQUIRED_SECTIONS = ["DEFAULT", "TRACKERS"]
 
 # Optional top-level sections
-OPTIONAL_SECTIONS = ["IMAGES", "TORRENT_CLIENTS", "USENET"]
+OPTIONAL_SECTIONS = ["IMAGES", "TORRENT_CLIENTS", "TORRENT_ROUTING", "USENET"]
 HOOKS_DIR = STATE_DIR / "custom_hooks"
 
 # Required keys in DEFAULT section (critical for operation)
@@ -366,6 +366,14 @@ def validate_config(config: Any, active_trackers: list[str] | None = None, activ
         return False, errors, warnings
 
     config_dict = cast(dict[str, Any], config)
+
+    if "TORRENT_ROUTING" in config_dict:
+        from src.torrent_clients.routing import RouteHold, validate_settings
+
+        try:
+            validate_settings(config_dict["TORRENT_ROUTING"])
+        except RouteHold as error:
+            errors.append(f"TORRENT_ROUTING: {error}")
 
     # Check required sections
     for section in REQUIRED_SECTIONS:

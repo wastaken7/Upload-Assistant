@@ -390,7 +390,7 @@ def item_notifications(meta: Meta | Mapping[str, Any]) -> list[Notification]:
             succeeded.append((name, url))
         elif resolved == "failed":
             reason = status.get("status_message") or status.get("error_reason") or "Upload did not complete"
-            failed.append(f"{name}: {plain_text(reason, MAX_ERROR_LENGTH)}")
+            failed.append(f"{name}: {plain_text(reason, MAX_ERROR_LENGTH, markup=status.get('retry_clients') is None)}")
         elif resolved == "dupe":
             count = status.get("dupe_count")
             if isinstance(count, int) and not isinstance(count, bool) and count > 0:

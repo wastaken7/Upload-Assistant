@@ -7,12 +7,13 @@ from unittest.mock import Mock
 
 import pytest
 
+from src.cogs.redaction import Redaction
 from src.meta import Meta
 from src.meta_file import write_meta_file
 from src.prep import Prep
 
 
-def _meta(tmp_path):
+def _meta(tmp_path: Path) -> tuple[Meta, Path]:
     directory = tmp_path / "tmp" / "Fictional.Release"
     directory.mkdir(parents=True)
     return Meta(base_dir=str(tmp_path), uuid=directory.name, path="Fictional.Release"), directory / "meta.json"
@@ -40,6 +41,35 @@ def test_processed_meta_replaces_existing_file(tmp_path):
 
     assert json.loads(meta_file.read_text(encoding="utf-8"))["title"] == "New fictional release"
     assert list(meta_file.parent.glob(".meta-*.json")) == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_save_cannot_overwrite_tracker_acceptance(tmp_path, monkeypatch):
+    from src import meta_file
+
+    meta, path = _meta(tmp_path)
+    first_write = asyncio.Event()
+    resume = asyncio.Event()
+    replace = meta_file._replace_with_retry
+    serialize = Mock(wraps=meta.to_dict)
+    monkeypatch.setattr(meta, "to_dict", serialize)
+
+    async def delay_first(source, destination):
+        if not first_write.is_set():
+            first_write.set()
+            await resume.wait()
+        await replace(source, destination)
+
+    monkeypatch.setattr(meta_file, "_replace_with_retry", delay_first)
+    older = asyncio.create_task(write_meta_file(meta))
+    await first_write.wait()
+    meta.tracker_status["TEST"] = {"upload_success": True}
+    newer = asyncio.create_task(write_meta_file(meta))
+    await asyncio.sleep(0)
+    serialize.assert_called_once()
+    resume.set()
+    await asyncio.gather(older, newer)
+    assert json.loads(path.read_bytes())["tracker_status"]["TEST"]["upload_success"]
 
 
 def test_failed_replace_preserves_existing_meta(tmp_path, monkeypatch):
@@ -106,3 +136,58 @@ def test_write_meta_file_serializes_before_yielding_to_thread(tmp_path, monkeypa
     written = json.loads(meta_file.read_text(encoding="utf-8"))
     assert written["tracker_status"] == {"ALPHA": {"status": "pending"}}
     assert list(meta_file.parent.glob(".meta-*.json")) == []
+
+
+@pytest.mark.asyncio
+async def test_recovery_reads_after_competing_writer_releases_lock(tmp_path: Path) -> None:
+    from src.config_sync import config_write_lock
+
+    meta, path = _meta(tmp_path)
+    meta.tracker_status = {"A": {"upload_success": True, "torrent_id": "1", "release_pending": True}}
+    await write_meta_file(meta)
+    meta.tracker_status["A"]["release_pending"] = False
+    with config_write_lock(path):
+        recovery = asyncio.create_task(write_meta_file(meta, recovered_tracker="A"))
+        await asyncio.sleep(0)
+        assert not recovery.done()
+        saved = json.loads(path.read_bytes())
+        saved["tracker_status"]["B"] = {"upload_success": True}
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    await recovery
+    statuses = json.loads(path.read_bytes())["tracker_status"]
+    assert statuses["A"]["release_pending"] is False
+    assert statuses["B"]["upload_success"]
+
+
+@pytest.mark.asyncio
+async def test_stale_full_save_preserves_ack_and_completed_release(tmp_path):
+    stale, path = _meta(tmp_path)
+    stale.tracker_status = {"A": {"upload_success": True, "torrent_id": "1", "release_pending": True}}
+    await write_meta_file(stale)
+    recovery = Meta(base_dir=stale.base_dir, uuid=stale.uuid, path=stale.path)
+    recovery.tracker_status = {"A": {"torrent_id": "1", "release_pending": False, "status_message": "Published"}}
+    stale.tracker_status["B"] = {"upload_success": True}
+    await write_meta_file(stale)
+    await write_meta_file(recovery, recovered_tracker="A")
+    del stale.tracker_status["B"]
+    await write_meta_file(stale)
+    statuses = json.loads(path.read_bytes())["tracker_status"]
+    assert statuses["A"]["release_pending"] is False
+    assert statuses["A"]["status_message"] == "Published"
+    assert statuses["B"]["upload_success"]
+
+    stale.archive_password = stale.uuid
+    await Redaction.clean_meta_for_export(stale)
+    exported = json.loads(path.read_bytes())
+    assert "archive_password" not in exported
+    assert exported["tracker_status"]["A"]["release_pending"] is False
+    assert "status_message" not in exported["tracker_status"]["A"]
+    assert exported["tracker_status"]["B"]["upload_success"]
+
+
+@pytest.mark.asyncio
+async def test_full_save_replaces_invalid_encoding(tmp_path):
+    meta, path = _meta(tmp_path)
+    path.write_bytes(b"\xff")
+    await write_meta_file(meta)
+    assert json.loads(path.read_bytes())["uuid"] == meta.uuid
