@@ -517,6 +517,15 @@ config: dict[str, Any] = {
         "add_dynamic_hdr_plot": False,
         # Limit plots generated for multi-file releases.
         "dynamic_hdr_plot_max_files": 1,
+        # --- PRE-UPLOAD ---
+        # Trusted Python scripts from STATE_DIR/custom_hooks/ (Docker: /state/custom_hooks/), for example ["check_audio.py"].
+        # Each receives confirmed metadata as JSON on stdin. A nonzero exit, error or timeout skips this release.
+        "pre_upload_hooks": [],
+        # Trusted sync or async before_upload(meta, config) callbacks from the same folder. Run after subprocess checks.
+        # Return None or True to allow, False or a reason string to skip this release. In-process hooks have no timeout.
+        "pre_upload_inprocess_hooks": [],
+        # Maximum seconds per pre-upload subprocess. Increase this for longer checks. Invalid values fall back to 60.
+        "pre_upload_hook_timeout": 60,
         # --- TORRENT CREATION ---
         # Set to True to use mkbrr for torrent creation.
         "mkbrr": True,

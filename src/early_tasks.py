@@ -10,6 +10,7 @@ from typing import Any, TypeIs, cast
 from src.clients import Clients
 from src.console import CliProgressGate, logger, suppress_cli_progress
 from src.meta import Meta
+from src.pre_upload_hooks import pre_upload_hooks_enabled
 from src.torrent_manifest import TorrentManifest
 from src.torrentcreate import TorrentCreator
 from src.trackersetup import tracker_class_map
@@ -66,9 +67,13 @@ async def cancel_and_drain_early_artifact_tasks(release_id: str) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def restart_early_artifact_tasks(meta: Meta, client: Clients, config: Mapping[str, Any]) -> tuple[asyncio.Task[None], asyncio.Task[None]]:
+async def restart_early_artifact_tasks(meta: Meta, client: Clients, config: Mapping[str, Any]) -> tuple[asyncio.Task[None], asyncio.Task[None]] | None:
     """Replace stale tasks after metadata edits with tasks based on current metadata."""
     await cancel_and_drain_early_artifact_tasks(str(meta.uuid))
+    # A configured check needs the final metadata. Let process_meta start these
+    # tasks after approval, including when an edit runs prep a second time.
+    if pre_upload_hooks_enabled(meta, config):
+        return None
     return start_early_artifact_tasks(meta, client, config)
 
 

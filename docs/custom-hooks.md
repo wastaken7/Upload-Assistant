@@ -1,10 +1,10 @@
-# Custom Post-Upload Hooks
+# Custom Upload Hooks
 
-Upload Assistant includes a flexible hook system that allows you to execute custom Python scripts after an item finishes its upload lifecycle (tracker uploads, requests searching, and client injection).
+Use a **pre-upload hook** to check a release and stop it before upload. Use a **post-upload hook** to act on the final tracker results. Both are optional and disabled by default.
 
-Hooks are completely decoupled from core upload logic: failures, exceptions, or timeouts in hook scripts will **never** fail or interrupt an upload.
+Only enable scripts you trust. They run with Upload Assistant's permissions and environment. In-process hooks also receive a copy of the full configuration, including credentials. Keep secrets out of logs and refusal messages.
 
-For simple upload alerts on Discord, Telegram, ntfy or Pushover, you do not need a hook: see [Notifications](notifications.md).
+For simple upload alerts on Discord, Telegram, ntfy or Pushover, see [Notifications](notifications.md).
 
 ---
 
@@ -12,8 +12,8 @@ For simple upload alerts on Discord, Telegram, ntfy or Pushover, you do not need
 
 1. [How It Works](#how-it-works)
 2. [Hooks Directory Location](#hooks-directory-location)
-3. [Configuration Options](#configuration-options)
-4. [Hook Types](#hook-types)
+3. [Pre-Upload Hooks](#pre-upload-hooks)
+4. [Post-Upload Hooks](#post-upload-hooks)
    - [Subprocess Hooks (`post_upload_hooks`)](#1-subprocess-hooks-post_upload_hooks)
    - [In-Process Hooks (`post_upload_inprocess_hooks`)](#2-in-process-hooks-post_upload_inprocess_hooks)
 
@@ -21,35 +21,27 @@ For simple upload alerts on Discord, Telegram, ntfy or Pushover, you do not need
 
 ## How It Works
 
-Whenever an item completes its upload process, Upload Assistant checks the configuration for registered hooks in `custom_hooks/`.
-
-- **Isolated execution:** Hooks run safely after all trackers and clients have been processed.
-- **Real-time output:** Standard output (`stdout`) and standard error (`stderr`) from your scripts are captured and relayed directly to the Upload Assistant console logs prefixed with `[hook: <script_name>]`.
-- **Timeout protection:** Subprocess hooks that hang or take too long are automatically terminated after a configurable timeout (default: 30s).
+For each phase, Upload Assistant runs the configured subprocess scripts in list order, followed by the in-process callbacks in list order. It relays subprocess output from both `stdout` and `stderr` with the prefix `[hook: <script_name>]`.
 
 ```mermaid
 flowchart LR
-    A[Upload & Client Injection Finish] --> B{Hooks Configured?}
-    B -->|No| C[End Flow]
-    B -->|Yes| D[Subprocess Hooks]
-    B -->|Yes| E[In-Process Hooks]
-    D --> F[Send JSON via stdin & Stream logs]
-    E --> G[Call on_upload_finished meta, config]
-    F --> C
-    G --> C
+    A[Confirm metadata] --> B{Pre-upload checks}
+    B -->|Refused or failed| C[Skip this item]
+    B -->|Passed or disabled| D[Tracker checks and upload flow]
+    D --> E[Post-upload hooks]
 ```
 
 ---
 
 ## Hooks Directory Location
 
-All hook scripts must be located inside the `custom_hooks/` directory in your `STATE_DIR`:
+Put Python scripts in `STATE_DIR/custom_hooks/`. You can set `UA_DATA_DIR` to override the default state directory for your platform.
 
-| Environment                    | Directory Path                                                          |
-| :----------------------------- | :---------------------------------------------------------------------- |
-| **Docker**                     | `/state/custom_hooks/`                                                  |
-| **Linux / macOS (Bare metal)** | `~/.local/state/Upload-Assistant/custom_hooks/` or `data/custom_hooks/` |
-| **Windows (Bare metal)**       | `%LOCALAPPDATA%\Upload-Assistant\custom_hooks\` or `data\custom_hooks\` |
+| Environment                    | Directory Path                                                                                     |
+| :----------------------------- | :------------------------------------------------------------------------------------------------- |
+| **Docker**                     | `/state/custom_hooks/`                                                                             |
+| **Linux / macOS (Bare metal)** | `~/.local/share/Upload-Assistant/custom_hooks/` or `$XDG_DATA_HOME/Upload-Assistant/custom_hooks/` |
+| **Windows (Bare metal)**       | `%LOCALAPPDATA%\Upload-Assistant\custom_hooks\`                                                    |
 
 ### Docker: where to put the file on the host
 
@@ -61,19 +53,86 @@ For example, with `-v /mnt/user/appdata/upload-assistant:/state`:
 | :----------------------------------------------------------- | :----------------------------------------------------------------- |
 | `/mnt/user/appdata/upload-assistant/custom_hooks/my_hook.py` | `/mnt/user/appdata/upload-assistant/state/custom_hooks/my_hook.py` |
 
-Upload Assistant creates `custom_hooks/` itself at the end of an upload when a hook is configured, so the folder may not exist yet; creating it yourself is fine.
+Create the folder if it does not exist yet.
 
 ### Checking that a hook runs
 
-Placing a script in `custom_hooks/` is not enough: also list its file name in `post_upload_hooks` or `post_upload_inprocess_hooks` (see below). After an upload, the log shows `[hook: <script_name>] Starting.` If it shows `Configured post-upload hook was not found: <path>` instead, that path is exactly where Upload Assistant looked for the file.
+List each script's filename under the appropriate setting in `DEFAULT`. Look for `[hook: <script_name>] Starting.` or `Starting in-process.` in the log.
 
 Hooks inherit Upload Assistant's environment. On Docker, pass any variable a hook needs (an API key, for example) to the container with `-e NAME=value` or the Compose `environment:` list; an `export` typed in a console inside the container does not reach it.
 
 ---
 
-## Configuration Options
+## Pre-Upload Hooks
 
-Configure your hooks in your `config.py` file under the `DEFAULT` section:
+Checks run once per item after metadata preparation and confirmation, including edits. They run before tracker login and duplicate checks, torrent creation, Usenet archiving, screenshot uploads and tracker uploads. Metadata lookups and local screenshot capture can happen during prep. The checks are skipped in `--debug` (including upload preview) and `--site-check` modes.
+
+The first refusal stops the remaining hooks and skips this release. The terminal and WebUI show the reason. The queue continues to the next item and leaves the refused item eligible for retry. Post-upload hooks do not run for refused items.
+
+### Example with external language and credits checks
+
+Have your speech recognition or OCR tool save a report beside each movie or TV release. For `Film.mkv`, use `Film.mkv.checks.json`. For a directory named `Season.01`, use `Season.01.checks.json` beside the directory. This sample report passes both checks for an English-language collection.
+
+```json
+{ "spoken_language": "en", "credits_verified": true }
+```
+
+Save the following as `custom_hooks/check_release.py`. Change `"en"` to your required language.
+
+```python
+import json
+import sys
+from pathlib import Path
+
+meta = json.load(sys.stdin)["meta"]
+if meta["category"] in {"MOVIE", "TV"}:
+    report = Path(str(meta["path"]) + ".checks.json")
+    if not report.is_file():
+        sys.exit(f"Missing check report for {meta['name']}")
+    checks = json.loads(report.read_text(encoding="utf-8"))
+    if checks.get("spoken_language") != "en":
+        sys.exit("Expected English audio")
+    if checks.get("credits_verified") is not True:
+        sys.exit("Credits have not been verified")
+```
+
+Enable the script in the `DEFAULT` section of `config.py` or under **Upload Workflow → Pre-Upload** in the WebUI.
+
+```python
+"pre_upload_hooks": ["check_release.py"],
+"pre_upload_inprocess_hooks": [],
+"pre_upload_hook_timeout": 60,
+```
+
+### Subprocess decisions
+
+Each script receives UTF-8 JSON on standard input with `schema_version` set to `1`, `event` set to `"upload.before"`, and the release metadata in `meta`. Use `meta["path"]` or `meta["filelist"]` to run a tool directly.
+
+- Exit **0** to allow the upload, regardless of printed output.
+- Exit **nonzero** to refuse. Print a reason on the final nonempty line of stderr or stdout. A JSON object with a `message` or `reason` string takes precedence over plain text. Otherwise stderr takes precedence over stdout. With no output, the notice includes the exit code.
+- Set `pre_upload_hook_timeout` to a positive number of seconds per script. Increase it for longer checks. Invalid values fall back to 60 seconds. A timeout triggers process-tree termination and skips the item.
+
+An invalid hook list, an invalid or missing script, or a launch failure also skips the item. Only `.py` files resolving inside the hooks directory can run.
+
+### In-process decisions
+
+List the script in `pre_upload_inprocess_hooks` and define a synchronous or asynchronous `before_upload(meta, config)` function. Each callback receives its own `meta.copy()` and deep copy of the configuration. Return `None` or `True` to allow, `False` to refuse, or a nonempty string to explain a refusal.
+
+```python
+def before_upload(meta, config):
+    if meta.category in {"MOVIE", "TV"} and not meta.audio:
+        return "No audio information found"
+```
+
+You can also return a pair such as `(False, "Missing credits")` or a dictionary such as `{"allow": False, "reason": "Missing credits"}`. A true flag allows the release. Missing callbacks, exceptions and invalid results skip the item. In-process hooks have no timeout. Use a subprocess for long-running tools.
+
+---
+
+## Post-Upload Hooks
+
+These hooks receive final metadata after the upload flow and request search. Subprocesses receive the event `upload.finished`. Hook failures do not change the upload result.
+
+Configure post-upload hooks under `DEFAULT` in `config.py`.
 
 ```python
     # ---------------------------------------------------------
@@ -96,10 +155,6 @@ Configure your hooks in your `config.py` file under the `DEFAULT` section:
     # If a script exceeds this duration, it will be terminated.
     "post_upload_hook_timeout": 30,
 ```
-
----
-
-## Hook Types
 
 ### 1. Subprocess Hooks (`post_upload_hooks`)
 
@@ -137,7 +192,7 @@ async def on_upload_finished(meta, config):
 
 ## Ready-to-Use Examples
 
-Place these scripts inside `STATE_DIR/custom_hooks/` (e.g. `/state/custom_hooks/` on Docker or `data/custom_hooks/`).
+Place these scripts inside `STATE_DIR/custom_hooks/` (for example, `/state/custom_hooks/` on Docker).
 
 ### Example 1: Discord Webhook Notification (Subprocess)
 

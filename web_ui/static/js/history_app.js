@@ -33,6 +33,7 @@ const TRACKER_STATUS_FILTERS = [
 ];
 const REASONS = {
   skipped_by_user: "Skipped at a prompt",
+  pre_upload_hook: "Skipped by a pre-upload hook",
   unsupported: "Unsupported release",
   exception: "Stopped by an error",
   site_check: "Site check",

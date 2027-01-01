@@ -141,6 +141,7 @@ if TYPE_CHECKING:
     from src.get_name import NameManager
     from src.get_tracker_data import TrackerDataManager
     from src.post_upload_hooks import run_post_upload_hooks
+    from src.pre_upload_hooks import run_pre_upload_hooks
     from src.prep import Prep, capture_extra_disc_screenshots
     from src.qbitwait import Wait
     from src.queuemanage import QueueManager
@@ -206,6 +207,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "NameManager": ("src.get_name", "NameManager"),
     "TrackerDataManager": ("src.get_tracker_data", "TrackerDataManager"),
     "run_post_upload_hooks": ("src.post_upload_hooks", "run_post_upload_hooks"),
+    "run_pre_upload_hooks": ("src.pre_upload_hooks", "run_pre_upload_hooks"),
     "Prep": ("src.prep", "Prep"),
     "capture_extra_disc_screenshots": ("src.prep", "capture_extra_disc_screenshots"),
     "Wait": ("src.qbitwait", "Wait"),
@@ -2244,6 +2246,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         "name_manager",
         "parser",
         "release_early_artifact_progress",
+        "run_pre_upload_hooks",
         "start_early_artifact_tasks",
         "takescreens_manager",
         "uploadscreens_manager",
@@ -2365,9 +2368,19 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
     if not confirmed:
         return False
 
-    webui_events.stage("confirm", "done")
     # Edits at the confirmation re-run prep, so apply the retry limit again.
     _restrict_to_retry_trackers(meta)
+
+    check = await run_pre_upload_hooks(meta, config)
+    if not check.allowed:
+        hook = f" '{check.hook}'" if check.hook else ""
+        message = f"Pre-upload hook{hook}: {check.reason}"
+        logger.warning(f"Skipping {Path(str(meta.path or '')).name}. {message}", extra={"markup": False})
+        webui_events.notice("attention", f"Skipped: {message}")
+        webui_events.stage("confirm", "skip")
+        meta.skipped_by_hook = True
+        return False
+    webui_events.stage("confirm", "done")
 
     meta.client_skipped_trackers = []
     if meta.remove_trackers:
@@ -2524,7 +2537,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         return True
 
     # Prep normally starts these while metadata and screenshots are being
-    # generated. Keep this fallback for paths which bypass normal prep.
+    # generated. With pre-upload checks, work starts here only after approval.
     early_artifact_tasks = get_early_artifact_tasks(meta.uuid) or start_early_artifact_tasks(meta, client, config)
     early_base_torrent_task, early_usenet_prepare_task = early_artifact_tasks
 
@@ -3633,10 +3646,15 @@ async def do_the_thing(base_dir: str) -> None:
             finally:
                 await cancel_and_drain_early_artifact_tasks(meta.uuid)
             if not meta_success:
-                # A skip by the user or for an unsupported release is not a failure: no red stage, no error.
-                skipped = meta.skipped_by_user or meta.skipped_unsupported
-                outcome = "no_upload" if skipped else "error"
-                if not skipped:
+                skip_reason = ""
+                if meta.skipped_by_hook:
+                    skip_reason = "pre_upload_hook"
+                elif meta.skipped_by_user:
+                    skip_reason = "skipped_by_user"
+                elif meta.skipped_unsupported:
+                    skip_reason = "unsupported"
+                outcome = "no_upload" if skip_reason else "error"
+                if not skip_reason:
                     webui_events.fail_active_stage()
                 set_stats_context(debug=bool(meta.debug), category=str(meta.category or ""))
                 # Keep processed volume consistent with the release profile record below.
@@ -3646,15 +3664,15 @@ async def do_the_thing(base_dir: str) -> None:
                 await upload_history.record_item_async(
                     meta,
                     tracker_class_map,
-                    outcome="skipped" if skipped else "error",
-                    reason="skipped_by_user" if meta.skipped_by_user else "unsupported" if meta.skipped_unsupported else "",
+                    outcome="skipped" if skip_reason else "error",
+                    reason=skip_reason,
                 )
                 if "queue" in meta and meta.queue is not None:
                     processed_files_count += 1
                     skipped_files_count += 1
                     logger.info(f"[cyan]Processed {processed_files_count}/{total_files} files with {skipped_files_count} skipped uploading.\n\n")
-                    # Unsupported releases stay unprocessed so a later version can check them.
-                    if log_file and not meta.skipped_unsupported and (not meta.debug or "debug" in Path(log_file).name):
+                    # Leave unsupported or refused items available for a later retry.
+                    if log_file and not (meta.skipped_unsupported or meta.skipped_by_hook) and (not meta.debug or "debug" in Path(log_file).name):
                         if meta.site_upload_queue:
                             await QueueManager.save_processed_path(log_file, current_item_path)
                         else:

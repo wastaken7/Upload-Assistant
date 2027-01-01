@@ -292,7 +292,7 @@ def _mark_session_authenticated(username: str) -> None:
         current_app.session_interface.regenerate(session)
 
 
-# Settings changes can run programs (tool paths, post-upload hooks), so a
+# Settings changes can run programs (tool paths, pre- and post-upload hooks), so a
 # signed-in browser must confirm the account password before changing them.
 SETTINGS_REAUTH_SECONDS = 15 * 60
 SETTINGS_REAUTH_HEADER = "X-UA-Reauth-Required"
