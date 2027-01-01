@@ -592,6 +592,7 @@ async def validate_tracker_logins(meta: Meta, trackers: list[str] | str | None =
                 else:
                     login = await tracker_class.validate_credentials(meta)
 
+                status_dict[tracker_name]["credentials_failed"] = not bool(login)
                 if not login:
                     status_dict[tracker_name]["skipped"] = True
 
@@ -599,7 +600,7 @@ async def validate_tracker_logins(meta: Meta, trackers: list[str] | str | None =
             except Exception as e:
                 status_dict = meta.tracker_status
                 logger.error(f"[red]Error validating {tracker_name}: {e}[/red]")
-                status_dict[tracker_name]["skipped"] = True
+                status_dict[tracker_name].update(skipped=True, credentials_failed=True)
                 return tracker_name, False
 
         # Run all tracker validations concurrently
@@ -1574,13 +1575,7 @@ async def _handle_edit_confirmation_loop(
         editargs_tracking = next_editargs
         if not meta.trackers:
             meta.trackers = previous_trackers
-        if isinstance(meta.trackers, str):
-            if "," in meta.trackers:
-                meta.trackers = [t.strip().upper() for t in meta.trackers.split(",")]
-            else:
-                meta.trackers = [meta.trackers.strip().upper()]
-        else:
-            meta.trackers = [t.strip().upper() for t in meta.trackers if t]
+        meta.trackers = Meta.resolve_trackers(meta.trackers, meta.trackers_remove)
         logger.debug(f"Trackers list during edit process: {meta.trackers}")
         meta.edit = True
         try:
@@ -1836,15 +1831,15 @@ async def _process_meta_screens(
             # Remote images can be reviewed in the WebUI.  Replacements and
             # additions remain local until this normal hosting stage, even if
             # the original remote list already satisfies the cutoff.
-            needs_shared_image_host = any(
-                tracker != "PEERGARDEN" and (tracker not in {"HDBITS", "PTERCLUB"} or not tracker_class_map[tracker](config=config).rehost_images) for tracker in meta.trackers
-            )
+            from src.trackersetup import needs_shared_image_host
+
+            share_captures = any(needs_shared_image_host(tracker, config) for tracker in meta.trackers)
             # Skipping screenshot capture leaves no newly captured frames to host,
             # so skip the capture-dependent upload loop (and minimum-upload cutoff)
             # while still keeping any existing/reused images and reviewed uploads.
-            needs_captured_image_host = needs_shared_image_host and not meta.skip_screens and len(meta.image_list) < cutoff
+            needs_captured_image_host = share_captures and not meta.skip_screens and len(meta.image_list) < cutoff
             needs_review_image_host = "PEERGARDEN" in meta.trackers and bool(reviewed_uploads)
-            needs_reviewed_upload_host = bool(reviewed_uploads) and (needs_shared_image_host or needs_review_image_host)
+            needs_reviewed_upload_host = bool(reviewed_uploads) and (share_captures or needs_review_image_host)
             if (needs_captured_image_host or needs_reviewed_upload_host) and meta.skip_imghost_upload is False and meta.category not in ("GAME", "MUSIC"):
                 # Validate and (if needed) rehost images to tracker-approved hosts before uploading any new screenshots.
                 trackers_with_image_host_requirements = {
@@ -2249,7 +2244,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
         "uploadscreens_manager",
     )
     if not meta.imghost:
-        meta.imghost = config["DEFAULT"]["img_host_1"]
+        meta.imghost = config["DEFAULT"].get("img_host_1", "")
         try:
             has_oeimg_config = any(config["DEFAULT"].get(key) == "oeimg" for key in config["DEFAULT"] if key.startswith("img_host_"))
             if has_oeimg_config:
@@ -2292,19 +2287,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
     parser: Any = Args(config)
     helper: Any = UploadHelper(config)
 
-    raw_trackers: list[str] | str = meta.trackers
-    if isinstance(raw_trackers, list):
-        raw_trackers_list = raw_trackers
-        trackers = [t.strip().upper() for t in raw_trackers_list if t.strip()]
-    else:
-        trackers = [t.strip().upper() for t in raw_trackers.split(",") if t.strip()] if raw_trackers != "" else []
-    meta.trackers = trackers
-
-    if isinstance(meta.trackers_remove, str) and meta.trackers_remove:
-        remove_list = [t.strip().upper() for t in meta.trackers_remove.split(",")]
-        for tracker in remove_list:
-            if tracker in meta.trackers:
-                meta.trackers.remove(tracker)
+    meta.trackers = Meta.resolve_trackers(meta.trackers, meta.trackers_remove)
     _restrict_to_retry_trackers(meta)
 
     # The category is final after gather_prep.  Remove incompatible trackers
@@ -2402,6 +2385,7 @@ async def process_meta(meta: Meta, base_dir: str) -> bool:
             "ASIANCINEMA",
             "AITHER",
             "AMIGOSSHARE",
+            "ANIMEZ",
             "BJSHARE",
             "BRASILTRACKER",
             "CAPYBARABR",
@@ -3403,15 +3387,6 @@ async def do_the_thing(base_dir: str) -> None:
         # Validate config structure and types (after args parsed so we have trackers list)
         from src.configvalidator import group_warnings, validate_config
 
-        # Get active trackers from meta (parsed from command line) or fall back to config default
-        active_trackers: list[str] | None = None
-        if meta.trackers:
-            if isinstance(meta.trackers, str):
-                active_trackers = [t.strip().upper() for t in meta.trackers.split(",") if t.strip()]
-            elif isinstance(meta.trackers, list):
-                trackers_list = meta.trackers
-                active_trackers = [t.strip().upper() for t in trackers_list if (t).strip()]
-
         # Get active imghost from meta (parsed from command line)
         active_imghost: str | None = None
         if meta.imghost:
@@ -3419,7 +3394,7 @@ async def do_the_thing(base_dir: str) -> None:
             if imghost_val:
                 active_imghost = imghost_val
 
-        is_valid, config_errors, config_warnings = validate_config(config, active_trackers, active_imghost)
+        is_valid, config_errors, config_warnings = validate_config(config, meta.trackers or None, active_imghost, meta.trackers_remove)
 
         if not is_valid:
             logger.info("[bold red]Configuration validation failed:[/bold red]")

@@ -267,7 +267,7 @@ def repack_level(name: str) -> int:
     return int(match.group(1)) if match.group(1) else 1
 
 
-def _language_code(value: str | None) -> str | None:
+def language_code(value: str | None) -> str | None:
     if not value:
         return None
     text = str(value).strip()
@@ -283,7 +283,7 @@ def _language_code(value: str | None) -> str | None:
 
 
 def _languages(values: Iterable[Any]) -> frozenset[str]:
-    codes = {_language_code(str(value)) for value in values}
+    codes = {language_code(str(value)) for value in values}
     return frozenset(code for code in codes if code)
 
 

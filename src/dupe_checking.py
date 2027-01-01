@@ -28,6 +28,13 @@ def _is_obj_list(value: object) -> TypeIs[list[Any]]:
 
 class DupeEntry(TypedDict, total=False):
     name: str
+    anime_id: int | None
+    group: str | None
+    collection: str | None
+    episode_start: int | None
+    episode_end: int | None
+    coverage_uncertain: bool
+    needs_review: bool
     size: int | str | None
     files: list[str]
     file_count: int
@@ -89,6 +96,11 @@ class DupeChecker:
         meta.season_pack_id = None
         meta.season_pack_link = None
         meta.season_pack_name = ""
+        if tracker_name.upper() == "ANIMEZ":
+            # AnimeZ names intentionally omit SxxExx, source and often resolution.
+            from src.slot_rules.trackers.animez import conflicts
+
+            return conflicts(dupes, meta)
         processed_dupes: list[DupeEntry] = []
         for d in dupes:
             if isinstance(d, str):

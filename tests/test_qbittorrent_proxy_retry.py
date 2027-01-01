@@ -2,6 +2,7 @@ import asyncio
 
 import httpx
 import pytest
+import qbittorrentapi
 
 from src.torrent_clients.qbittorrent import QbittorrentClientMixin, _RetryableProxyResponseError
 
@@ -95,6 +96,18 @@ async def test_proxy_retry_checks_for_existing_torrent_before_second_post(monkey
 
     assert session.post_calls == 1  # noqa: S101
     assert session.get_calls == 2  # noqa: S101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("present", [False, True])
+async def test_proxy_fails_requires_existing_hash(present):
+    session = FakeProxySession([httpx.Response(200, text="Fails.")], [httpx.Response(200, json=[{"hash": "abc123"}] if present else [])])
+    result = QbittorrentClientMixin()._add_torrent_via_proxy(session, "https://qbit-proxy.example", "abc123", {}, {})
+    if present:
+        assert await result == "existing"  # noqa: S101
+    else:
+        with pytest.raises(qbittorrentapi.APIError, match="Fails"):
+            await result
 
 
 class FakeDirectClient:

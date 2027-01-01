@@ -700,12 +700,15 @@ def tracker_result(
     *,
     link: Any = None,
     torrent_id: Any = None,
+    workflow_state: str | None = None,
     message: Any = None,
     duration: float | None = None,
 ) -> None:
     if not _wants_details() or status not in TRACKER_STATUSES:
         return
     payload: dict[str, Any] = {"tracker": plain_text(tracker, 64), "status": status}
+    if workflow_state:
+        payload["workflow_state"] = workflow_state
     # Some sites use a hash as the torrent ID (an info hash or a release GUID); it is public.
     url = _http_link(link, public_ids=(torrent_id,))
     if url:
@@ -763,6 +766,8 @@ def tracker_status_from_meta(status: Mapping[str, Any], *, final: bool, upload_s
     return "skipped"
 
 
+DUPE_OVERRIDE_MESSAGE = "Possible duplicates found. You chose to continue."
+
 DEFAULT_STATUS_MESSAGES: dict[str, str] = {
     "banned": "Release group is banned on this tracker",
     "dupe": "Possible dupe on this tracker",
@@ -781,15 +786,19 @@ def publish_tracker_statuses(tracker_status: Mapping[str, Any], *, final: bool =
         status = cast(Mapping[str, Any], raw_status)
         resolved = tracker_status_from_meta(status, final=final, upload_started="upload" in _started_stages)
         if resolved == "success":
-            tracker_result(str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"))
+            tracker_result(str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), workflow_state=status.get("workflow_state"))
             continue
         if resolved == "pending":
-            # Passed the dupe check and approved; the upload result comes later.
-            tracker_result(str(tracker), resolved, message="No potential dupes found" if status.get("dupe") is False else None)
+            message = "No potential dupes found" if status.get("dupe") is False else None
+            if status.get("dupe_override"):
+                message = DUPE_OVERRIDE_MESSAGE
+            tracker_result(str(tracker), resolved, message=message, workflow_state=status.get("workflow_state"))
             continue
         message = status.get("status_message") or DEFAULT_STATUS_MESSAGES.get(resolved)
         if resolved == "failed":
             # A torrent ID or link means the site accepted the upload before a later step failed.
-            tracker_result(str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), message=message)
+            tracker_result(
+                str(tracker), resolved, link=status.get("torrent_link"), torrent_id=status.get("torrent_id"), message=message, workflow_state=status.get("workflow_state")
+            )
             continue
-        tracker_result(str(tracker), resolved, message=message)
+        tracker_result(str(tracker), resolved, message=message, workflow_state=status.get("workflow_state"))

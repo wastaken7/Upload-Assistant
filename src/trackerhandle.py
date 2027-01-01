@@ -59,6 +59,11 @@ async def recheck_dupes_after_wait(meta: Meta, config: dict[str, Any], tracker_n
     def is_known(dupe: Any, known: Sequence[Any]) -> bool:
         for known_dupe in known:
             if _is_str_dict(dupe) and _is_str_dict(known_dupe):
+                if tracker_name == "ANIMEZ":
+                    # Re-evaluate changed evidence and new IDs even when display names and sizes coincide.
+                    if dupe.get("id") and dupe == known_dupe:
+                        return True
+                    continue
                 if dupe.get("name") == known_dupe.get("name") and dupe.get("size") == known_dupe.get("size"):
                     return True
             elif isinstance(dupe, str) and isinstance(known_dupe, str) and dupe == known_dupe:
@@ -79,7 +84,7 @@ async def recheck_dupes_after_wait(meta: Meta, config: dict[str, Any], tracker_n
     if not real_new_dupes and not new_title_releases:
         return True
 
-    slot_decision = await evaluate_slots(new_dupes, meta, tracker_name, config)
+    slot_decision = await evaluate_slots(real_new_dupes if tracker_name == "ANIMEZ" else new_dupes, meta, tracker_name, config)
     if slot_decision is not None and slot_decision.verdict is Verdict.ALLOW:
         logger.info(f"[green]{tracker_name}: new releases appeared during the wait, but slot rules still allow this upload.[/green]")
         return True
@@ -131,7 +136,9 @@ async def process_trackers(
         target_trackers = [
             tracker
             for tracker in enabled_trackers
-            if tracker != "MANUAL" and (manual_targets or bool(cast(Mapping[str, Any], meta.tracker_status.get(tracker, {})).get("upload", False)))
+            if tracker != "MANUAL"
+            and not getattr(tracker_class_map.get(tracker), "local_screenshot_attachments", False)
+            and (manual_targets or bool(cast(Mapping[str, Any], meta.tracker_status.get(tracker, {})).get("upload", False)))
         ]
         # Instances, not classes: a tracker's settings can narrow its hosts (DigitalCore's force_rehost_images).
         image_host_targets: dict[str, Any] = {}
@@ -172,6 +179,7 @@ async def process_trackers(
                 "failed",
                 link=status.get("torrent_link"),
                 torrent_id=status.get("torrent_id"),
+                workflow_state=status.get("workflow_state"),
                 message=status.get("status_message"),
                 duration=duration_value,
             )
@@ -185,6 +193,7 @@ async def process_trackers(
             "success",
             link=link,
             torrent_id=status.get("torrent_id"),
+            workflow_state=status.get("workflow_state"),
             message=message if message and "data error" not in message else None,
             duration=duration_value,
         )
@@ -301,7 +310,8 @@ async def process_trackers(
                             status["status_message"] = "Skipped due to new dupe found after waiting to upload"
                             print_tracker_result(tracker, tracker_class, status, False)
                             return
-                        await check_tracker_image_hosts(meta, tracker_class)
+                        if not getattr(tracker_class, "local_screenshot_attachments", False):
+                            await check_tracker_image_hosts(meta, tracker_class)
                         upload_start_time = time.monotonic()
                         try:
                             is_uploaded = await tracker_class.upload(meta)
@@ -347,7 +357,8 @@ async def process_trackers(
                             status["status_message"] = "Skipped due to new dupe found after waiting to upload"
                             print_tracker_result(tracker, tracker_class, status, False)
                             return
-                        await check_tracker_image_hosts(meta, tracker_class)
+                        if not getattr(tracker_class, "local_screenshot_attachments", False):
+                            await check_tracker_image_hosts(meta, tracker_class)
                         upload_start_time = time.monotonic()
                         try:
                             is_uploaded = await tracker_class.upload(meta)
@@ -371,7 +382,23 @@ async def process_trackers(
                     status["upload_success"] = True
                     # A tracker sets skip_client_injection when the local .torrent may not match the site's.
                     if not getattr(tracker_class, "is_usenet", False) and not status.get("skip_client_injection"):
-                        await client.add_to_client(meta, tracker_class.tracker)
+                        try:
+                            await client.add_to_client(meta, tracker_class.tracker)
+                        except Exception:
+                            if tracker != "ANIMEZ":
+                                raise
+                            status["client_status"] = "error"
+                        if tracker == "ANIMEZ":
+                            message = {
+                                "added": "Client accepted the torrent. Seeding unconfirmed.",
+                                "existing": "Torrent already present in client. Seeding unconfirmed.",
+                                "watch_folder": "Copied to watch folder. Client acceptance unconfirmed.",
+                                "not_added": "No client accepted the torrent.",
+                                "error": "Client handoff failed.",
+                                "not_attempted": "Client handoff skipped.",
+                            }.get(status.get("client_status"))
+                            if message:
+                                status["status_message"] = str(status.get("status_message", "")).removesuffix("Seeding unconfirmed.") + message
                         # Optional hook for a tracker that acts once the client seeds (AMIGOSSHARE releases its upload).
                         if after_client_add := getattr(tracker_class, "after_client_add", None):
                             await after_client_add(meta)
@@ -403,7 +430,8 @@ async def process_trackers(
                         manual_tracker = manual_tracker.replace(" ", "").upper().strip()
                         tracker_class = tracker_class_map[manual_tracker](config=config)
                         try:
-                            await check_tracker_image_hosts(meta, tracker_class)
+                            if not getattr(tracker_class, "local_screenshot_attachments", False):
+                                await check_tracker_image_hosts(meta, tracker_class)
                             if manual_tracker in api_trackers:
                                 await DescriptionBuilder(manual_tracker, config).general_description_generator(
                                     meta,
@@ -412,8 +440,8 @@ async def process_trackers(
                                     nfo=False,
                                     signature=manual_tracker,
                                 )
-                            else:
-                                await tracker_class.edit_desc(meta)
+                            elif edit_desc := getattr(tracker_class, "edit_desc", None):
+                                await edit_desc(meta)
                         except Exception as e:
                             logger.info(f"[red]{manual_tracker}: Error preparing manual upload files: {e}[/red]")
                 url = await manual_packager.package(meta)

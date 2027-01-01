@@ -125,7 +125,11 @@
       : "";
   const itemOf = (data, state) =>
     Number.isInteger(data.item) ? data.item : state.currentItem;
-  const trackerKey = (item, tracker) => `${item}:${tracker}`;
+  const trackerKey = (item, tracker) => `${item}:${tracker.toUpperCase()}`;
+  // AnimeZ workflow events begin immediately before the first write. A
+  // missing draft ID is not evidence that the tracker rejected that write.
+  const needsReconciliation = (entry) =>
+    entry.tracker.toUpperCase() === "ANIMEZ" && Boolean(entry.workflowState);
 
   /** Return { notices, noticeSeq } with one notice added or its repeat counted. */
   const addNotice = (state, data, item, group = "") => {
@@ -340,6 +344,8 @@
               status,
               link: text(data.link) || previous.link || "",
               torrentId: text(data.torrent_id) || previous.torrentId || "",
+              workflowState:
+                text(data.workflow_state) || previous.workflowState || "",
               message:
                 data.status === "success"
                   ? text(data.message)
@@ -465,6 +471,20 @@
         trackers = { ...state.trackers };
         Object.entries(state.retrying).forEach(([key, earlier]) => {
           if (trackers[key]?.status !== "pending") return;
+          const current = trackers[key];
+          if (
+            needsReconciliation(current) ||
+            current.link ||
+            current.torrentId
+          ) {
+            trackers[key] = {
+              ...current,
+              status: "failed",
+              message:
+                "Retry interrupted. Check the tracker before uploading again.",
+            };
+            return;
+          }
           trackers[key] = {
             ...earlier,
             order: trackers[key].order,
@@ -520,6 +540,7 @@
             (entry) =>
               entry.item === item &&
               entry.status === "failed" &&
+              !needsReconciliation(entry) &&
               !entry.torrentId &&
               !entry.link,
           )

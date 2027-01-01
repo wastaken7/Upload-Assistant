@@ -86,6 +86,7 @@ def anime_response(mal=123, title="Astral Journey"):
                 "Page": {
                     "media": [
                         {
+                            "id": 101,
                             "idMal": mal,
                             "title": {"romaji": title, "english": title},
                             "episodes": 12,
@@ -106,6 +107,7 @@ def test_arm_enriches_using_exact_mal_query(tmp_path):
     ):
         result = asyncio.run(get_romaji("Astral Journey", 0, meta))
     assert result[:5] == ("Astral Journey", 123, "Astral Journey", "2025", 12)
+    assert meta.anilist_media == {"id": 101, "mal_id": 123, "season": 2, "year": 2025}
     arm.assert_awaited_once_with(meta, 2)
     assert post.call_args.kwargs["json"]["variables"] == {"search": 123}
 
@@ -120,6 +122,70 @@ def test_manual_mal_bypasses_arm(tmp_path):
     assert result[1] == 234
     arm.assert_not_called()
     assert post.call_args.kwargs["json"]["variables"] == {"search": 234}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("sequel", ["Flute of Dew Season 2", "Flute of Dew 2nd Season"])
+def test_anilist_season_match_beats_exact_series_title(tmp_path, reverse, sequel):
+    media = [
+        {"id": 900001, "idMal": 80001, "title": {"english": "Flute of Dew"}, "seasonYear": 2020, "episodes": 13},
+        {"id": 900002, "idMal": 80002, "title": {"english": sequel}, "seasonYear": 2024, "episodes": 26},
+    ]
+    if reverse:
+        media.reverse()
+    response = httpx.Response(200, json={"data": {"Page": {"media": media}}})
+    meta = Meta(base_dir=str(tmp_path), category="TV", filename="Flute of Dew S02")
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)) as post:
+        assert asyncio.run(get_romaji("Flute of Dew", 0, meta))[1:5] == (80002, sequel, "2024", 26)
+        assert meta.anilist_media == {"id": 900002, "mal_id": 80002, "season": 2, "year": 2024}
+        meta.filename = "Flute of Dew S01"
+        assert asyncio.run(get_romaji("Flute of Dew", 0, meta))[1:5] == (80001, "Flute of Dew", "2020", 13)
+        assert not meta.anilist_media
+    assert post.await_count == 1
+
+
+@pytest.mark.parametrize("alternative", ["Cobalt Raft Z Season 2", "Cobalt Raft 2nd Season OVA", "Cobalt Rift Season 2", "Cobalt Raft Season 3"])
+def test_season_number_does_not_promote_another_series(tmp_path, alternative):
+    media = [
+        {"id": 101, "idMal": 1, "title": {"english": alternative}},
+        {"id": 102, "idMal": 2, "title": {"english": "Cobalt Raft"}},
+    ]
+    response = httpx.Response(200, json={"data": {"Page": {"media": media}}})
+    meta = Meta(base_dir=str(tmp_path), category="TV", season_int=2)
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
+        assert asyncio.run(get_romaji("Cobalt Raft", 0, meta))[1] == 2
+        assert not meta.anilist_media
+
+
+def test_explicit_mal_does_not_prove_season(tmp_path):
+    response = anime_response(mal=1, title="Example Season 1")
+    meta = Meta(base_dir=str(tmp_path), category="TV", season="S02")
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
+        assert asyncio.run(get_romaji("Example", 1, meta))[1] == 1
+        assert not meta.anilist_media
+
+
+def test_long_ova_title_does_not_override_exact_series(tmp_path):
+    title = "The Remarkable Adventures of the Clockwork Alchemist"
+    media = [{"id": 101, "idMal": 1, "title": {"english": f"{title} 2nd Season OVA"}}, {"id": 102, "idMal": 2, "title": {"english": title}}]
+    response = httpx.Response(200, json={"data": {"Page": {"media": media}}})
+    meta = Meta(base_dir=str(tmp_path), category="TV", season_int=2)
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
+        assert asyncio.run(get_romaji(title, 0, meta))[1] == 2
+        assert not meta.anilist_media
+
+
+def test_tied_season_entries_do_not_default_to_the_series(tmp_path):
+    media = [
+        {"id": 101, "idMal": 1, "title": {"english": "Example"}},
+        {"id": 102, "idMal": 2, "title": {"english": "Example Season 2"}},
+        {"id": 103, "idMal": 3, "title": {"english": "Example 2nd Season"}},
+    ]
+    response = httpx.Response(200, json={"data": {"Page": {"media": media}}})
+    meta = Meta(base_dir=str(tmp_path), category="TV", season_int=2)
+    with patch("src.tmdb.httpx.AsyncClient.post", new=AsyncMock(return_value=response)):
+        assert asyncio.run(get_romaji("Example", 0, meta))[1] == 0
+        assert not meta.anilist_media
 
 
 @pytest.mark.parametrize("arm_mal", [0, 123])
@@ -145,6 +211,7 @@ def test_missing_arm_or_anilist_mapping_falls_back_to_title(tmp_path, arm_mal):
         ({"filename": "Astral.Journey.S02E01.mkv"}, 2),
         ({"filename": "Astral.Journey.14.mkv"}, None),
         ({"season": "S04"}, 4),
+        ({"season_int": 2}, 2),
         ({}, None),
     ],
 )

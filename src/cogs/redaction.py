@@ -40,6 +40,101 @@ class PathAwareEncoder(json.JSONEncoder):
         return super().default(o)
 
 
+# An HTTP request line can contain just the path. Require a standalone
+# leading slash and a second segment in that case. Query-only relative
+# requests are handled by _PRIVATE_QUERY so their parameter names survive.
+_PATH_SEGMENT = r"""[^/\s"'<>?#\[\]`|]+"""
+_ORIGIN = r"""(?<![a-z0-9+.-])(?P<scheme>https?|udp|wss?)://(?:[^/\s"<>?#\[\]`|]*@)?(?P<host>\[[\da-f:.]+\](?::\d+)?|[^/\s"'<>?#\[\]`|]+)"""
+_RELATIVE = r"""(?:^|(?<=[\s"'<>(){}\[\],;:=`|*]))""" rf"(?=/{_PATH_SEGMENT}/)"
+# A period or Markdown emphasis can close a sentence or wrapper, but
+# cannot split a filename or identifier such as announce.py or announce_url.
+_SENTENCE_PUNCTUATION = ".!:\u2026\u3002\u3001\uff01\uff1f\uff0c\uff1a\uff1b\u2019\u201d"
+_ENDPOINT_END = rf"""(?=[/?#]|(?:[{_SENTENCE_PUNCTUATION}]+|__?|~~)?(?:[\s"'<>()\]}},;`|*]|\[[a-z#/@][^\[\]\n]*\]|$))"""
+
+
+def _encoded_literal(value: str) -> str:
+    # Match escapes only in the endpoint, without decoding URL boundaries or log text.
+    return "".join(f"(?:{char}|%{ord(char):02x}|%{ord(char.upper()):02x})" for char in value)
+
+
+_ANNOUNCE_PATH = re.compile(
+    rf"""(?:{_ORIGIN}|{_RELATIVE})/(?:{_PATH_SEGMENT}/)*{_encoded_literal("announce")}(?:(?:\.|%2e){_encoded_literal("php")})?{_ENDPOINT_END}"""
+    r"""(?:[/?#][^\s"'<>\[\]`|]*)?""",
+    re.I,
+)
+_PRIVATE_QUERY = re.compile(r"""([?&](?:passkey|key|token|api_key|auth|info_hash|torrent_pass)=)[^&\s]+""", re.I)
+# Any Rich style can include a URL. Only split brackets with a path or
+# query marker so a bracketed IPv6 host stays attached to its URL.
+_RICH_STYLE = re.compile(r"\[[a-z#][^\[\]]*\]", re.I)
+_RICH_TAG = re.compile(r"(\[(?=[^\[\]\r\n]*[/?&])[^\[\]\r\n]*\])")
+
+
+def redact_announces(text: str) -> str:
+    if "[" not in text:
+        return _redact_urls(text, "[REDACTED]")
+    # The captured opening tags occupy the odd positions. Brackets in a
+    # replacement there would close the tag before its visible text.
+    return "".join("[" + _redact_urls(part[1:-1], "REDACTED") + "]" if index % 2 else _redact_urls(part, "[REDACTED]") for index, part in enumerate(_RICH_TAG.split(text)))
+
+
+def _redact_urls(text: str, placeholder: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        origin = f"{match['scheme']}://{match['host']}" if match["scheme"] else ""
+        # Underscores, stars and tildes can also occur inside a credential.
+        # Preserve only trailing markup, never split the token at them.
+        path = match[0]
+        trailing = path[len(path.rstrip(")]},;*_~" + _SENTENCE_PUNCTUATION)) :]
+        return origin + "/" + placeholder + trailing
+
+    if "announce" in text.lower() or "%" in text:
+        text = _ANNOUNCE_PATH.sub(replace, text)
+    # A named query parameter is explicit even when only a relative URL was logged.
+    if "?" in text or "&" in text:
+
+        def redact_span(match: re.Match[str]) -> str:
+            span = match[0]
+            first = _PRIVATE_QUERY.search(span)
+            if not first:
+                return span
+
+            # Locate markup once per whitespace-delimited span, not once per key.
+            # An unpaired delimiter can be part of the credential itself.
+            prefix = span[: first.start()]
+            end = len(span)
+            attribute = re.match(r"""[\w:-]+=(["'])""", prefix)
+            if attribute:
+                quote = span.find(attribute[1], first.start())
+                if quote != -1:
+                    end = quote
+            elif prefix.startswith("|"):
+                boundary = span.find("|", first.start())
+                if boundary != -1:
+                    end = boundary
+            elif _RICH_STYLE.match(prefix):
+                tag = _RICH_STYLE.search(span, first.start())
+                if tag:
+                    end = tag.start()
+            else:
+                closing = {"(": ")", "{": "}", "<": ">", "\u201c": "\u201d", "\u2018": "\u2019"}
+                closers: list[str] = []
+                for opener in prefix:
+                    if opener not in closing and opener not in "'\"`*_~":
+                        break
+                    closers.append(closing.get(opener, opener))
+                suffix = "".join(reversed(closers))
+                if span.endswith(suffix):
+                    end -= len(suffix)
+            return "".join(_PRIVATE_QUERY.sub(lambda item: item[1] + placeholder, part) for part in (span[:end], span[end:]))
+
+        # Isolate quoted JSON fields before scanning whitespace spans. Escaped
+        # quotes inside a value must not end a credential prematurely.
+        if '"' in text and ":" in text:
+            fields = re.split(r'([{,]\s*"(?:[^"\\]|\\.)*"\s*:\s*")((?:[^"\\]|\\.)*)(")', text)
+            return "".join(re.sub(r"\S+", redact_span, part) for part in fields)
+        text = re.sub(r"\S+", redact_span, text)
+    return text
+
+
 class Redaction:
     @staticmethod
     def extract_json_blocks(text: str) -> list[tuple[int, int]]:
@@ -123,12 +218,9 @@ class Redaction:
 
                 val = val[:start] + redacted_str + val[end:]
 
-            # Redact passkeys in announce URLs (e.g. /<passkey>/announce)
-            val = re.sub(r"(?<=/)[a-zA-Z0-9]{10,}(?=/announce)", "[REDACTED]", val)
+            val = redact_announces(val)
             # Redact content between /proxy/ and /api (e.g. /proxy/<secret>/api)
             val = re.sub(r"(?<=/proxy/)[^/]+(?=/api)", "[REDACTED]", val)
-            # Redact query params like ?passkey=... or &token=...
-            val = re.sub(r"([?&](passkey|key|token|api_key|auth|info_hash|torrent_pass)=)[^&]+", r"\1[REDACTED]", val, flags=re.I)
             # Redact long hex or base64-like strings (common for tokens)
             val = re.sub(r"\b[a-fA-F0-9]{32,}\b", lambda match: match.group(0) if match.group(0).lower() in kept else "[REDACTED]", val)
         return val

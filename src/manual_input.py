@@ -139,6 +139,9 @@ def split_list(raw: str) -> list[str]:
 
 def _match_choice(question: Question, raw: str) -> str | None:
     text = raw.strip()
+    # AnimeZ numeric values are catalog IDs, never menu indices.
+    if question.key == "animez.entry":
+        return next((choice.value for choice in question.choices if choice.value == text), None)
     if text.isdigit() and 1 <= int(text) <= len(question.choices):
         return question.choices[int(text) - 1].value
     folded = text.casefold()

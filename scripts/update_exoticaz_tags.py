@@ -10,6 +10,7 @@ import platform
 import re
 import sys
 import time
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,13 @@ def main() -> int:
     args = parser.parse_args()
 
     jar = http.cookiejar.MozillaCookieJar(str(args.cookies))
-    jar.load(ignore_discard=True, ignore_expires=True)
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r"http\.cookiejar bug!", category=UserWarning)
+            jar.load(ignore_discard=True, ignore_expires=True)
+    except OSError, ValueError:
+        print("Could not load the Netscape cookie file.", file=sys.stderr)
+        return 1
     headers = {"User-Agent": f"Upload-Assistant/2.3 ({platform.system()} {platform.release()})"}
 
     tags: list[dict[str, Any]] = []

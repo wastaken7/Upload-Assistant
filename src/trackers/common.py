@@ -35,6 +35,7 @@ from src.genre_map import AUDIBLE_ENG_GENRE_MAP, AUDIBLE_PTBR_GENRE_MAP, ENG_TO_
 from src.languages import languages_manager
 from src.manual_input import Question, ask
 from src.meta import Meta
+from src.meta_file import write_meta_file
 from src.torrent_manifest import TorrentManifest
 from src.unit3d_catalogs import region_id as resolve_region_id
 from src.unit3d_catalogs import region_name as resolve_region_name
@@ -1201,8 +1202,7 @@ class Common:
                     return ""
 
                 meta.ptgen = ptgen_json
-                async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/meta.json", "w", encoding="utf-8") as f:
-                    await f.write(json.dumps(meta.to_dict(), indent=4))
+                await write_meta_file(meta)
 
                 ptgen_text = ptgen_json.get("format", "")
                 if "[/img]" in ptgen_text:

@@ -40,7 +40,10 @@ def _write_temp_snapshot(content: str, directory: Path) -> Path:
 
 async def write_meta_file(meta: Meta) -> None:
     meta_file = Path(meta.base_dir) / "tmp" / meta.uuid / "meta.json"
-    content = json.dumps(meta.to_dict(), indent=4, cls=PathAwareEncoder)
+    snapshot = meta.to_dict()
+    # Client lookup evidence can contain private tracker URLs, including in old jobs.
+    snapshot.pop("torrent_comments", None)
+    content = json.dumps(snapshot, indent=4, cls=PathAwareEncoder)
     temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent)
     try:
         await _replace_with_retry(temp_file, meta_file)

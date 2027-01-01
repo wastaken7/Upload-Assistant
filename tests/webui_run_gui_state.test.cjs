@@ -1190,3 +1190,39 @@ test("an earlier attempt's errors move under the item once it is retried", () =>
   assert.equal(repeated.errors[0].count, 1);
   assert.equal(repeated.itemNotes[1].problems.length, 1);
 });
+
+
+test("Retry All excludes uncertain AnimeZ drafts after live and replayed snapshots", () => {
+  for (const workflow_state of ["draft_attempted", "draft_uncertain", "draft_created", "publish_uncertain", "published_pending_download", "finalized_verified"]) {
+    const events = [
+      gui({ kind: "tracker", tracker: "ANIMEZ", item: 1, status: "pending", workflow_state }),
+      gui({ kind: "tracker", tracker: "ANIMEZ", item: 1, status: "failed" }),
+      gui({ kind: "tracker", tracker: "OTHER", item: 1, status: "failed" }),
+      gui({ kind: "tracker", tracker: "ANIMEZ", item: 2, status: "failed" }),
+      { type: "exit", code: 1 },
+    ];
+    for (const stream of [events, plain(events)]) {
+      const view = selectRunGuiView(run(...stream));
+      assert.equal(view.trackers[0].workflowState, workflow_state);
+      assert.deepEqual(plain(getRetryableTrackers(view, 1)), ["OTHER"]);
+      assert.deepEqual(plain(getRetryableTrackers(view, 2)), ["ANIMEZ"]);
+    }
+  }
+});
+
+test("interrupted retry preserves a new write even without an ID or final result", () => {
+  for (const ended of ["exit", "finished"]) {
+    const view = selectRunGuiView(run(
+      gui({ kind: "tracker", tracker: "ANIMEZ", item: 1, status: "failed" }),
+      gui({ kind: "tracker", tracker: "OTHER", item: 1, status: "failed" }),
+      { type: "exit", code: 1 },
+      { type: "retry", item: 1, trackers: ["ANIMEZ", "OTHER"] },
+      gui({ kind: "tracker", tracker: "ANIMEZ", item: 1, status: "pending", workflow_state: "draft_attempted" }),
+      gui({ kind: "tracker", tracker: "ANIMEZ", item: 1, status: "pending" }),
+      { type: ended, code: 1 },
+    ));
+    assert.equal(view.trackers[0].workflowState, "draft_attempted");
+    assert.match(view.trackers[0].message, /Check the tracker/);
+    assert.deepEqual(plain(getRetryableTrackers(view, 1)), ["OTHER"]);
+  }
+});

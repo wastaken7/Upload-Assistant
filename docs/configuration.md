@@ -41,6 +41,7 @@
 - Announce Url: `announce_url`
   - Your custom announce url
   - Most commonly found on the site's upload page
+  - [AnimeZ](animez.md) also requires a Netscape cookie export in `data/cookies/ANIMEZ.txt`.
 
 - Draft Default: `draft_default`
   - If the site has a draft system, setting `True` will send to drafts by default

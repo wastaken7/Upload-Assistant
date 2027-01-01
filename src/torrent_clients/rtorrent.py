@@ -15,7 +15,7 @@ import bencode
 import defusedxml.xmlrpc
 from torf import Torrent
 
-from src.cogs.redaction import Redaction
+from src.cogs.redaction import Redaction, redact_announces
 from src.console import logger
 from src.meta import Meta
 from src.torrent_clients.path_utils import coerce_str_list, is_path_under, map_save_path, tracker_directory
@@ -46,7 +46,7 @@ class RtorrentClientMixin:
     def _extract_tracker_ids_from_comment(self, comment: str) -> dict[str, Any]:
         raise NotImplementedError
 
-    def rtorrent(self, path: str, torrent_path: str, torrent: Torrent, meta: Meta, local_path: str, remote_path: str, client: dict[str, Any], tracker: str) -> None:
+    def rtorrent(self, path: str, torrent_path: str, torrent: Torrent, meta: Meta, local_path: str, remote_path: str, client: dict[str, Any], tracker: str) -> bool:
         # Get the appropriate source path (same as in qbittorrent method)
         tracker_dir: Path | None = None
         dst = path
@@ -264,7 +264,7 @@ class RtorrentClientMixin:
 
         logger.info("[bold yellow]Adding and starting torrent")
         directory_command = f"d.directory_base.set={rtorrent_quote(path)}"
-        rtorrent.load.start_verbose("", fr_file, directory_command)
+        result = rtorrent.load.start_verbose("", fr_file, directory_command)
         logger.debug(f"[green]rTorrent load start for {fr_file} with {directory_command}")
         time.sleep(1)
         # Add labels
@@ -283,7 +283,8 @@ class RtorrentClientMixin:
             except OSError as e:
                 logger.debug(f"[yellow]Warning: Could not remove modified fast resume file: {e}[/yellow]")
         logger.debug(f"[cyan]Path: {path}")
-        return
+        # rTorrent acknowledges load.start_verbose with the XML-RPC integer 0.
+        return type(result) is int and result == 0
 
     def add_fast_resume(self, metainfo: dict[str, Any], datapath: str, _torrent: Torrent) -> dict[str, Any]:
         """Add fast resume data to a metafile dict."""
@@ -413,11 +414,11 @@ class RtorrentClientMixin:
             comment_data: dict[str, Any] = {
                 "hash": getattr(torrent, "infohash_v1", "") or "",
                 "name": getattr(torrent, "name", "") or "",
-                "comment": comment,
+                "comment": redact_announces(comment),
             }
             torrent_comments.append(comment_data)
 
-            logger.debug(f"[cyan]Stored comment for torrent: {comment[:100]}...")
+            logger.debug("[cyan]Stored torrent comment")
 
             # Handle various tracker URL formats in the comment
             tracker_ids = self._extract_tracker_ids_from_comment(comment)

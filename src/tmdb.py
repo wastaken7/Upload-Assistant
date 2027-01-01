@@ -1305,23 +1305,19 @@ async def tmdb_other_meta(
 
     # Get anime information if applicable
     filename = filename if category == "MOVIE" else path
-    mal_id, retrieved_aka, anime, demographic = await get_anime(
-        media_data,
-        Meta(
-            {
-                "title": title,
-                "aka": retrieved_aka,
-                "mal_id": mal_manual or 0,
-                "filename": filename or "",
-                "tmdb_id": tmdb_id,
-                "category": category or "",
-                "tvdb_id": tvdb_id,
-                "imdb_id": imdb_id,
-                "manual_season": manual_season,
-                "base_dir": base_dir,
-            }
-        ),
+    anime_meta = Meta(
+        title=title,
+        aka=retrieved_aka,
+        mal_id=mal_manual or 0,
+        filename=filename or "",
+        tmdb_id=tmdb_id,
+        category=category or "",
+        tvdb_id=tvdb_id,
+        imdb_id=imdb_id,
+        manual_season=manual_season,
+        base_dir=base_dir,
     )
+    mal_id, retrieved_aka, anime, demographic = await get_anime(media_data, anime_meta)
 
     if mal_manual is not None and mal_manual != 0:
         mal_id = mal_manual
@@ -1355,6 +1351,7 @@ async def tmdb_other_meta(
         "tmdb_directors": directors,
         "tmdb_cast": cast,
         "mal_id": mal_id,
+        "anilist_media": anime_meta.anilist_media,
         "anime": anime,
         "demographic": demographic,
         "retrieved_aka": retrieved_aka,
@@ -1495,8 +1492,8 @@ def _expected_anime_season(meta: Meta) -> int | None:
             value = guessed.get("season")
             if isinstance(value, int):
                 return value
-    if meta.season:
-        match = re.fullmatch(r"S?(\d+)", str(meta.season), re.IGNORECASE)
+    if meta.season or meta.season_int:
+        match = re.fullmatch(r"S?(\d+)", str(meta.season or meta.season_int), re.IGNORECASE)
         if match:
             return int(match.group(1))
     return None
@@ -1550,15 +1547,34 @@ async def _get_arm_mal_id(meta: Meta, season: int | None) -> int:
         return 0
 
 
-async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, int, str, str, int, str]:
+_ANILIST_SEASON = re.compile(r"\b(?:season\s+(\d+)|(\d+)(?:st|nd|rd|th)\s+season)\b", re.I)
+
+
+def _anilist_series_name(title: str) -> str:
+    return re.sub(r"[\W_]+", "", _ANILIST_SEASON.sub("", title).casefold())
+
+
+def _anilist_series_names(titles: dict[str, Any]) -> set[str]:
+    names = {_anilist_series_name(str(value)) for value in titles.values() if value}
+    # A bilingual romaji title may repeat the English alias after a colon.
+    # Keep actual subtitles intact unless that entire suffix is the English title.
+    prefix, separator, suffix = str(titles.get("romaji") or "").partition(":")
+    english = _anilist_series_name(str(titles.get("english") or ""))
+    if separator and english and _anilist_series_name(suffix) == english:
+        names.add(_anilist_series_name(prefix))
+    return names
+
+
+async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta, *, arm_season: int | None = None) -> tuple[str, int, str, str, int, str]:
     media: list[dict[str, Any]] = []
     demographic = "Mina"  # Default to Mina if no tags are found
     expected_season = _expected_anime_season(meta)
+    meta.anilist_media = {}
     arm_mal = await _get_arm_mal_id(meta, expected_season) if mal in (None, 0) else 0
     if arm_mal:
         # Reuse the existing exact MAL query and metadata cache. If enrichment
         # fails, leave the original title search available as a fallback.
-        mapped = await get_romaji(tmdb_name, arm_mal, meta)
+        mapped = await get_romaji(tmdb_name, arm_mal, meta, arm_season=expected_season)
         if mapped[0]:
             return mapped
 
@@ -1671,20 +1687,17 @@ async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, 
     if media not in (None, []):
         result: dict[str, Any] = {"title": {}}
         difference: float = 0.0
+        series_name = _anilist_series_name(tmdb_name)
         best_match_with_season: dict[str, Any] | None = None
         best_season_similarity = 0.0
+        tied_seasons = False
 
         for anime in media:
             anime_title = typing_cast(dict[str, Any], anime.get("title", {}))
-            # Extract season number from AniList title if present
-            anime_season = None
-            for title_value in anime_title.values():
-                title_value_str = str(title_value) if title_value else ""
-                if title_value_str:
-                    season_match = re.search(r"Season (\d+)", title_value_str, re.IGNORECASE)
-                    if season_match:
-                        anime_season = int(season_match.group(1))
-                        break
+            seasons = {int(match[1] or match[2]) for value in anime_title.values() if value for match in _ANILIST_SEASON.finditer(str(value))}
+            matches_season = expected_season is not None and seasons == {expected_season}
+            # Only discount "Season 2" or "2nd Season" for the same series.
+            season_similarity = 1.0 if matches_season and series_name and series_name in _anilist_series_names(anime_title) else 0.0
 
             # Calculate title similarity
             for title in anime_title.values():
@@ -1697,25 +1710,23 @@ async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, 
                     )
                     diff = SequenceMatcher(None, title_clean, search_name).ratio()
 
-                    # Prioritize season match if expected_season is set
-                    if (
-                        expected_season is not None
-                        and anime_season is not None
-                        and anime_season == expected_season
-                        and diff > difference * 0.8
-                        and (best_match_with_season is None or diff > best_season_similarity)
-                    ):
-                        # If season matches and title similarity is reasonable, prefer this
-                        best_match_with_season = anime
-                        best_season_similarity = diff
-
                     # Keep track of best overall match
                     if diff > difference:
                         result = anime
                         difference = diff
 
-        # Use season-matched result if found, otherwise use best title match
-        if best_match_with_season is not None:
+            if season_similarity > best_season_similarity:
+                best_match_with_season = anime
+                best_season_similarity = season_similarity
+                tied_seasons = False
+            elif season_similarity == best_season_similarity and best_match_with_season and anime.get("idMal") != best_match_with_season.get("idMal"):
+                tied_seasons = True
+
+        # Apply the threshold after seeing all results so the API order cannot change it.
+        if best_match_with_season is not None and best_season_similarity > difference * 0.8:
+            if tied_seasons and not mal:
+                logger.info("[yellow]Multiple AniList entries match this season. Select the correct MyAnimeList ID with --mal.[/yellow]")
+                return "", 0, "", "", 0, ""
             result = best_match_with_season
 
         result_title = typing_cast(dict[str, Any], result.get("title", {}))
@@ -1725,6 +1736,17 @@ async def get_romaji(tmdb_name: str, mal: int | None, meta: Meta) -> tuple[str, 
         season_year_value = result.get("seasonYear", "")
         season_year = str(season_year_value) if season_year_value is not None else ""
         episodes = int(result.get("episodes", 0) or 0)
+        # Some seasons have an AniDB mapping only via AniList. Keep the two IDs
+        # from the same result, separate from the series premiere year.
+        anilist_id = result.get("id")
+        matched_season = (result is best_match_with_season or arm_season == expected_season) and (not mal or mal == mal_id)
+        if meta.category == "TV" and matched_season and expected_season and type(anilist_id) is int and anilist_id > 0 and mal_id > 0:
+            meta.anilist_media = {
+                "id": anilist_id,
+                "mal_id": mal_id,
+                "season": expected_season,
+                "year": int(season_year) if re.fullmatch(r"[12]\d{3}", season_year) else 0,
+            }
     else:
         romaji = eng_title = season_year = ""
         episodes = mal_id = 0

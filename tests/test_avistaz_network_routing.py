@@ -140,3 +140,36 @@ async def test_retry_may_redirect_to_another_retried_tracker(monkeypatch):
     await router().apply(meta)
 
     assert meta.trackers == ["CINEMAZ"]  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_redirect_revalidates_selected_destination_after_transient_failure(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    import upload
+    from src import trackerstatus
+    from src.meta import Meta
+
+    config = {
+        "DEFAULT": {"avistaz_network_auto_redirect": True},
+        "TRACKERS": {name: {"announce_url": "https://tracker.example/announce/test"} for name in ("PRIVATEHD", "AVISTAZ")},
+    }
+    monkeypatch.setattr(upload, "config", config)
+    meta = Meta(**vars(make_meta(origin_country=["JP"], trackers=["PRIVATEHD", "AVISTAZ"], category="MOVIE", name="Example", title="Example")))
+    for name in meta.trackers:
+        client = SimpleNamespace(
+            tracker=name,
+            banned_groups=[],
+            validate_credentials=AsyncMock(side_effect=[False, True] if name == "AVISTAZ" else [True]),
+            get_additional_checks=Mock(return_value=True),
+            search_existing=AsyncMock(return_value=[]),
+            get_name=AsyncMock(return_value=None),
+        )
+        monkeypatch.setitem(trackerstatus.tracker_class_map, name, Mock(return_value=client, supported_categories=("TV", "MOVIE")))
+    await upload.validate_tracker_logins(meta, meta.trackers)
+    assert meta.tracker_status["AVISTAZ"]["credentials_failed"]  # noqa: S101
+    assert await trackerstatus.TrackerStatusManager(config).process_all_trackers(meta) == 1  # noqa: S101
+    status = meta.tracker_status["AVISTAZ"]
+    assert meta.trackers == ["AVISTAZ"] and status["redirected_from"] == ["PRIVATEHD"]  # noqa: S101
+    assert status["upload"] and not status["skipped"] and not status.get("credentials_failed")  # noqa: S101
+    client.search_existing.assert_awaited_once()

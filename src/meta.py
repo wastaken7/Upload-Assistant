@@ -1,10 +1,10 @@
 # Upload Assistant © 2026 Audionut & wastaken7 — Licensed under UAPL v1.0
 """Custom Meta class to support attribute access on metadata."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from src.app_paths import STATE_DIR
 
@@ -59,7 +59,9 @@ class Meta:
     adult_media: bool = False
     aither_trumpable: list[dict[str, Any]] | None = field(default_factory=list)
     aka: str = ""
+    anilist_media: dict[str, int] = field(default_factory=dict[str, int])
     anime: bool = False
+    animez_review: dict[str, Any] = field(default_factory=dict)
     anon: bool = False
     # Pre-answers from --answer KEY=VALUE (see src/manual_input.py).
     answers: dict[str, str] = field(default_factory=dict)
@@ -708,7 +710,8 @@ class Meta:
         memo[id(self)] = new
         for name, default, factory in _field_specs(Meta):
             value = getattr(self, name)
-            if value is not None:
+            # Unknown subtitles are distinct from a confirmed absence of subtitles.
+            if value is not None or name == "subtitle_languages":
                 value = deepcopy(value, memo)
             elif factory is not None:
                 value = factory()
@@ -766,7 +769,8 @@ class Meta:
         res: dict[str, Any] = {}
         for f in fields(self):
             val = getattr(self, f.name)
-            if val is not None:
+            # Local validation stamps are valid only within this process.
+            if f.name != "animez_review" and (val is not None or f.name == "subtitle_languages"):
                 res[f.name] = val
         return res
 
@@ -802,6 +806,23 @@ class Meta:
         """Return the canonical tracker name for an accepted alias."""
         normalized_name = tracker_name.upper()
         return _TRACKER_ID_ALIASES.get(normalized_name, normalized_name)
+
+    @classmethod
+    def resolve_trackers(cls, selected: object, trackers_remove: str | bool = False, *, defaults: object = ()) -> list[str]:
+        """Resolve a selection in order. Only None requests the configured defaults."""
+        values = defaults if selected is None else selected
+        if isinstance(values, str):
+            values = values.split(",")
+        if not isinstance(values, Iterable):
+            return []
+        removed: set[str] = {cls.canonical_tracker_name(name.strip()) for name in trackers_remove.split(",")} if isinstance(trackers_remove, str) else set()
+        names = (cls.canonical_tracker_name(value.strip()) for value in cast(Iterable[object], values) if isinstance(value, str) and value.strip())
+        return list(dict.fromkeys(name for name in names if name not in removed))
+
+    def trackers_for_prep(self, config: Mapping[str, Any]) -> list[str]:
+        """An empty list after exclusions must not bring defaults back on a later pass."""
+        selected = self.trackers if self.trackers or self.requested_trackers is not None else None
+        return self.resolve_trackers(selected, self.trackers_remove, defaults=config.get("TRACKERS", {}).get("default_trackers"))
 
     def get_tracker_id(self, tracker_name: str) -> str | None:
         """Return the known torrent ID for a tracker."""
