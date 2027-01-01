@@ -614,9 +614,13 @@ class DescriptionBuilder:
         replacing_tonemapped_header: bool,
         custom_header: str = "",
         custom_signature: str = "",
+        replacing_rpu_summary: bool = False,
     ) -> str:
         """Remove what UA itself generated from a description imported from another upload."""
         text = self._strip_tonemapped_header(text, meta, replacing=replacing_tonemapped_header)
+        if replacing_rpu_summary:
+            stripped, count = self._RPU_SUMMARY_SPOILER.subn("\x00", text)
+            text = self._collapse_removed(stripped, "\x00") if count else text
         text = self._strip_regenerated_parts(text, regenerated_parts)
         text = self._strip_orphan_section_headers(text, meta)
         return self._strip_plain_text_edges(text, custom_header, custom_signature)
@@ -998,26 +1002,44 @@ class DescriptionBuilder:
             logger.warning(f"[yellow]Warning: Error getting audio spectrogram section: {e!s}[/yellow]")
         return ""
 
+    def _rpu_summaries(self, meta: Meta) -> list[dict[str, str]]:
+        """The Dolby Vision RPU summaries this run renders, or none when plots are off."""
+        if not (meta.dynamic_hdr_plot or self._get_bool_config("add_dynamic_hdr_plot", False, meta)):
+            return []
+        return [item for item in meta.dovi_rpu_summaries if isinstance(item, dict) and str(item.get("summary") or "").strip()]
+
+    # An RPU summary spoiler, as UA and release groups write it.
+    _RPU_SUMMARY_SPOILER = re.compile(r"\[spoiler=\s*RPU Summary[^\]]*\]\s*\[code\].*?\[/code\]\s*\[/spoiler\]", re.IGNORECASE | re.DOTALL)
+
     async def get_dynamic_hdr_plot_section(self, meta: Meta) -> str:
-        """Return Dolby Vision/HDR10+ dynamic metadata plots, when enabled."""
+        """Return Dolby Vision/HDR10+ dynamic metadata plots and the RPU summary, when enabled."""
         if not (meta.dynamic_hdr_plot or self._get_bool_config("add_dynamic_hdr_plot", False, meta)):
             return ""
         plot_images = get_tracker_image_collection(meta, self.tracker, "dynamic_hdr_plot_images")
-        if not plot_images:
+        summaries = self._rpu_summaries(meta)
+        if not plot_images and not summaries:
             return ""
         header = self._get_str_config("dynamic_hdr_plot_header", "[center][b]Dynamic HDR Metadata[/b][/center]", meta)
         desc_parts: list[str] = [header] if header is not None else []
-        desc_parts.append("\n[center]")
-        for image in plot_images:
-            if not isinstance(image, dict):
-                continue
-            web_url = image.get("web_url")
-            raw_url = image.get("raw_url")
-            img_url = image.get("img_url", raw_url) or ""
-            if web_url and raw_url:
-                desc_parts.append(self.format_screenshot(web_url, raw_url, img_url, meta=meta))
-                desc_parts.append("\n")
-        desc_parts.append("[/center]\n")
+        if plot_images:
+            desc_parts.append("\n[center]")
+            for image in plot_images:
+                if not isinstance(image, dict):
+                    continue
+                web_url = image.get("web_url")
+                raw_url = image.get("raw_url")
+                img_url = image.get("img_url", raw_url) or ""
+                if web_url and raw_url:
+                    desc_parts.append(self.format_screenshot(web_url, raw_url, img_url, meta=meta))
+                    desc_parts.append("\n")
+            desc_parts.append("[/center]\n")
+        else:
+            desc_parts.append("\n")
+        for item in summaries:
+            # Name the file only when a pack has more than one summary.
+            title = f"RPU Summary - {item.get('file')}" if len(summaries) > 1 and item.get("file") else "RPU Summary"
+            title = title.replace("[", "(").replace("]", ")")
+            desc_parts.append(f"[spoiler={title}][code]{str(item['summary']).strip()}[/code][/spoiler]\n")
         return "".join(desc_parts)
 
     def _build_xxx_desc_section(self, meta: Meta, max_tags: int = 30) -> str:
@@ -1946,6 +1968,7 @@ class DescriptionBuilder:
         # resolve once: the strip decision must match what is actually appended
         tonemapped_header_text = await self.get_tonemapped_header(meta) if tonemapped_header else ""
         replacing_tonemapped_header = bool(tonemapped_header_text.strip())
+        replacing_rpu_summary = dynamic_hdr_plot and bool(self._rpu_summaries(meta))
 
         meta_description_value = meta.description
         if isinstance(meta_description_value, str):
@@ -1989,6 +2012,7 @@ class DescriptionBuilder:
                                 replacing_tonemapped_header=replacing_tonemapped_header,
                                 custom_header=desc_header if custom_header else "",
                                 custom_signature=custom_signature_section,
+                                replacing_rpu_summary=replacing_rpu_summary,
                             )
                         )
             elif meta_description:
@@ -2000,6 +2024,7 @@ class DescriptionBuilder:
                         replacing_tonemapped_header=replacing_tonemapped_header,
                         custom_header=desc_header if custom_header else "",
                         custom_signature=custom_signature_section,
+                        replacing_rpu_summary=replacing_rpu_summary,
                     )
                 )
 

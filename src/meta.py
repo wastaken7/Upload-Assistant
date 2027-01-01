@@ -564,6 +564,7 @@ class Meta:
     spd_channel: str = ""
     spectrograms_images: list[dict[str, Any]] = field(default_factory=list)
     dynamic_hdr_plot_images: list[dict[str, Any]] = field(default_factory=list)
+    dovi_rpu_summaries: list[dict[str, str]] = field(default_factory=list)
     steam_manual: str | None = None
     steam_url: str | None = None
     sticky: bool = False

@@ -1,4 +1,4 @@
-"""Generate dynamic HDR metadata plots with the official quietvoid tools.
+"""Generate dynamic HDR metadata plots (and the Dolby Vision RPU summary) with the official quietvoid tools.
 
 The tools are downloaded lazily, like mkbrr, so a normal upload never needs an
 extra dependency.  Dolby Vision and HDR10+ are deliberately kept as separate
@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import subprocess
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +24,7 @@ from src.stats import record_event_async
 from src.temp_paths import dynamic_hdr_plots_dir, release_temp_dir
 from src.webui_progress import complete_progress, publish_progress
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 VIDEO_EXTENSIONS = {".m2ts", ".mkv", ".mp4", ".ts", ".hevc", ".h265"}
 NEEDS_HEVC_EXTRACT = {".m2ts", ".mp4", ".ts"}
 
@@ -65,11 +67,35 @@ def _fingerprint(sources: list[Path], formats: list[str]) -> str:
     return digest.hexdigest()
 
 
-def _run(command: list[str]) -> None:
+def _run(command: list[str]) -> str:
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(detail or f"{' '.join(command[:2])} failed with exit code {result.returncode}")
+    return result.stdout
+
+
+def _clean_rpu_summary(output: str | None) -> str:
+    """Keep only the indented lines dovi_tool prints below its ``Summary:`` heading."""
+    lines = str(output or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for index, line in enumerate(lines):
+        if line.strip().casefold() == "summary:":
+            lines = lines[index + 1 :]
+            break
+    else:
+        lines = [line for line in lines if not line.strip().casefold().startswith("parsing rpu")]
+    summary = textwrap.dedent("\n".join(line.rstrip() for line in lines)).strip()
+    # The summary goes inside [code]; never let it close that block early.
+    return re.sub(r"\[(/\s*(?:code|pre|spoiler))", "\N{FULLWIDTH LEFT SQUARE BRACKET}\\1", summary, flags=re.IGNORECASE)
+
+
+async def _rpu_summary(binary: str, rpu: Path, source: Path) -> str:
+    """Return dovi_tool's RPU summary, or an empty string: a summary never blocks the plot."""
+    try:
+        return _clean_rpu_summary(await asyncio.to_thread(_run, [binary, "info", "--summary", "-i", str(rpu)]))
+    except Exception as error:
+        logger.warning(f"[yellow]Dolby Vision RPU summary failed for {source.name}: {error!s}[/yellow]")
+        return ""
 
 
 def _artifact_name(source: Path) -> str:
@@ -114,7 +140,8 @@ async def _generate_plot(
     ffmpeg_binary: str = "ffmpeg",
     *,
     extracted_hevc: Path | None = None,
-) -> Path:
+) -> tuple[Path, str]:
+    """Create one plot; for Dolby Vision also return the RPU summary ("" otherwise)."""
     stem = source.stem
     artifact_name = _artifact_name(source)
     output = output_dir / f"dynamic_hdr_{kind}_{artifact_name}.png"
@@ -124,6 +151,7 @@ async def _generate_plot(
     owns_hevc = False
     rpu: Path | None = None
     metadata: Path | None = None
+    summary = ""
     try:
         if extracted_hevc is not None:
             input_source = extracted_hevc
@@ -140,6 +168,7 @@ async def _generate_plot(
             rpu = work_dir / f"{artifact_name}.rpu.bin"
             await asyncio.to_thread(_run, [binary, "extract-rpu", str(input_source), "-o", str(rpu)])
             await asyncio.to_thread(_run, [binary, "plot", str(rpu), "-t", f"Dolby Vision L1 Plot - {stem}", "-o", str(output)])
+            summary = await _rpu_summary(binary, rpu, source)
         else:
             metadata = work_dir / f"{artifact_name}.hdr10plus.json"
             await asyncio.to_thread(_run, [binary, "extract", str(input_source), "-o", str(metadata)])
@@ -151,7 +180,7 @@ async def _generate_plot(
             _unlink_quietly(input_source)
     if not output.is_file():
         raise RuntimeError(f"{TOOLS[kind]['command']} did not create {output.name}")
-    return output
+    return output, summary
 
 
 def dynamic_hdr_plot_enabled(meta: Meta, config: dict[str, Any]) -> bool:
@@ -190,6 +219,8 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
         if cache.get("cache_version") == CACHE_VERSION and cache.get("fingerprint") == fingerprint and isinstance(cache.get("dynamic_hdr_plot_images"), list):
             meta.dynamic_hdr_plot_images = cache["dynamic_hdr_plot_images"]
+            summaries = cache.get("dovi_rpu_summaries")
+            meta.dovi_rpu_summaries = [item for item in summaries if isinstance(item, dict)] if isinstance(summaries, list) else []
             return []
     except OSError, ValueError, TypeError:
         pass
@@ -201,6 +232,7 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
     ffmpeg_binary = configured_binary("ffmpeg_path", config) or "ffmpeg"
     work_dir = output_dir / ".metadata"
     generated: list[str] = []
+    rpu_summaries: list[dict[str, str]] = []
     generated_by_kind = dict.fromkeys(formats, 0)
     completed_jobs = 0
 
@@ -253,10 +285,11 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
                     binary: str,
                     current_source: Path = source,
                     shared_hevc: Path | None = extracted_hevc,
-                ) -> tuple[str, Path | None]:
+                ) -> tuple[str, Path | None, str]:
                     nonlocal completed_jobs
+                    summary = ""
                     try:
-                        plot = await _generate_plot(binary, kind, current_source, output_dir, ffmpeg_binary, extracted_hevc=shared_hevc)
+                        plot, summary = await _generate_plot(binary, kind, current_source, output_dir, ffmpeg_binary, extracted_hevc=shared_hevc)
                         detail = f"Generated {kind} plot for {current_source.name}"
                         result_plot: Path | None = plot
                     except Exception as error:
@@ -273,15 +306,20 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
                         group="dynamic_hdr",
                         unit="plots",
                     )
-                    return kind, result_plot
+                    return kind, result_plot, summary
 
                 results = await asyncio.gather(*(_run_kind_job(kind, binary) for kind, binary in resolved_tools))
-                for kind, plot in results:
+                for kind, plot, summary in results:
+                    if summary:
+                        rpu_summaries.append({"file": source.name, "summary": summary})
                     if plot is not None:
                         generated.append(str(plot))
                         generated_by_kind[kind] += 1
             finally:
                 _unlink_quietly(planned_hevc)
+
+    # The summary is plain text: it reaches the description even without an image host.
+    meta.dovi_rpu_summaries = rpu_summaries
 
     for kind, count in generated_by_kind.items():
         await record_event_async("artifact", service="screenshot", operation="created", category=f"{kind}_plot", count=count)
@@ -291,7 +329,13 @@ async def process_dynamic_hdr_plots(meta: Meta, config: dict[str, Any], uploadsc
             images, _ = await uploadscreens_manager.upload_screens(meta, len(generated), 1, 0, len(generated), generated, {})
             if images:
                 meta.dynamic_hdr_plot_images = images
-                cache_path.write_text(json.dumps({"cache_version": CACHE_VERSION, "fingerprint": fingerprint, "dynamic_hdr_plot_images": images}, indent=4), encoding="utf-8")
+                cache_path.write_text(
+                    json.dumps(
+                        {"cache_version": CACHE_VERSION, "fingerprint": fingerprint, "dynamic_hdr_plot_images": images, "dovi_rpu_summaries": rpu_summaries},
+                        indent=4,
+                    ),
+                    encoding="utf-8",
+                )
         except Exception as error:
             logger.error(f"[red]Error uploading dynamic HDR plots: {error!s}[/red]")
     complete_progress(

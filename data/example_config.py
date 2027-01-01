@@ -511,7 +511,7 @@ config: dict[str, Any] = {
         # For music and audiobooks, limit the number of tracks or chapters processed.
         "audio_spectrogram_max_files": 12,
         # Dynamic HDR plots
-        # Set to True to generate and add Dolby Vision and HDR10+ metadata plots.
+        # Set to True to generate and add Dolby Vision and HDR10+ metadata plots, plus the Dolby Vision RPU summary.
         # Required third-party tools are downloaded automatically on first use.
         # Warning: metadata extraction reads each selected video file in full and may take a while for large releases.
         "add_dynamic_hdr_plot": False,
