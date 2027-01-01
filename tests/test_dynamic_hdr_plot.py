@@ -7,7 +7,7 @@ import pytest
 from bin import get_dynamic_hdr_tools
 from bin.binary_dependencies import DEPENDENCY_VERSIONS
 from bin.download_integrity import SHA256_BY_ASSET
-from src.dynamic_hdr_plot import _formats, _generate_plot, _source_files, dynamic_hdr_plot_enabled
+from src.dynamic_hdr_plot import _clean_rpu_summary, _formats, _generate_plot, _source_files, dynamic_hdr_plot_enabled
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 
@@ -111,8 +111,8 @@ def test_plot_artifacts_are_unique_for_same_named_sources(tmp_path: Path, monkey
 
     monkeypatch.setattr("src.dynamic_hdr_plot._run", fake_run)
 
-    first_plot = asyncio.run(_generate_plot("dovi_tool", "dovi", first, tmp_path))
-    second_plot = asyncio.run(_generate_plot("dovi_tool", "dovi", second, tmp_path))
+    first_plot, _ = asyncio.run(_generate_plot("dovi_tool", "dovi", first, tmp_path))
+    second_plot, _ = asyncio.run(_generate_plot("dovi_tool", "dovi", second, tmp_path))
 
     assert first_plot != second_plot  # noqa: S101
 
@@ -135,9 +135,11 @@ def test_dual_hdr_extracts_hevc_once_runs_concurrently_and_cleans_temp_artifacts
     lock = threading.Lock()
     barrier = threading.Barrier(2, timeout=2.0)
 
-    def fake_run(command: list[str]) -> None:
+    def fake_run(command: list[str]) -> str:
         with lock:
             commands.append(command)
+        if command[1] == "info":
+            return "Parsing RPU file...\nSummary:\n  Frames: 100\n  Profile: 8\n"
         out = Path(command[-1])
         out.parent.mkdir(parents=True, exist_ok=True)
         if "-f" in command and "hevc" in command:
@@ -148,6 +150,7 @@ def test_dual_hdr_extracts_hevc_once_runs_concurrently_and_cleans_temp_artifacts
             out.write_bytes(b"metadata")
         elif out.suffix == ".png":
             out.write_bytes(b"png")
+        return ""
 
     async def fake_get_tool(_base_dir: str, kind: str) -> str:
         return f"fake_{kind}_tool"
@@ -171,6 +174,7 @@ def test_dual_hdr_extracts_hevc_once_runs_concurrently_and_cleans_temp_artifacts
     assert len(generated) == 2  # noqa: S101
     assert "dynamic_hdr_dovi_" in Path(generated[0]).name  # noqa: S101
     assert "dynamic_hdr_hdr10plus_" in Path(generated[1]).name  # noqa: S101
+    assert meta.dovi_rpu_summaries == [{"file": "release.mp4", "summary": "Frames: 100\nProfile: 8"}]  # noqa: S101
 
     metadata_dir = tmp_path / "tmp" / "dual-hdr-test" / "dynamic_hdr_plots" / ".metadata"
     assert list(metadata_dir.glob("*")) == []  # noqa: S101
@@ -287,3 +291,64 @@ def test_dynamic_hdr_only_runs_resolved_tools_on_partial_resolution(tmp_path: Pa
     assert "dynamic_hdr_dovi_" in Path(generated[0]).name  # noqa: S101
     assert sum(1 for cmd in commands if "-f" in cmd and "hevc" in cmd) == 1  # noqa: S101
     assert all("hdr10plus" not in cmd[0] for cmd in commands)  # noqa: S101
+
+
+def test_clean_rpu_summary_keeps_summary_lines_and_guards_code_block() -> None:
+    output = "Parsing RPU file...\r\nSummary:\r\n  Frames: 10\r\n  L2 trims: 100 nits [/code]\r\n"
+
+    assert _clean_rpu_summary(output) == "Frames: 10\nL2 trims: 100 nits \N{FULLWIDTH LEFT SQUARE BRACKET}/code]"  # noqa: S101
+    assert _clean_rpu_summary(None) == ""  # noqa: S101
+
+
+def test_rpu_summary_failure_keeps_the_plot(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    source = tmp_path / "release.mkv"
+    source.touch()
+
+    def fake_run(command: list[str]) -> str:
+        if command[1] == "info":
+            raise RuntimeError("info failed")
+        if command[-1].endswith(".png"):
+            Path(command[-1]).touch()
+        return ""
+
+    monkeypatch.setattr("src.dynamic_hdr_plot._run", fake_run)
+
+    plot, summary = asyncio.run(_generate_plot("dovi_tool", "dovi", source, tmp_path))
+
+    assert plot.is_file()  # noqa: S101
+    assert summary == ""  # noqa: S101
+
+
+def test_description_section_adds_rpu_summary_without_plot_images() -> None:
+    meta = Meta(dynamic_hdr_plot=True, dovi_rpu_summaries=[{"file": "release.mkv", "summary": "Frames: 10\nProfile: 8"}])
+    builder = DescriptionBuilder("TEST", {"DEFAULT": {}, "TRACKERS": {"TEST": {}}})
+
+    section = asyncio.run(builder.get_dynamic_hdr_plot_section(meta))
+
+    assert "[spoiler=RPU Summary][code]Frames: 10\nProfile: 8[/code][/spoiler]" in section  # noqa: S101
+
+
+def test_description_section_names_files_when_several_rpu_summaries() -> None:
+    meta = Meta(
+        dynamic_hdr_plot=True,
+        dovi_rpu_summaries=[{"file": "e01.mkv", "summary": "Frames: 1"}, {"file": "e02.mkv", "summary": "Frames: 2"}],
+    )
+    builder = DescriptionBuilder("TEST", {"DEFAULT": {}, "TRACKERS": {"TEST": {}}})
+
+    section = asyncio.run(builder.get_dynamic_hdr_plot_section(meta))
+
+    assert "[spoiler=RPU Summary - e01.mkv]" in section  # noqa: S101
+    assert "[spoiler=RPU Summary - e02.mkv]" in section  # noqa: S101
+
+
+def test_imported_rpu_summary_is_replaced_not_duplicated() -> None:
+    meta = Meta(dynamic_hdr_plot=True, dovi_rpu_summaries=[{"file": "release.mkv", "summary": "Frames: 10"}])
+    builder = DescriptionBuilder("TEST", {"DEFAULT": {}, "TRACKERS": {"TEST": {}}})
+    imported = "Source notes\n[spoiler=RPU Summary][code]  Frames: 9[/code][/spoiler]\nMore notes"
+
+    cleaned = builder._clean_imported_description(imported, meta, [], replacing_tonemapped_header=False, replacing_rpu_summary=True)
+    kept = builder._clean_imported_description(imported, meta, [], replacing_tonemapped_header=False)
+
+    assert "RPU Summary" not in cleaned  # noqa: S101
+    assert "Source notes" in cleaned and "More notes" in cleaned  # noqa: S101
+    assert "RPU Summary" in kept  # noqa: S101
