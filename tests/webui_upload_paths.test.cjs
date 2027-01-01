@@ -69,6 +69,8 @@ function setup() {
     setSessionId: () => {},
     setIsTerminalView: () => {},
     resetRunGui: () => {},
+    // --descfile / --desclink are not in use in these tests.
+    getDescriptionArgsError: () => "",
   });
   context.tabRuntimeRef = {
     current: new Map([
@@ -378,4 +380,54 @@ test("empty input, excessive paths and duplicate execution do not make requests"
   assert.match(context.pathInputError, /Maximum 1000/);
   context.isExecuting = true;
   await context.executeCommand();
+});
+
+test("invalid description args refuse before changing tab title or saving queue", async () => {
+  const context = setup();
+  context.uploadTabs = [
+    {
+      id: "tab-1",
+      number: 1,
+      title: "Prior Release",
+      detail: "Prior.Release.2024",
+      status: "done",
+    },
+  ];
+  context.tabRuntimeRef.current.get("tab-1").result = "done";
+  context.handlePathInputChange("/media/first.mkv\n/media/second.mkv");
+  context.pathInputError = "Previous error";
+  context.getDescriptionArgsError = () =>
+    "Error: Please select or enter a description file path when using --descfile";
+  const messages = [];
+  context.appendSystemMessage = (message, kind, tabId) => {
+    messages.push({ message, kind, tabId });
+  };
+  let startedExecuting = false;
+  context.setIsExecuting = (value) => {
+    if (value) startedExecuting = true;
+    context.isExecuting = value;
+  };
+  context.apiFetch = async () => {
+    assert.fail("Unexpected request to /api/save_queue");
+  };
+  context.executeSinglePath = async () => {
+    assert.fail("Unexpected execution");
+  };
+
+  await context.executeCommand();
+  assert.equal(startedExecuting, false);
+  assert.equal(context.isExecuting, false);
+  assert.equal(context.pathInputError, "");
+  assert.equal(context.tabOutputClears, 0);
+  assert.equal(context.uploadTabs[0].title, "Prior Release");
+  assert.equal(context.uploadTabs[0].detail, "Prior.Release.2024");
+  assert.equal(context.uploadTabs[0].status, "done");
+  assert.deepEqual(messages, [
+    {
+      message:
+        "Error: Please select or enter a description file path when using --descfile",
+      kind: "error",
+      tabId: "tab-1",
+    },
+  ]);
 });

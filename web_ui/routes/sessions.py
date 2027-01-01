@@ -219,6 +219,19 @@ def save_queue():
         return jsonify({"error": "Error saving queue file", "success": False}), 500
 
 
+def _display_paths(raw: object, item_paths: list[str]) -> list[str]:
+    """Keep the browser's spelling of each release for restored tabs only."""
+    if not isinstance(raw, list) or len(raw) != len(item_paths):
+        return item_paths
+    try:
+        for alias, canonical in zip(raw, item_paths, strict=True):
+            if not isinstance(alias, str) or os.path.normcase(os.path.realpath(alias)) != canonical:
+                return item_paths
+    except OSError, ValueError:
+        return item_paths
+    return list(raw)
+
+
 def _release_reservation(session_id: str, process_state: dict[str, object] | None) -> None:
     """Drop a reservation that will not launch and let a scheduled upload use its slot."""
     if process_state is not None:
@@ -370,6 +383,7 @@ def execute_command():
                 process_state = _make_process_state(validated_path, args)
                 process_state["content_paths"] = content_paths
                 process_state["item_paths"] = item_paths
+                process_state["display_paths"] = _display_paths(data.get("display_paths"), item_paths)
                 process_state["execution_path"] = validated_path
                 # What a later "retry failed trackers" request runs again.
                 process_state["retry_args"] = run_args
