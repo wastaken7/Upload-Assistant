@@ -68,6 +68,13 @@ _TRANSIENT_ADD_STATES = frozenset({"checkingResumeData", "checkingUP", "checking
 _PROBLEM_ADD_STATES = frozenset({"error", "missingFiles"})
 
 
+def _add_poll_delays(seconds: int, *, early: bool) -> tuple[float, ...]:
+    """Split the first one-second interval once, preserving all later checks."""
+    if early:
+        return (0.05, 0.95) + (1.0,) * (seconds - 1)
+    return (1.0,) * seconds
+
+
 class _RetryableProxyResponseError(Exception):
     """A qBittorrent proxy response which is safe to retry."""
 
@@ -589,7 +596,9 @@ class QbittorrentClientMixin:
     async def _report_added_torrent_state(self, access: QbitAccess, infohash: str, save_path: str, tracker: str) -> None:
         """Warn when qBittorrent cannot find the files of a torrent it just added."""
         state = ""
-        for attempt in range(6):
+        for delay in (0.0, *_add_poll_delays(5, early=True)):
+            if delay:
+                await asyncio.sleep(delay)
             info = await self._qbit_read(
                 access,
                 "/api/v2/torrents/info",
@@ -601,11 +610,10 @@ class QbittorrentClientMixin:
                 return
             entry = cast(dict[str, Any], info[0])
             state = str(entry.get("state") or "")
-            if attempt == 0:
+            if not delay:
                 logger.debug(f"[cyan]Actual qBittorrent save path: {entry.get('save_path', 'Unknown')}")
             if state not in _TRANSIENT_ADD_STATES:
                 break
-            await asyncio.sleep(1)
         if state in _PROBLEM_ADD_STATES:
             logger.info(f"[bold red]{tracker}: qBittorrent reports '{state}' for the added torrent. Check that its files exist under {save_path}")
 
@@ -1265,9 +1273,11 @@ class QbittorrentClientMixin:
                 await qbt_session.aclose()
             return False
 
-        # Wait for torrent to be added
-        timeout = 30
-        for _ in range(timeout):
+        # The original 30 checks run from t=0 through t=29. Only a successful
+        # empty first read warrants one extra probe before the one-second mark.
+        delays = None
+        while True:
+            empty = False
             try:
                 if access.proxy_url:
                     if qbt_session is None:
@@ -1277,9 +1287,12 @@ class QbittorrentClientMixin:
                         # Polling repeats this request, so only try the fallback once.
                         if not access.fallback_tried:
                             await self._fall_back_from_qui(access, "confirm the added torrent", result)
-                    elif result.status_code == 200 and len(result.json()) > 0:
-                        logger.debug(f"[green]Found {tracker} torrent in qBittorrent.")
-                        break
+                    elif result.status_code == 200:
+                        entries = result.json()
+                        if len(entries) > 0:
+                            logger.debug(f"[green]Found {tracker} torrent in qBittorrent.")
+                            break
+                        empty = isinstance(entries, list)
                 if not access.proxy_url:
                     wait_client = access.qbt_client
                     if wait_client is None:
@@ -1292,16 +1305,18 @@ class QbittorrentClientMixin:
                     )
                     if len(torrents_info) > 0:
                         break
-            except TimeoutError:
-                pass  # Continue waiting
+                    empty = isinstance(torrents_info, (list, collections.UserList))
             except Exception:  # noqa: S110
-                pass  # Continue waiting
-            await asyncio.sleep(1)
-        else:
-            logger.info("[red]Torrent addition timed out.")
-            if qbt_session:
-                await qbt_session.aclose()
-            return False
+                pass  # Keep the normal polling interval on a failed read.
+            if delays is None:
+                delays = iter(_add_poll_delays(29, early=empty))
+            delay = next(delays, None)
+            if delay is None:
+                logger.info("[red]Torrent addition timed out.")
+                if qbt_session:
+                    await qbt_session.aclose()
+                return False
+            await asyncio.sleep(delay)
 
         if cross and not (use_symlink or use_hardlink):
             logger.info(f"[green]{tracker}: Cross-seed added to qBittorrent using original content path.[/green]")
