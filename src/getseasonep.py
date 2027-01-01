@@ -162,9 +162,6 @@ class SeasonEpisodeManager:
                     # meta = await tmdb_other_meta(meta)
                 if meta.mal_id != 0 and meta.category == "TV":
                     parsed = _anitopy_parse(Path(video).name)
-                    tag = str(parsed.get("release_group", ""))
-                    if tag != "" and meta.tag is None:
-                        meta.tag = f"-{tag}"
                     if len(filelist) == 1:
                         try:
                             guess_data = _guessit_data(video)

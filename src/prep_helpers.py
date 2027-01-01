@@ -1614,6 +1614,50 @@ async def search_metadata(
     meta.populate_cast(limit=100 if meta.category == "XXX" else 5)
 
 
+def _parse_non_negative_int(value: object) -> int | None:
+    """Safely parse a MediaInfo numeric field (int or ASCII digit string) without failing on malformed values."""
+    if value is None or isinstance(value, (bool, dict)):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or not stripped.isascii() or not stripped.isdigit():
+            return None
+        try:
+            return int(stripped)
+        except ValueError:
+            return None
+    return None
+
+
+async def _resolve_release_tag(prep_instance: Any, meta: Meta, video: str, videopath: str) -> None:
+    """Populate and normalize ``meta.tag`` once per release."""
+    if meta.tag is None:
+        if meta.we_need_tag:
+            meta.tag = await get_tag(meta.scene_name, meta)
+        else:
+            meta.tag = await get_tag(video, meta)
+            # all lowercase filenames will have bad group tag, it's probably a scene release.
+            # some extracted files do not match release name so lets double check if it really is a scene release
+            if not meta.scene and meta.tag:
+                base = Path(video).name
+                match = re.match(r"^(.+)\.[a-zA-Z0-9]{3,4}$", Path(video).name)
+                if match and (not meta.is_disc or meta.keep_folder):
+                    base = match.group(1)
+                    is_all_lowercase = base.islower()
+                    if is_all_lowercase:
+                        release_name, _, _ = await prep_instance.scene_manager.is_scene(videopath, meta, meta.imdb_id, lower=True)
+                        if release_name:
+                            try:
+                                meta.scene_name = release_name
+                                meta.tag = await get_tag(release_name, meta)
+                            except Exception:
+                                logger.error("[red]Error getting tag from scene name, check group tag.[/red]")
+    elif not meta.tag.startswith("-") and meta.tag != "":
+        meta.tag = f"-{meta.tag}"
+
+
 async def finalize_metadata(
     prep_instance: Any, meta: Meta, videopath: str, bdinfo: dict[str, Any], mi: dict[str, Any] | None, filename: str, _untouched_filename: str, video: str
 ) -> None:
@@ -1981,31 +2025,34 @@ async def finalize_metadata(
 
         meta.stream = await prep_instance.stream_optimized(meta.stream)
 
-        if meta.tag == "-SubsPlease":  # SubsPlease-specific
-            tracks = meta.mediainfo.get("media", {}).get("track", [])  # Get all tracks
-            bitrate = tracks[1].get("BitRate", "") if len(tracks) > 1 and not isinstance(tracks[1].get("BitRate", ""), dict) else ""  # Check that bitrate is not a dict
-            bitrate_old_mediainfo = (
-                tracks[0].get("OverallBitRate", "") if len(tracks) > 0 and not isinstance(tracks[0].get("OverallBitRate", ""), dict) else ""
-            )  # Check for old MediaInfo
-            meta.episode_title = ""
-            if (bitrate.isdigit() and int(bitrate) >= 8000000) or (
-                (bitrate_old_mediainfo.isdigit() and int(bitrate_old_mediainfo) >= 8000000) and meta.resolution == "1080p"
-            ):  # 8Mbps for 1080p
-                meta.service = "CR"
-            elif (
-                bitrate.isdigit() or bitrate_old_mediainfo.isdigit()
-            ) and meta.resolution == "1080p":  # Only assign if at least one bitrate is present, otherwise leave it to user
-                meta.service = "HIDI"
-            elif (bitrate.isdigit() and int(bitrate) >= 4000000) or (
-                (bitrate_old_mediainfo.isdigit() and int(bitrate_old_mediainfo) >= 4000000) and meta.resolution == "720p"
-            ):  # 4Mbps for 720p
-                meta.service = "CR"
-            elif (bitrate.isdigit() or bitrate_old_mediainfo.isdigit()) and meta.resolution == "720p":
-                meta.service = "HIDI"
+        await _resolve_release_tag(prep_instance, meta, video, videopath)
 
+        if meta.tag == "-SubsPlease" and not meta.manual_episode_title:
+            meta.episode_title = ""
+
+        service_from_filename = False
         if meta.service in (None, ""):
             meta.service, meta.service_longname = await get_service(video, meta.tag, meta.audio, meta.filename)
-        elif meta.service:
+            service_from_filename = bool(meta.service)
+
+        if meta.tag == "-SubsPlease" and meta.service in (None, ""):  # SubsPlease-specific bitrate fallback
+            media_block = meta.mediainfo.get("media") if isinstance(meta.mediainfo, dict) else None
+            raw_tracks = media_block.get("track") if isinstance(media_block, dict) else None
+            tracks = raw_tracks if isinstance(raw_tracks, list) else []
+            video_bitrate = _parse_non_negative_int(tracks[1].get("BitRate")) if len(tracks) > 1 and isinstance(tracks[1], dict) else None
+            overall_bitrate = _parse_non_negative_int(tracks[0].get("OverallBitRate")) if len(tracks) > 0 and isinstance(tracks[0], dict) else None
+            if meta.resolution == "1080p":
+                if (video_bitrate is not None and video_bitrate >= 8000000) or (overall_bitrate is not None and overall_bitrate >= 8000000):  # 8Mbps for 1080p
+                    meta.service = "CR"
+                elif video_bitrate is not None or overall_bitrate is not None:
+                    meta.service = "HIDI"
+            elif meta.resolution == "720p":
+                if (video_bitrate is not None and video_bitrate >= 4000000) or (overall_bitrate is not None and overall_bitrate >= 4000000):  # 4Mbps for 720p
+                    meta.service = "CR"
+                elif video_bitrate is not None or overall_bitrate is not None:
+                    meta.service = "HIDI"
+
+        if meta.service and not service_from_filename:
             services = cast(dict[str, str], await get_service(get_services_only=True))
             service_code = str(meta.service or "")
             meta.service_longname = max((k for k, v in services.items() if v == service_code), key=len, default=service_code)
@@ -2056,31 +2103,7 @@ async def finalize_metadata(
         meta.adult_media = prep_instance.check_adult_media(meta)
 
     # Process group tag for all categories (TV, MOVIE, BOOK, etc.)
-    if meta.tag is None:
-        if meta.we_need_tag:
-            meta.tag = await get_tag(meta.scene_name, meta)
-        else:
-            meta.tag = await get_tag(video, meta)
-            # all lowercase filenames will have bad group tag, it's probably a scene release.
-            # some extracted files do not match release name so lets double check if it really is a scene release
-            if not meta.scene and meta.tag:
-                base = Path(video).name
-                match = re.match(r"^(.+)\.[a-zA-Z0-9]{3,4}$", Path(video).name)
-                if match and (not meta.is_disc or meta.keep_folder):
-                    base = match.group(1)
-                    is_all_lowercase = base.islower()
-                    if is_all_lowercase:
-                        release_name, _, _ = await prep_instance.scene_manager.is_scene(videopath, meta, meta.imdb_id, lower=True)
-                        if release_name:
-                            try:
-                                meta.scene_name = release_name
-                                meta.tag = await get_tag(release_name, meta)
-                            except Exception:
-                                logger.error("[red]Error getting tag from scene name, check group tag.[/red]")
-
-    else:
-        if not meta.tag.startswith("-") and meta.tag != "":
-            meta.tag = f"-{meta.tag}"
+    await _resolve_release_tag(prep_instance, meta, video, videopath)
 
     meta = await tag_override(meta)
 
