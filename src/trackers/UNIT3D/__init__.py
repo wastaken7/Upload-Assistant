@@ -30,6 +30,16 @@ type MultipartFiles = list[tuple[str, FilePart]]
 # Upper bound on per-torrent detail requests made by one duplicate search.
 MAX_TORRENT_DETAIL_REQUESTS = 10
 
+# Statuses meaning a tracker has no pending-queue endpoint.
+UNSUPPORTED_PENDING_STATUSES = frozenset({404, 405, 501})
+# (tracker, pending URL) pairs that answered with an unsupported status this session.
+_unsupported_pending_endpoints: set[tuple[str, str]] = set()
+
+
+def clear_unsupported_pending_cache() -> None:
+    """Forget pending endpoints marked unsupported this session (for tests)."""
+    _unsupported_pending_endpoints.clear()
+
 
 class UNIT3D:
     auth_type = "unit3d_api"
@@ -154,6 +164,7 @@ class UNIT3D:
         wants_details = self._wants_torrent_details(meta)
         missing_key = "bd_info" if meta.is_disc else "media_info"
         urls_to_check = await self.get_search_urls(meta, request_params)
+        urls_to_check = [entry for entry in urls_to_check if not (entry[2] and (self.tracker, entry[0]) in _unsupported_pending_endpoints)]
 
         missing_details: list[dict[str, Any]] = []
         disc_type_ids: list[set[str]] = []
@@ -161,11 +172,53 @@ class UNIT3D:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
             for url, params, check_pending in urls_to_check:
                 logger.debug(f"{self.tracker}: Searching URL: {url} with params: {params} (pending={check_pending})")
-                response = await client.get(url=url, headers=headers, params=params)
-                response.raise_for_status()
+            responses: list[httpx.Response | BaseException]
+            if len(urls_to_check) == 1 and not urls_to_check[0][2]:
+                url, params, _ = urls_to_check[0]
+                responses = [await client.get(url=url, headers=headers, params=params)]
+            else:
+                # Fetch every queue at once; results are still processed in urls_to_check order.
+                responses = await asyncio.gather(
+                    *(client.get(url=url, headers=headers, params=params) for url, params, _ in urls_to_check),
+                    return_exceptions=True,
+                )
+                for outcome in responses:
+                    if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                        raise outcome
+
+            for (url, params, check_pending), outcome in zip(urls_to_check, responses, strict=True):
+                if isinstance(outcome, BaseException):
+                    # The pending queue is supplementary; its failure must not discard search results.
+                    if check_pending and isinstance(outcome, Exception):
+                        logger.warning(f"{self.tracker}: Pending queue search failed: {outcome!r}")
+                        continue
+                    raise outcome
+                response = outcome
+                logger.debug(f"{self.tracker}: Search returned HTTP {response.status_code} for {len(params)} filters (pending={check_pending})")
+                if check_pending and response.status_code in UNSUPPORTED_PENDING_STATUSES:
+                    _unsupported_pending_endpoints.add((self.tracker, url))
+                    logger.debug(f"{self.tracker}: Pending queue unsupported (HTTP {response.status_code}); skipping it this session")
+                    continue
+                if check_pending:
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        logger.warning(f"{self.tracker}: Pending queue search failed: {exc!r}")
+                        continue
+                else:
+                    response.raise_for_status()
 
                 if response.status_code == 200:
-                    data = response.json()
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        if not check_pending:
+                            raise
+                        logger.warning(f"{self.tracker}: Ignoring invalid pending queue JSON")
+                        continue
+                    if check_pending and (not isinstance(data, dict) or not isinstance(data.get("data"), list)):
+                        logger.warning(f"{self.tracker}: Ignoring malformed pending queue")
+                        continue
                     self.observe_api_key_expiry(meta, response, data)
                     # Read the actual query to honor subclass overrides that remove or change filters.
                     detail_resolutions = {str(value) for key, value in params if key == "resolutions[]"}
@@ -173,11 +226,16 @@ class UNIT3D:
                     detail_type = detail_types.pop() if len(detail_types) == 1 else None
                     for each in data.get("data", []):
                         if check_pending:
+                            if not isinstance(each, dict) or not each.get("name"):
+                                continue
+                            # Some queues omit the file listing or send null.
+                            if not isinstance(each.get("files", []), list):
+                                each = {**each, "files": []}
                             entry_tmdb = str(each.get("tmdb_id") or "")
                             meta_tmdb = str(meta.tmdb) if meta.tmdb is not None else ""
                             if entry_tmdb != meta_tmdb:
                                 continue
-                        torrent_id = each.get("id", None)
+                        torrent_id = each.get("id")
                         attributes = each if check_pending else each.get("attributes", {})
                         name = attributes.get("name", "")
                         size = attributes.get("size", 0)
