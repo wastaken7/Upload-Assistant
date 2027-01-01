@@ -2,10 +2,13 @@
 import errno
 import os
 import platform
+import re
 import shutil
 import ssl
+import threading
 import time
 import traceback
+import uuid
 import xmlrpc.client  # nosec B411 - Secured with defusedxml.xmlrpc.monkey_patch() below
 from collections.abc import Callable
 from pathlib import Path
@@ -35,6 +38,23 @@ def rtorrent_quote(value: str) -> str:
     """Quote a value for an rTorrent command string, which otherwise ends at a space."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+_LINK_LOCKS_GUARD = threading.Lock()
+_LINK_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_link_lock(dst: str) -> threading.Lock:
+    """Return a per-destination lock keyed by the normalized destination path."""
+    dst_path = Path(dst)
+    normalized = dst_path.parent.resolve() / dst_path.name if dst_path.name else dst_path.resolve()
+    key = os.path.normcase(str(normalized))
+    with _LINK_LOCKS_GUARD:
+        lock = _LINK_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LINK_LOCKS[key] = lock
+        return lock
 
 
 class RtorrentClientMixin:
@@ -133,76 +153,77 @@ class RtorrentClientMixin:
                 dst = str(tracker_dir / src_name)  # Destination inside linked folder
 
                 # path magic
-                if Path(dst).exists() or Path(dst).is_symlink():
-                    logger.debug(f"[yellow]Skipping linking, path already exists: {dst}")
-                else:
-                    if use_hardlink:
-                        try:
-                            # Check if we're linking a file or directory
-                            if Path(src).is_file():
-                                # For a single file, create a hardlink directly
-                                try:
-                                    os.link(src, dst)
-                                    logger.debug(f"[green]Hard link created: {dst} -> {src}")
-                                except OSError as e:
-                                    # If hardlink fails, try to copy the file instead
-                                    logger.info(f"[yellow]Hard link failed: {e}")
-                                    logger.info(f"[yellow]Falling back to file copy for: {src}")
-                                    shutil.copy2(src, dst)  # copy2 preserves metadata
-                                    logger.info(f"[green]File copied instead: {dst}")
-                            else:
-                                # For directories, we need to link each file inside
-                                Path(dst).mkdir(parents=True, exist_ok=True)
+                with _get_link_lock(dst):
+                    if Path(dst).exists() or Path(dst).is_symlink():
+                        logger.debug(f"[yellow]Skipping linking, path already exists: {dst}")
+                    else:
+                        if use_hardlink:
+                            try:
+                                # Check if we're linking a file or directory
+                                if Path(src).is_file():
+                                    # For a single file, create a hardlink directly
+                                    try:
+                                        os.link(src, dst)
+                                        logger.debug(f"[green]Hard link created: {dst} -> {src}")
+                                    except OSError as e:
+                                        # If hardlink fails, try to copy the file instead
+                                        logger.info(f"[yellow]Hard link failed: {e}")
+                                        logger.info(f"[yellow]Falling back to file copy for: {src}")
+                                        shutil.copy2(src, dst)  # copy2 preserves metadata
+                                        logger.info(f"[green]File copied instead: {dst}")
+                                else:
+                                    # For directories, we need to link each file inside
+                                    Path(dst).mkdir(parents=True, exist_ok=True)
 
-                                for root, _, files in os.walk(src):
-                                    # Get the relative path from source
-                                    rel_path = os.path.relpath(root, src)
+                                    for root, _, files in os.walk(src):
+                                        # Get the relative path from source
+                                        rel_path = os.path.relpath(root, src)
 
-                                    dst_dir = dst
+                                        dst_dir = dst
 
-                                    # Create corresponding directory in destination
-                                    if rel_path != ".":
-                                        dst_dir = Path(dst) / rel_path
-                                        Path(dst_dir).mkdir(parents=True, exist_ok=True)
+                                        # Create corresponding directory in destination
+                                        if rel_path != ".":
+                                            dst_dir = Path(dst) / rel_path
+                                            Path(dst_dir).mkdir(parents=True, exist_ok=True)
 
-                                    # Create hardlinks for each file
-                                    for idx, file in enumerate(files):
-                                        src_file = Path(root) / file
-                                        dst_file = Path(dst if rel_path == "." else dst_dir) / file
-                                        try:
-                                            os.link(src_file, dst_file)
-                                            if meta.debug and idx == 0:
-                                                logger.info(f"[green]Hard link created for file: {dst_file} -> {src_file}")
-                                        except OSError as e:
-                                            # If hardlink fails, copy file instead
-                                            logger.info(f"[yellow]Hard link failed for file {file}: {e}")
-                                            shutil.copy2(src_file, dst_file)  # copy2 preserves metadata
-                                            logger.info(f"[yellow]File copied instead: {dst_file}")
+                                        # Create hardlinks for each file
+                                        for idx, file in enumerate(files):
+                                            src_file = Path(root) / file
+                                            dst_file = Path(dst if rel_path == "." else dst_dir) / file
+                                            try:
+                                                os.link(src_file, dst_file)
+                                                if meta.debug and idx == 0:
+                                                    logger.info(f"[green]Hard link created for file: {dst_file} -> {src_file}")
+                                            except OSError as e:
+                                                # If hardlink fails, copy file instead
+                                                logger.info(f"[yellow]Hard link failed for file {file}: {e}")
+                                                shutil.copy2(src_file, dst_file)  # copy2 preserves metadata
+                                                logger.info(f"[yellow]File copied instead: {dst_file}")
 
-                                logger.debug(f"[green]Directory structure and files processed: {dst}")
-                        except OSError as e:
-                            error_msg = f"Failed to create link: {e}"
-                            logger.info(f"[bold red]{error_msg}")
-                            if meta.debug:
-                                logger.debug(f"[yellow]Source: {src} (exists: {Path(src).exists()})")
-                                logger.debug(f"[yellow]Destination: {dst}")
-                            # Don't raise exception - just warn and continue
-                            logger.info("[yellow]Continuing with rTorrent addition despite linking failure")
+                                    logger.debug(f"[green]Directory structure and files processed: {dst}")
+                            except OSError as e:
+                                error_msg = f"Failed to create link: {e}"
+                                logger.info(f"[bold red]{error_msg}")
+                                if meta.debug:
+                                    logger.debug(f"[yellow]Source: {src} (exists: {Path(src).exists()})")
+                                    logger.debug(f"[yellow]Destination: {dst}")
+                                # Don't raise exception - just warn and continue
+                                logger.info("[yellow]Continuing with rTorrent addition despite linking failure")
 
-                    elif use_symlink:
-                        try:
-                            if platform.system() == "Windows":
-                                Path(dst).symlink_to(src, target_is_directory=Path(src).is_dir())
-                            else:
-                                Path(dst).symlink_to(src)
+                        elif use_symlink:
+                            try:
+                                if platform.system() == "Windows":
+                                    Path(dst).symlink_to(src, target_is_directory=Path(src).is_dir())
+                                else:
+                                    Path(dst).symlink_to(src)
 
-                            logger.debug(f"[green]Symbolic link created: {dst} -> {src}")
+                                logger.debug(f"[green]Symbolic link created: {dst} -> {src}")
 
-                        except OSError as e:
-                            error_msg = f"Failed to create symlink: {e}"
-                            logger.info(f"[bold red]{error_msg}")
-                            # Don't raise exception - just warn and continue
-                            logger.info("[yellow]Continuing with rTorrent addition despite linking failure")
+                            except OSError as e:
+                                error_msg = f"Failed to create symlink: {e}"
+                                logger.info(f"[bold red]{error_msg}")
+                                # Don't raise exception - just warn and continue
+                                logger.info("[yellow]Continuing with rTorrent addition despite linking failure")
 
                 # Use the linked path for rTorrent if linking was successful
                 if (use_symlink or use_hardlink) and Path(dst).exists():
@@ -248,40 +269,44 @@ class RtorrentClientMixin:
 
         isdir = Path(path).is_dir()
         # Remote path mount
-        modified_fr = False
-        path_dir = ""
+        local_fr_path: Path | None = None
         path = str(path)
-        if is_path_under(path, local_path) and os.path.normcase(local_path) != os.path.normcase(remote_path):
-            path_dir = str(Path(path).parent)
-            path = map_save_path(path, local_path, remote_path, trailing_slash=False)
-            shutil.copy(fr_file, f"{path_dir}/fr.torrent")
-            fr_file = f"{Path(path).parent.as_posix()}/fr.torrent"
-            modified_fr = True
-            logger.debug(f"[cyan]Modified fast resume file path because path mapping: {fr_file}")
-        if isdir is False:
-            path = Path(path).parent.as_posix()
-        logger.debug(f"[cyan]Final path for rTorrent: {path}")
+        try:
+            if is_path_under(path, local_path) and os.path.normcase(local_path) != os.path.normcase(remote_path):
+                path_dir = Path(path).parent
+                path = map_save_path(path, local_path, remote_path, trailing_slash=False)
+                raw_hash = str(getattr(torrent, "infohash", "") or "")
+                safe_hash = re.sub(r"[^A-Za-z0-9_-]", "", raw_hash)[:64]
+                unique_id = uuid.uuid4().hex[:8]
+                fr_filename = f"fr-{safe_hash}-{unique_id}.torrent" if safe_hash else f"fr-{unique_id}.torrent"
+                local_fr_path = path_dir / fr_filename
+                shutil.copy(fr_file, local_fr_path)
+                fr_file = f"{Path(path).parent.as_posix()}/{fr_filename}"
+                logger.debug(f"[cyan]Modified fast resume file path because path mapping: {fr_file}")
+            if isdir is False:
+                path = Path(path).parent.as_posix()
+            logger.debug(f"[cyan]Final path for rTorrent: {path}")
 
-        logger.info("[bold yellow]Adding and starting torrent")
-        directory_command = f"d.directory_base.set={rtorrent_quote(path)}"
-        rtorrent.load.start_verbose("", fr_file, directory_command)
-        logger.debug(f"[green]rTorrent load start for {fr_file} with {directory_command}")
-        time.sleep(1)
-        # Add labels
-        if client.get("rtorrent_label") is not None:
-            logger.debug(f"[cyan]Setting rTorrent label: {client['rtorrent_label']}")
-            rtorrent.d.custom1.set(torrent.infohash, client["rtorrent_label"])
-        if meta.rtorrent_label is not None:
-            rtorrent.d.custom1.set(torrent.infohash, meta.rtorrent_label)
-            logger.debug(f"[cyan]Setting rTorrent label from meta: {meta.rtorrent_label}")
-
-        # Delete modified fr_file location
-        if modified_fr:
-            logger.debug(f"[cyan]Removing modified fast resume file: {fr_file}")
-            try:
-                Path(f"{path_dir}/fr.torrent").unlink()
-            except OSError as e:
-                logger.debug(f"[yellow]Warning: Could not remove modified fast resume file: {e}[/yellow]")
+            logger.info("[bold yellow]Adding and starting torrent")
+            directory_command = f"d.directory_base.set={rtorrent_quote(path)}"
+            rtorrent.load.start_verbose("", fr_file, directory_command)
+            logger.debug(f"[green]rTorrent load start for {fr_file} with {directory_command}")
+            time.sleep(1)
+            # Add labels
+            if client.get("rtorrent_label") is not None:
+                logger.debug(f"[cyan]Setting rTorrent label: {client['rtorrent_label']}")
+                rtorrent.d.custom1.set(torrent.infohash, client["rtorrent_label"])
+            if meta.rtorrent_label is not None:
+                rtorrent.d.custom1.set(torrent.infohash, meta.rtorrent_label)
+                logger.debug(f"[cyan]Setting rTorrent label from meta: {meta.rtorrent_label}")
+        finally:
+            # Delete modified fr_file location
+            if local_fr_path is not None:
+                logger.debug(f"[cyan]Removing modified fast resume file: {local_fr_path}")
+                try:
+                    local_fr_path.unlink(missing_ok=True)
+                except OSError as e:
+                    logger.debug(f"[yellow]Warning: Could not remove modified fast resume file: {e}[/yellow]")
         logger.debug(f"[cyan]Path: {path}")
         return
 

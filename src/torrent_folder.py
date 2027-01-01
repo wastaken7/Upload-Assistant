@@ -50,16 +50,25 @@ def wrapped_release_file(torrent: Torrent, filelist: list[str]) -> Path | None:
     return local
 
 
+def _existing_target(target: Path, file: Path) -> Path:
+    if target.exists() and target.samefile(file):
+        return target
+    raise FileExistsError(f"{target} already exists and is a different file")
+
+
 def link_into_folder(file: Path, folder: str) -> Path:
     """Hard link ``file`` into ``folder`` beside it, or symlink it when a hard link fails."""
     target = file.parent / folder / file.name
     if target.exists():
-        if target.samefile(file):
-            return target
-        raise FileExistsError(f"{target} already exists and is a different file")
+        return _existing_target(target, file)
     target.parent.mkdir(exist_ok=True)
     try:
         os.link(file, target)
+    except FileExistsError:
+        return _existing_target(target, file)
     except OSError:
-        target.symlink_to(os.path.relpath(file.resolve(), target.parent.resolve()))
+        try:
+            target.symlink_to(os.path.relpath(file.resolve(), target.parent.resolve()))
+        except FileExistsError:
+            return _existing_target(target, file)
     return target
