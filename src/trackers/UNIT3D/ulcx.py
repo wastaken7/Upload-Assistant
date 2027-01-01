@@ -388,6 +388,21 @@ class ULCX(UNIT3D):
 
         return True
 
+    # upload.cx returns HTTP 500 with featured and sticky enabled. Omit both from uploads and previews.
+    async def get_featured(self, meta: Meta) -> dict[str, str]:
+        _ = meta
+        return {}
+
+    async def get_sticky(self, meta: Meta) -> dict[str, str]:
+        _ = meta
+        return {}
+
+    async def upload(self, meta: Meta) -> bool:
+        # UNIT3D applies saved edits after get_data, so stale edits could restore the omitted flags.
+        if edits := (meta.payload_edits or {}).get(self.tracker):
+            meta.payload_edits[self.tracker] = {key: value for key, value in edits.items() if key not in ("featured", "sticky")}
+        return await super().upload(meta)
+
     async def get_additional_data(self, meta: Meta) -> dict[str, Any]:
         return {
             "mod_queue_opt_in": await self.get_flag(meta, "modq"),
