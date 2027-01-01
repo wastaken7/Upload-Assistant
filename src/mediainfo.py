@@ -14,6 +14,13 @@ from src.app_paths import STATE_DIR
 from src.binaries import configured_binary
 
 _REPORT_BY_LINE = re.compile(r"(?<![^\r\n])[ \t]*ReportBy[ \t]*:[^\r\n]*(?:\r\n?|\n)?", re.IGNORECASE)
+_FOLDER_NAME_LINE = re.compile(r"(?<![^\r\n])[ \t]*Folder name[ \t]*:[^\r\n]*(?:\r\n?|\n)?", re.IGNORECASE)
+_COMPLETE_NAME_PATH = re.compile(r"(?<![^\r\n])([ \t]*Complete name(?:_Last)?[ \t]*:[ \t]*+)[^\r\n]*[\\/]", re.IGNORECASE)
+
+
+def strip_mediainfo_paths(report: str) -> str:
+    """Remove folder fields and keep only filenames, regardless of the host's path separator."""
+    return _COMPLETE_NAME_PATH.sub(r"\1", _FOLDER_NAME_LINE.sub("", report))
 
 
 def strip_report_by_line(report: str) -> str:

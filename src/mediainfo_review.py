@@ -5,11 +5,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
+from src.mediainfo import strip_mediainfo_paths
+
 # Reports are display-only; cap each one so a malformed file cannot exhaust memory.
 MAX_REPORT_CHARS = 2_000_000
 
 _BD_SUMMARY_RE = re.compile(r"^BD_SUMMARY_(?P<ext>EXT_)?(?P<disc>\d{2})(?:_(?P<playlist>\d+))?\.txt$")
-_COMPLETE_NAME_RE = re.compile(r"^(?P<label>Complete name\s*:\s*)(?P<path>.+)$", re.MULTILINE)
 
 
 def _read_report(path: Path) -> str | None:
@@ -21,11 +22,6 @@ def _read_report(path: Path) -> str | None:
     if len(content) > MAX_REPORT_CHARS:
         content = content[:MAX_REPORT_CHARS] + "\n\n[Report truncated]"
     return content if content.strip() else None
-
-
-def _strip_complete_name_paths(content: str) -> str:
-    """Keep only file names in MediaInfo ``Complete name`` lines."""
-    return _COMPLETE_NAME_RE.sub(lambda match: match["label"] + re.split(r"[\\/]", match["path"].strip())[-1], content)
 
 
 def _bdinfo_reports(temp_dir: Path) -> list[dict[str, str]]:
@@ -62,7 +58,7 @@ def _disc_mediainfo_reports(discs: object, fields: tuple[tuple[str, str], ...]) 
                 continue
             if len(disc_items) > 1:
                 label = f"{label} · {disc.get('name') or f'Disc {index + 1}'}"
-            reports.append({"key": f"{field}_{index}", "label": label, "content": _strip_complete_name_paths(content[:MAX_REPORT_CHARS])})
+            reports.append({"key": f"{field}_{index}", "label": label, "content": strip_mediainfo_paths(content[:MAX_REPORT_CHARS])})
     return reports
 
 

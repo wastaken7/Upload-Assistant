@@ -16,6 +16,7 @@ from src.artwork import is_valid_image_bytes
 from src.cogs.redaction import Redaction
 from src.console import logger
 from src.get_desc import DescriptionBuilder
+from src.mediainfo import strip_mediainfo_paths
 from src.meta import Meta
 from src.rehostimages import ImageHostPolicy
 from src.slot_rules.profile import DISC, kind_from_type_label
@@ -376,13 +377,31 @@ class UNIT3D:
             logger.warning(f"{self.tracker}: [yellow]Description is {size} bytes, above the {limit}-byte limit; the upload may be rejected.[/yellow]")
         return description
 
+    @staticmethod
+    def _dvd_ifo_mediainfo(meta: Meta) -> str:
+        """The main title IFO covers the whole title across all its VOB segments."""
+        reports: list[str] = []
+        for disc in meta.discs or []:
+            if not isinstance(disc, dict):
+                continue
+            for key in ("ifo_mi_full", "ifo_mi"):
+                report = disc.get(key)
+                if isinstance(report, str) and (text := strip_mediainfo_paths(report).strip()):
+                    reports.append(text)
+                    break
+        return "\n\n".join(reports)
+
     async def get_mediainfo(self, meta: Meta) -> dict[str, str]:
         if meta.bdinfo or (meta.category in ["GAME", "BOOK"] and not meta.audiobook):
-            mediainfo = ""
-        else:
-            async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/MEDIAINFO_CLEANPATH.txt", encoding="utf-8") as f:
-                mediainfo = await f.read()
-        return {"mediainfo": mediainfo}
+            return {"mediainfo": ""}
+
+        # Cached disc metadata and exports can predate path cleanup in the parser.
+        if meta.is_disc == "DVD" and (ifo := self._dvd_ifo_mediainfo(meta)):
+            return {"mediainfo": ifo}
+
+        async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/MEDIAINFO_CLEANPATH.txt", encoding="utf-8") as f:
+            mediainfo = await f.read()
+        return {"mediainfo": strip_mediainfo_paths(mediainfo) if meta.is_disc == "DVD" else mediainfo}
 
     async def get_bdinfo(self, meta: Meta) -> dict[str, str]:
         if meta.bdinfo:
