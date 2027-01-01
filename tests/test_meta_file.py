@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from src.cogs.redaction import Redaction
 from src.meta import Meta
 from src.meta_file import write_meta_file
 from src.prep import Prep
@@ -174,3 +175,19 @@ async def test_stale_full_save_preserves_ack_and_completed_release(tmp_path):
     assert statuses["A"]["release_pending"] is False
     assert statuses["A"]["status_message"] == "Published"
     assert statuses["B"]["upload_success"]
+
+    stale.archive_password = stale.uuid
+    await Redaction.clean_meta_for_export(stale)
+    exported = json.loads(path.read_bytes())
+    assert "archive_password" not in exported
+    assert exported["tracker_status"]["A"]["release_pending"] is False
+    assert "status_message" not in exported["tracker_status"]["A"]
+    assert exported["tracker_status"]["B"]["upload_success"]
+
+
+@pytest.mark.asyncio
+async def test_full_save_replaces_invalid_encoding(tmp_path):
+    meta, path = _meta(tmp_path)
+    path.write_bytes(b"\xff")
+    await write_meta_file(meta)
+    assert json.loads(path.read_bytes())["uuid"] == meta.uuid

@@ -47,7 +47,7 @@ async def _metadata_transaction(path: Path) -> AsyncIterator[None]:
 def _merge_acknowledgments(content: str, path: Path) -> str:
     try:
         previous = json.loads(path.read_bytes())
-    except FileNotFoundError, json.JSONDecodeError:
+    except FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError:
         return content
     saved = json.loads(content)
     if not isinstance(previous, dict) or previous.get("path") != saved.get("path") or previous.get("uuid") != saved.get("uuid"):
@@ -68,9 +68,18 @@ def _merge_acknowledgments(content: str, path: Path) -> str:
     return json.dumps(saved, indent=4)
 
 
-def _write_temp_snapshot(content: str, directory: Path, full: bool) -> Path:
+def _write_temp_snapshot(content: str, directory: Path, full: bool, sanitized: bool) -> Path:
     if full:
         content = _merge_acknowledgments(content, directory / "meta.json")
+    if sanitized:
+        # Merging a recovered acknowledgment may reintroduce a private message.
+        export = json.loads(content)
+        for status in export["tracker_status"].values():
+            status.pop("status_message", None)
+        export.pop("archive_password", None)
+        # Trump plans belong to one duplicate review and must not be reused.
+        export.pop("trump_plans", None)
+        content = json.dumps(export, indent=4)
     fd, temp_name = tempfile.mkstemp(prefix=".meta-", suffix=".json", dir=directory)
     temp_file = Path(temp_name)
     try:
@@ -82,7 +91,7 @@ def _write_temp_snapshot(content: str, directory: Path, full: bool) -> Path:
     return temp_file
 
 
-async def write_meta_file(meta: Meta, *, recovered_tracker: str | None = None) -> None:
+async def write_meta_file(meta: Meta, *, recovered_tracker: str | None = None, sanitized: bool = False) -> None:
     meta_file = Path(meta.base_dir) / "tmp" / meta.uuid / "meta.json"
     async with release_metadata_lock(meta), _metadata_transaction(meta_file):
         if recovered_tracker is None:
@@ -98,7 +107,7 @@ async def write_meta_file(meta: Meta, *, recovered_tracker: str | None = None) -
                 if field in updated:
                     current[field] = updated[field]
         content = json.dumps(saved, indent=4, cls=PathAwareEncoder)
-        temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent, recovered_tracker is None)
+        temp_file = await asyncio.to_thread(_write_temp_snapshot, content, meta_file.parent, recovered_tracker is None, sanitized)
         try:
             await _replace_with_retry(temp_file, meta_file)
         finally:
