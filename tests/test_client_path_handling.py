@@ -57,19 +57,16 @@ def wrapped_episode(tmp_path: Path, *, in_folder: bool) -> tuple[Path, Path, Tor
     return folder, video, Torrent.read(tmp_path / "wrapped.torrent")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("use_proxy", [False, True])
-async def test_qbittorrent_seeds_a_folder_wrapped_loose_file_in_place(tmp_path, use_proxy):
-    downloads, video, torrent = wrapped_episode(tmp_path, in_folder=False)
-    meta = Meta({"path": str(video), "filelist": [str(video)], "isdir": False})
-    client = Clients({"TRACKERS": {"EXAMPLE": {}}})
+async def _qbit_add_payload(client, config, meta, torrent, tracker, *, use_proxy, cross=False):
+    folder = str(Path(meta.path).parent)
     add = AsyncMock()
     session = SimpleNamespace(
         get=AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: [{"hash": torrent.infohash}])),
         post=AsyncMock(return_value=SimpleNamespace(status_code=200)),
         aclose=AsyncMock(),
     )
-    config = {"content_layout": "Original", **({"qui_proxy_url": "https://qbit.invalid"} if use_proxy else {})}
+    if use_proxy:
+        config = {**config, "qui_proxy_url": "https://qbit.invalid"}
     with (
         patch.object(client, "init_qbittorrent_client", AsyncMock(return_value=object())),
         patch.object(client, "_add_torrent_direct", add),
@@ -78,12 +75,54 @@ async def test_qbittorrent_seeds_a_folder_wrapped_loose_file_in_place(tmp_path, 
         patch.object(client, "create_ssl_context_for_client", return_value=None),
         patch("src.torrent_clients.qbittorrent.httpx.AsyncClient", return_value=session),
     ):
-        await client.qbittorrent(str(video), torrent, str(tmp_path), str(tmp_path), config, "", meta.filelist, meta, "EXAMPLE")
+        await client.qbittorrent(meta.path, torrent, folder, folder, config, "", meta.filelist, meta, tracker, cross=cross)
 
     add.assert_awaited_once()
-    payload = add.call_args.args[3] if use_proxy else add.call_args.args[2]
+    return add.call_args.args[3] if use_proxy else add.call_args.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_proxy", [False, True])
+async def test_qbittorrent_seeds_a_folder_wrapped_loose_file_in_place(tmp_path, use_proxy):
+    downloads, video, torrent = wrapped_episode(tmp_path, in_folder=False)
+    meta = Meta({"path": str(video), "filelist": [str(video)], "isdir": False})
+    client = Clients({"TRACKERS": {"EXAMPLE": {}}})
+    payload = await _qbit_add_payload(client, {"content_layout": "Original"}, meta, torrent, "EXAMPLE", use_proxy=use_proxy)
     assert Path(payload["savepath"] if use_proxy else payload["save_path"]) == downloads
     assert payload["contentLayout" if use_proxy else "content_layout"] == "NoSubfolder"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_proxy", [False, True])
+@pytest.mark.parametrize(
+    ("tracker", "settings", "upload_tag", "cross", "expected"),
+    [
+        ("PASSTHEPOPCORN", {}, None, False, "PTP"),
+        ("AITHER", {}, None, False, "My Aither"),
+        ("BEYONDHD", {}, None, False, "BEYONDHD"),
+        ("BLUTOPIA", {}, None, False, "BLUTOPIA"),
+        ("PASSTHEPOPCORN", {"use_tracker_as_tag": False}, None, False, "Uploads"),
+        ("PASSTHEPOPCORN", {}, "One-off", False, "One-off"),
+        ("PASSTHEPOPCORN", {}, None, True, "PTP"),
+        ("PASSTHEPOPCORN", {"qbit_cross_tag": "Cross"}, "One-off", True, "Cross"),
+    ],
+)
+async def test_qbittorrent_tracker_tag_precedence(tmp_path, use_proxy, tracker, settings, upload_tag, cross, expected):
+    video = tmp_path / "fictional.mkv"
+    video.write_bytes(b"fictional video")
+    torrent = Torrent(path=video)
+    torrent.generate()
+    meta = Meta(path=str(video), filelist=[str(video)], qbit_tag=upload_tag)
+    trackers = {
+        "PASSTHEPOPCORN": {"qbit_tag": "PTP"},
+        "AITHER": {"qbit_tag": " My Aither "},
+        "BEYONDHD": {"qbit_tag": "   "},
+        "BLUTOPIA": {"cli_alias": "BLU"},
+    }
+    client = Clients({"TRACKERS": trackers})
+    config = {"use_tracker_as_tag": True, "qbit_tag": "Uploads", **settings}
+    payload = await _qbit_add_payload(client, config, meta, torrent, tracker, use_proxy=use_proxy, cross=cross)
+    assert payload["tags"] == expected
 
 
 @pytest.mark.asyncio

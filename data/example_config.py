@@ -638,6 +638,7 @@ config: dict[str, Any] = {
         "1PTBA": {
             # Alias used to select this tracker with -tk/--trackers; case-insensitive.
             "cli_alias": "1PT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://1ptba.com/ to data/cookies/1PTBA.txt).
@@ -671,6 +672,7 @@ config: dict[str, Any] = {
         },
         "AITHER": {
             "cli_alias": "ATH",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -723,6 +725,7 @@ config: dict[str, Any] = {
         },
         "ALPHARATIO": {
             "cli_alias": "AR",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # anon is not an option when uploading you need to change your privacy settings.
@@ -733,6 +736,7 @@ config: dict[str, Any] = {
         },
         "AMIGOSSHARE": {
             "cli_alias": "ASC",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Generate your API key at Configurações > Integrações, with the search, download and upload permissions.
@@ -748,6 +752,7 @@ config: dict[str, Any] = {
         },
         "ANIMECOVE": {
             "cli_alias": "AC",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -792,6 +797,7 @@ config: dict[str, Any] = {
         },
         "ANTHELION": {
             "cli_alias": "ANT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -823,6 +829,7 @@ config: dict[str, Any] = {
         },
         "ASIANCINEMA": {
             "cli_alias": "ACM",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -864,6 +871,7 @@ config: dict[str, Any] = {
         },
         "AVISTAZ": {
             "cli_alias": "AZ",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://avistaz.to to data/cookies/AVISTAZ.txt).
@@ -889,6 +897,7 @@ config: dict[str, Any] = {
         },
         "BEYONDHD": {
             "cli_alias": "BHD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -928,6 +937,7 @@ config: dict[str, Any] = {
         },
         "BITHDTV": {
             "cli_alias": "BHDTV",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # found under https://www.bit-hdtv.com/my.php
@@ -940,6 +950,7 @@ config: dict[str, Any] = {
         },
         "BITPORN": {
             "cli_alias": "BP",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -979,6 +990,7 @@ config: dict[str, Any] = {
         },
         "BJSHARE": {
             "cli_alias": "BJS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://bj-share.info to data/cookies/BJSHARE.txt).
@@ -1019,6 +1031,7 @@ config: dict[str, Any] = {
         },
         "BLUTOPIA": {
             "cli_alias": "BLU",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1062,6 +1075,7 @@ config: dict[str, Any] = {
         },
         "BRASILTRACKER": {
             "cli_alias": "BT",
+            "qbit_tag": "",
             "link_dir_name": "",
             # Cookies required (export from https://brasiltracker.org/ to data/cookies/BRASILTRACKER.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
@@ -1089,6 +1103,7 @@ config: dict[str, Any] = {
         },
         "BROADCASTHENET": {
             "cli_alias": "BTN",
+            "qbit_tag": "",
             # BTN accepts TV only. An API key is required for dupe searching and
             # resolving uploads that return a group page. Upload authentication
             # uses browser-exported cookies in data/cookies/BROADCASTHENET.txt.
@@ -1104,6 +1119,7 @@ config: dict[str, Any] = {
         },
         "CAPYBARABR": {
             "cli_alias": "CBR",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1151,6 +1167,7 @@ config: dict[str, Any] = {
         },
         "CATHODERAYTUBE": {
             "cli_alias": "CRT",
+            "qbit_tag": "",
             # Cookies required (export from https://www.cathode-ray.tube/ to data/cookies/CATHODERAYTUBE.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
             "announce_url": "",
@@ -1158,6 +1175,7 @@ config: dict[str, Any] = {
         },
         "CINEMATIK": {
             "cli_alias": "TIK",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1199,6 +1217,7 @@ config: dict[str, Any] = {
         },
         "CINEMAZ": {
             "cli_alias": "CZ",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://cinemaz.to to data/cookies/CINEMAZ.txt).
@@ -1235,6 +1254,7 @@ config: dict[str, Any] = {
         },
         "CZTEAM": {
             "cli_alias": "CZT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Your site username and passkey, shown at https://czteam.me/my.php
@@ -1243,6 +1263,7 @@ config: dict[str, Any] = {
         },
         "DARKPEERS": {
             "cli_alias": "DP",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1287,6 +1308,7 @@ config: dict[str, Any] = {
         },
         "DESITORRENTS": {
             "cli_alias": "DT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1328,6 +1350,7 @@ config: dict[str, Any] = {
         },
         "DIGITALCORE": {
             "cli_alias": "DC",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # You can find your api key at Settings -> Security -> API Key -> Generate API Key
@@ -1362,6 +1385,7 @@ config: dict[str, Any] = {
         },
         "DIRTYBYTES": {
             "cli_alias": "DB",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Generate your API key at Settings -> API key
@@ -1370,6 +1394,7 @@ config: dict[str, Any] = {
         },
         "DREADVAULT": {
             "cli_alias": "DVL",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1426,6 +1451,7 @@ config: dict[str, Any] = {
         },
         "EMUWAREZ": {
             "cli_alias": "EMUW",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1469,6 +1495,7 @@ config: dict[str, Any] = {
         },
         "EXOTICAZ": {
             "cli_alias": "EXZ",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://exoticaz.to to data/cookies/EXOTICAZ.txt).
@@ -1487,6 +1514,7 @@ config: dict[str, Any] = {
         },
         "FILEIPLAY": {
             "cli_alias": "FIP",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Personal token from https://fileiplay.org/settings/api with the torrents:upload and torrents:read scopes
@@ -1500,6 +1528,7 @@ config: dict[str, Any] = {
         },
         "FILELIST": {
             "cli_alias": "FL",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "username": "",
@@ -1510,6 +1539,7 @@ config: dict[str, Any] = {
         },
         "FLOOD": {
             "cli_alias": "FLD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -1518,6 +1548,7 @@ config: dict[str, Any] = {
         },
         "FUNFILE": {
             "cli_alias": "FF",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "username": "",
@@ -1552,6 +1583,7 @@ config: dict[str, Any] = {
         },
         "GREATPOSTERWALL": {
             "cli_alias": "GPW",
+            "qbit_tag": "",
             "link_dir_name": "",
             # You can find your API key in Profile Settings -> Access Settings -> API Key. If there is no API, click "Reset your api key" and Save Profile.
             "api_key": "",
@@ -1585,6 +1617,7 @@ config: dict[str, Any] = {
         },
         "HAPPYFAPPY": {
             "cli_alias": "HF",
+            "qbit_tag": "",
             # Cookies required (export from https://www.happyfappy.net/ to data/cookies/HAPPYFAPPY.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
             # Your personal announce URL is shown at https://www.happyfappy.net/upload.php
@@ -1594,6 +1627,7 @@ config: dict[str, Any] = {
         },
         "HAWKEUNO": {
             "cli_alias": "HUNO",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "use_for_search": False,
@@ -1636,6 +1670,7 @@ config: dict[str, Any] = {
         },
         "HDBITS": {
             "cli_alias": "HDB",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1651,6 +1686,7 @@ config: dict[str, Any] = {
         },
         "HDSPACE": {
             "cli_alias": "HDS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://hd-space.org/ to data/cookies/HDSPACE.txt).
@@ -1683,6 +1719,7 @@ config: dict[str, Any] = {
         },
         "HDTORRENTS": {
             "cli_alias": "HDT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export to data/cookies/HDTORRENTS.txt).
@@ -1723,6 +1760,7 @@ config: dict[str, Any] = {
         },
         "HOMIEHELPDESK": {
             "cli_alias": "HHD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -1762,6 +1800,7 @@ config: dict[str, Any] = {
         },
         "IMMORTALSEED": {
             "cli_alias": "IS",
+            "qbit_tag": "",
             # Cookies required (export from https://immortalseed.me/ to data/cookies/IMMORTALSEED.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
@@ -1795,6 +1834,7 @@ config: dict[str, Any] = {
         },
         "INFINITYHD": {
             "cli_alias": "IHD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1836,6 +1876,7 @@ config: dict[str, Any] = {
         },
         "IPTORRENTS": {
             "cli_alias": "IPT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export to data/cookies/IPTORRENTS.txt).
@@ -1873,6 +1914,7 @@ config: dict[str, Any] = {
         },
         "ITATORRENTS": {
             "cli_alias": "ITT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1914,6 +1956,7 @@ config: dict[str, Any] = {
         },
         "KUFIRC": {
             "cli_alias": "KUF",
+            "qbit_tag": "",
             # Cookies required (export from https://kufirc.com/ to data/cookies/KUFIRC.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
             # Your personal announce URL is shown at https://kufirc.com/upload.php
@@ -1923,6 +1966,7 @@ config: dict[str, Any] = {
         },
         "LAJIDUI": {
             "cli_alias": "LAJIDUI",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://pt.lajidui.top/ to data/cookies/LAJIDUI.txt).
@@ -1954,6 +1998,7 @@ config: dict[str, Any] = {
         },
         "LASTDIGITALUNDERGROUND": {
             "cli_alias": "LDU",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -1995,6 +2040,7 @@ config: dict[str, Any] = {
         },
         "LATTEAM": {
             "cli_alias": "LT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2038,6 +2084,7 @@ config: dict[str, Any] = {
         },
         "LEMONHD": {
             "cli_alias": "LHD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://lemonhd.net/ to data/cookies/LEMONHD.txt).
@@ -2070,6 +2117,7 @@ config: dict[str, Any] = {
         },
         "LOCADORA": {
             "cli_alias": "LCD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2113,6 +2161,7 @@ config: dict[str, Any] = {
         },
         "LONGPT": {
             "cli_alias": "LPT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://longpt.org/ to data/cookies/LONGPT.txt).
@@ -2144,6 +2193,7 @@ config: dict[str, Any] = {
         },
         "LST": {
             "cli_alias": "LST",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2189,6 +2239,7 @@ config: dict[str, Any] = {
         },
         "LUMINARR": {
             "cli_alias": "LUME",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2232,6 +2283,7 @@ config: dict[str, Any] = {
         },
         "MAKINGOFF": {
             "cli_alias": "MKO",
+            "qbit_tag": "",
             # Cookies required (export from https://www.makingoff.org/ to data/cookies/MAKINGOFF.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
@@ -2245,6 +2297,7 @@ config: dict[str, Any] = {
         },
         "MIDNIGHTSCENE": {
             "cli_alias": "MS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2288,6 +2341,7 @@ config: dict[str, Any] = {
         },
         "MTEAM": {
             "cli_alias": "MTEAM",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -2318,6 +2372,7 @@ config: dict[str, Any] = {
         },
         "NEBULANCE": {
             "cli_alias": "NBL",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -2326,6 +2381,7 @@ config: dict[str, Any] = {
         },
         "NIGHTBLOOM": {
             "cli_alias": "NIG",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2336,6 +2392,7 @@ config: dict[str, Any] = {
         },
         "NORDICQUALITY": {
             "cli_alias": "NQ",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2398,6 +2455,7 @@ config: dict[str, Any] = {
         },
         "OLDTOONSWORLD": {
             "cli_alias": "OTW",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2441,6 +2499,7 @@ config: dict[str, Any] = {
         },
         "ONLYENCODES": {
             "cli_alias": "OE",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2484,6 +2543,7 @@ config: dict[str, Any] = {
         },
         "ORPHEUS": {
             "cli_alias": "OPS",
+            "qbit_tag": "",
             # Orpheus Gazelle API token. Do not commit a real token.
             "api_key": "",
             # Obtain from https://orpheus.network/upload.php
@@ -2492,6 +2552,8 @@ config: dict[str, Any] = {
         },
         "PASSTHEPOPCORN": {
             "cli_alias": "PTP",
+            # With use_tracker_as_tag enabled, set this to "PTP" to use that tag instead of PASSTHEPOPCORN.
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2506,6 +2568,7 @@ config: dict[str, Any] = {
         },
         "PEERGARDEN": {
             "cli_alias": "PG",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2551,6 +2614,7 @@ config: dict[str, Any] = {
         },
         "POLISHTORRENT": {
             "cli_alias": "PTT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2592,6 +2656,7 @@ config: dict[str, Any] = {
         },
         "PORTUGAS": {
             "cli_alias": "PT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2633,6 +2698,7 @@ config: dict[str, Any] = {
         },
         "PRIVATEHD": {
             "cli_alias": "PHD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://privatehd.to/ to data/cookies/PRIVATEHD.txt).
@@ -2658,6 +2724,7 @@ config: dict[str, Any] = {
         },
         "PTCAFE": {
             "cli_alias": "PTCAFE",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://ptcafe.club/ to data/cookies/PTCAFE.txt).
@@ -2690,6 +2757,7 @@ config: dict[str, Any] = {
         # PTERCLUB support is currently experimental and may not work reliably.
         "PTERCLUB": {
             "cli_alias": "PTER",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "passkey": "passkey",
@@ -2702,6 +2770,7 @@ config: dict[str, Any] = {
         },
         "PTFANS": {
             "cli_alias": "PTFANS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://ptfans.cc/ to data/cookies/PTFANS.txt).
@@ -2733,6 +2802,7 @@ config: dict[str, Any] = {
         },
         "PTGTK": {
             "cli_alias": "PTGTK",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://pt.gtkpw.xyz to data/cookies/PTGTK.txt).
@@ -2764,6 +2834,7 @@ config: dict[str, Any] = {
         },
         "PTSKIT": {
             "cli_alias": "PTS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://www.ptskit.org to data/cookies/PTSKIT.txt).
@@ -2794,6 +2865,7 @@ config: dict[str, Any] = {
         },
         "PTZONE": {
             "cli_alias": "PTZ",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://ptzone.xyz/ to data/cookies/PTZONE.txt).
@@ -2827,6 +2899,7 @@ config: dict[str, Any] = {
         },
         "QINGWA": {
             "cli_alias": "QW",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://www.qingwapt.com/ to data/cookies/QINGWA.txt).
@@ -2860,6 +2933,7 @@ config: dict[str, Any] = {
         },
         "RACING4EVERYONE": {
             "cli_alias": "R4E",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2902,6 +2976,7 @@ config: dict[str, Any] = {
         },
         "RAILGUNPT": {
             "cli_alias": "RPT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://bilibili.download to data/cookies/RAILGUNPT.txt).
@@ -2933,6 +3008,7 @@ config: dict[str, Any] = {
         },
         "RASTASTUGAN": {
             "cli_alias": "RAS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -2974,6 +3050,7 @@ config: dict[str, Any] = {
         },
         "REELFLIX": {
             "cli_alias": "RF",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3015,6 +3092,7 @@ config: dict[str, Any] = {
         },
         "RETROFLIX": {
             "cli_alias": "RTF",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Create a key at https://retroflix.club/profile/api-keys. Leave "Expires at" blank for a key that never expires.
@@ -3046,6 +3124,7 @@ config: dict[str, Any] = {
         },
         "RETROMOVIESCLUB": {
             "cli_alias": "RMC",
+            "qbit_tag": "",
             # Instead of using the tracker name for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if you want to use Retro Movies Club for automatic ID searching or description parsing
@@ -3089,6 +3168,7 @@ config: dict[str, Any] = {
         },
         "RETROTOON": {
             "cli_alias": "RTW",
+            "qbit_tag": "",
             # RetroToon World upload API key and separate torrent/RSS passkey for duplicate searches.
             "api_key": "",
             "passkey": "",
@@ -3098,6 +3178,7 @@ config: dict[str, Any] = {
         },
         "ROCKETHD": {
             "cli_alias": "RHD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if you want to use RocketHD for automatic ID searching or description parsing
@@ -3109,6 +3190,7 @@ config: dict[str, Any] = {
         },
         "SAMARITANO": {
             "cli_alias": "SAM",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3156,6 +3238,7 @@ config: dict[str, Any] = {
         },
         "SEEDCORE": {
             "cli_alias": "SC",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3193,6 +3276,7 @@ config: dict[str, Any] = {
         },
         "SEEDPOOL": {
             "cli_alias": "SP",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3236,6 +3320,7 @@ config: dict[str, Any] = {
         },
         "SHADOW": {
             "cli_alias": "SHD",
+            "qbit_tag": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
             "api_key": "",
             "anon": True,
@@ -3276,6 +3361,7 @@ config: dict[str, Any] = {
         },
         "SHAREISLAND": {
             "cli_alias": "SHRI",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3319,6 +3405,7 @@ config: dict[str, Any] = {
         },
         "SIMURG": {
             "cli_alias": "SMG",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Simurg API token: Settings > API > API Keys. Do not commit a real token.
@@ -3328,6 +3415,7 @@ config: dict[str, Any] = {
         },
         "SKIPTHECOMMERCIALS": {
             "cli_alias": "STC",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3369,6 +3457,7 @@ config: dict[str, Any] = {
         },
         "SPEEDAPP": {
             "cli_alias": "SPD",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # You can create an API key here https://speedapp.io/profile/api-tokens. Required Permission: Upload torrents
@@ -3430,6 +3519,7 @@ config: dict[str, Any] = {
         },
         "SWARMAZON": {
             "cli_alias": "SN",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "api_key": "",
@@ -3438,6 +3528,7 @@ config: dict[str, Any] = {
         },
         "THELEACHZONE": {
             "cli_alias": "TLZ",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3479,6 +3570,7 @@ config: dict[str, Any] = {
         },
         "THEOLDSCHOOL": {
             "cli_alias": "TOS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Mon profil > Réglages > Clé API
@@ -3525,6 +3617,7 @@ config: dict[str, Any] = {
         },
         "TORRENTEROS": {
             "cli_alias": "TTR",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3568,6 +3661,7 @@ config: dict[str, Any] = {
         },
         "TORRENTHAVEN": {
             "cli_alias": "THN",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3580,6 +3674,7 @@ config: dict[str, Any] = {
         },
         "TORRENTHR": {
             "cli_alias": "THR",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3621,6 +3716,7 @@ config: dict[str, Any] = {
         },
         "TORRENTLEECH": {
             "cli_alias": "TL",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Set to False if you don't have access to the API (e.g., if you're a trial uploader). Note: this may not work sometimes due to Cloudflare restrictions.
@@ -3660,6 +3756,7 @@ config: dict[str, Any] = {
         },
         "TOTHEGLORY": {
             "cli_alias": "TTG",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             "username": "",
@@ -3673,6 +3770,7 @@ config: dict[str, Any] = {
         },
         "TVCHAOSUK": {
             "cli_alias": "TVC",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # 2 is listed as max images in rules. Please do not change unless you have permission
@@ -3684,6 +3782,7 @@ config: dict[str, Any] = {
         },
         "ULCX": {
             "cli_alias": "ULCX",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3727,6 +3826,7 @@ config: dict[str, Any] = {
         },
         "UTOPIA": {
             "cli_alias": "UTP",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3768,6 +3868,7 @@ config: dict[str, Any] = {
         },
         "VULTU": {
             "cli_alias": "VLT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Generate a token at Settings > Upload API.
@@ -3776,6 +3877,7 @@ config: dict[str, Any] = {
         },
         "XINGYUNGEPT": {
             "cli_alias": "XYPT",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # Cookies required (export from https://pt.xingyungept.org/ to data/cookies/XINGYUNGEPT.txt).
@@ -3809,6 +3911,7 @@ config: dict[str, Any] = {
         },
         "YUSCENE": {
             "cli_alias": "YUS",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3850,6 +3953,7 @@ config: dict[str, Any] = {
         },
         "ZENITH": {
             "cli_alias": "ZNTH",
+            "qbit_tag": "",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
@@ -3894,6 +3998,7 @@ config: dict[str, Any] = {
         },
         "ZMPT": {
             "cli_alias": "ZMPT",
+            "qbit_tag": "",
             # Cookies required (export from https://zmpt.cc/ to data/cookies/ZMPT.txt).
             # See: https://github.com/wastaken7/Upload-Assistant/blob/development/docs/example-config.md#how-to-export-cookies
             "announce_url": "",
@@ -3937,7 +4042,7 @@ config: dict[str, Any] = {
             # Super-seed mode is NOT recommended for general use.
             # Super-seed mode is only recommended for initial seeding servers where bandwidth management is paramount.
             "super_seed_trackers": [""],
-            # Use the UA tracker acronym as a tag in qBitTorrent
+            # Use the tracker name as the qBittorrent tag. Set qbit_tag in individual TRACKERS entries to customize it.
             "use_tracker_as_tag": False,
             "qbit_tag": "",
             "qbit_cat": "",
