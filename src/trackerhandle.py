@@ -86,6 +86,9 @@ async def recheck_dupes_after_wait(meta: Meta, config: dict[str, Any], tracker_n
     if slot_decision is not None and slot_decision.verdict is Verdict.BLOCK:
         logger.info(f"[red]{tracker_name}: a release that fills this slot appeared during the wait. Automatically skipping upload.[/red]")
         return False
+    if tracker_name.upper() == "ULCX" and slot_decision is not None and slot_decision.verdict is Verdict.REVIEW and slot_decision.conflicts:
+        logger.info(f"[red]{tracker_name}: a release that needs a slot review appeared during the wait. Automatically skipping upload.[/red]")
+        return False
     if not real_new_dupes:
         # The first check asks about a REVIEW conflict in interactive runs and keeps
         # the basic result in unattended ones. Nobody may be present after a wait,

@@ -1916,6 +1916,7 @@ async def get_season_details(
                 episodes_list: list[dict[str, Any]] = []
                 season_info: dict[str, Any] = {
                     "_id": season_data.get("_id"),
+                    "tmdb_id": tmdb_id,
                     "air_date": season_data.get("air_date"),
                     "name": season_data.get("name"),
                     "overview": season_data.get("overview"),

@@ -201,6 +201,16 @@ Before returning the compiled string, the builder executes `tracker_specific_for
 | **TORRENTLEECH**     | Converts BBCode centralizing to HTML `<center>`. Converts `[hr]` to `---`. Replaces screenshot blocks with pure HTML links utilizing inline CSS `style="max-width: XXXpx;"` formatting. Removes lists and spoilers. |
 | **UNIT3D (Generic)** | Converts all legacy `[hide]` blocks to `[spoiler]` for visual consistency across modern UNIT3D tracker layouts. Converts image comparisons to collapsible details tags (`[collapse]`).                              |
 
+### Upload.cx (ULCX)
+
+The final description must contain at least three distinct linked screenshot thumbnails. Upload Assistant omits the generated episode synopsis and adds the English hardcoded-subtitle notice when the release is marked accordingly.
+
+Use `Sources:` to identify all sources for a personal release. Include `Encode log:` or `Demux log:` where applicable. Use a BBCode `[comparison=Source,Release]` block for the required comparisons. A lossless multichannel WEB-DL needs a comparison against the remux in its slot. For a WEB DV/HDR10+ hybrid remux, document the result under `Grade check:`. If the release contains more than one disc, identify the retail set under `Retail set:`.
+
+When ULCX staff has approved an exception for the specific release, record the reference in the description, for example `ULCX staff approval (4.5.4): Ticket 123`. For a banned group, the attended upload prompt asks whether staff has granted an exception. Include the reason for a replacement under `Trump reason:` if the visible metadata does not already establish it.
+
+Review the site title, screenshot dimensions and subtitle visibility, source provenance, graphic imagery and seeding obligations against the tracker rules. [ULCX Upload Framework](https://upload.cx/pages/12)
+
 ### Testing a tracker's BBCode support
 
 [`bbcode-benchmark.txt`](bbcode-benchmark.txt) contains numbered tests for common BBCode tags, each with its expected result. Paste it into the tracker's description preview (or a private test upload), note the IDs that show raw tags or break the layout, and add the matching conversions for that tracker in `tracker_specific_formats()`.

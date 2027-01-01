@@ -76,6 +76,16 @@ def test_profile_reads_group_repack_edition_and_hybrid() -> None:
     assert profile.hybrid is True
 
 
+def test_repack_level_prefers_explicit_correction_markers_over_reissue() -> None:
+    from src.slot_rules.profile import repack_level
+
+    assert repack_level("Re-Issue.2024.1080p.BluRay.REMUX.PROPER2.AVC-GRP") == 2
+    assert repack_level("Fictional.Film.2024.REPACK.PROPER2.1080p.BluRay.x264-GRP") == 2
+    assert repack_level("Fictional.Film.2024.1080p.BluRay.REMUX.RE-ISSUE.AVC-GRP") == 1
+    assert repack_level("Fictional.Film.2024.1080p.BluRay.REMUX.RE-ISSUE2.AVC-GRP") == 2
+    assert repack_level("Fictional.Film.2024.1080p.BluRay.x264-GRP") == 0
+
+
 def test_tracker_fields_win_over_the_name() -> None:
     profile = profile_from_entry({"name": "Fictional Film 2021", "type": "WEB-DL", "res": "720p", "flags": ["HDR10", "DV", "Remux", "Extended"]})
     assert profile.kind == REMUX
