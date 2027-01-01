@@ -292,3 +292,18 @@ def test_config_test_prowlarr_returns_no_secrets(monkeypatch) -> None:
     assert payload["cookie_trackers"] == ["BJSHARE"]
     assert "top-secret" not in response.text
     assert "session=secret" not in response.text
+
+
+@pytest.mark.parametrize("name", ["shadow", "shadow-hd", "shadow-hd-api"])
+def test_shadow_hd_origin(name: str) -> None:
+    for url in ("https://shadow.vip3ra.org", "", "https://shadow-hd.org.example", "https://shadow-hd.org/"):
+        item = _indexer(name, api_key="fixture", base_url=url)
+        report = prowlarr.resolve_prowlarr_credentials([item], {"SHADOW-HD"})
+        assert ("SHADOW-HD" in report.credentials) == (url == "https://shadow-hd.org/")
+
+
+def test_shadow_hd_alias() -> None:
+    from src.args import tracker_cli_aliases
+
+    cfg = {"TRACKERS": {"SHADOW": {"cli_alias": "SHD"}, "SHADOW-HD": {"cli_alias": "SHD"}}}
+    assert tracker_cli_aliases(cfg)["SHD"] == "SHADOW-HD"

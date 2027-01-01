@@ -339,6 +339,14 @@ def sync_user_config(config_path: Path, example_path: Path) -> ConfigSyncResult:
         user_config = _parse_config(original_source, str(config_path))
         example_config = _parse_config(example_source, str(example_path))
         additions = _collect_additions(example_config.value, user_config.value)
+        trackers = user_config.value.get("TRACKERS")
+        if isinstance(trackers, dict) and "SHADOW-HD" not in trackers:
+            legacy = trackers.get("SHADOW")
+            if isinstance(legacy, dict):
+                # New API host: require fresh credentials and keep the original section intact.
+                prefs = {k: legacy[k] for k in ("anon", "modq", "add_logo", "episode_overview") if isinstance(legacy.get(k), bool)}
+                prefs.update(api_key="", announce_url="")
+                additions.append(_Addition(("TRACKERS",), "SHADOW-HD", prefs))
         if not additions:
             return ConfigSyncResult()
 
