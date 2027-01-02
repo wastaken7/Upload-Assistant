@@ -862,6 +862,11 @@ const argumentSections = [
       { flag: "--asin", placeholder: "ASIN" },
       { flag: "--audible-url", placeholder: "URL" },
       { flag: "--openlibrary", placeholder: "ID" },
+      { 
+        flag: "--use-original-rel-date", 
+        type: "flag",
+        label: "--use-original-rel-date (original year)"
+      },
       "--comic",
       "--manga",
       "--magazine",
@@ -1157,7 +1162,7 @@ const toArgumentRow = (entry) => {
   const cli = cliArgumentsByLabel.get(spec.flag) || item;
   return {
     id: spec.prefix ? `${spec.flag}#${spec.prefix}` : spec.flag,
-    type: spec.prefix ? "value" : item.kind || "value",
+    type: spec.prefix ? "value" : spec.type || item.kind || "value",
     key,
     flag: spec.flag,
     label: spec.label || spec.flag,
@@ -7938,16 +7943,39 @@ function AudionutsUAGUI() {
   };
 
   const setArgumentRowFlag = (row, enabled) => {
-    setCustomArgs((prev) =>
-      argumentBuilder.setArgumentFlag(
-        prev || "",
+  if (row.flag === "--use-original-rel-date") {
+    setCustomArgs((prev) => {
+      const source = String(prev || "");
+      const withoutKey = argumentBuilder.removeArgument(
+        source,
         argumentIndex,
         row.key,
-        enabled,
-        row.flag,
-      ),
-    );
-  };
+      );
+      const cleaned = withoutKey
+        .replace(/--use-original-rel-date(?:=(?:true|false)|\s+(?:true|false))?/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (enabled) {
+        return cleaned
+          ? `${cleaned} --use-original-rel-date=true`
+          : "--use-original-rel-date=true";
+      }
+      // Se o seu config.py tiver default true, troque `return cleaned;` por:
+      // return cleaned ? `${cleaned} --use-original-rel-date=false` : "--use-original-rel-date=false";
+      return cleaned;
+    });
+    return;
+  }
+  setCustomArgs((prev) =>
+    argumentBuilder.setArgumentFlag(
+      prev || "",
+      argumentIndex,
+      row.key,
+      enabled,
+      row.flag,
+    ),
+  );
+};
 
   const removeArgumentRow = (row, nth = null) => {
     setCustomArgs((prev) => {
@@ -8052,6 +8080,16 @@ function AudionutsUAGUI() {
     );
 
     if (row.type === "flag") {
+      const isBooleanValueFlag = row.flag === "--use-original-rel-date";
+      const explicitBoolMatch = isBooleanValueFlag
+        ? String(customArgs || "").match(/--use-original-rel-date(?:=|\s+)(true|false)\b/i)
+        : null;
+      const isChecked = isBooleanValueFlag
+        ? explicitBoolMatch
+          ? explicitBoolMatch[1].toLowerCase() === "true"
+          : false
+        : state.present;
+
       return (
         <div key={rowKey} className={cardClass(state.present)}>
           <div className="flex items-center gap-2">
