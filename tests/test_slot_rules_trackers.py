@@ -5,6 +5,8 @@ import re
 from dataclasses import replace
 from typing import Any
 
+import pytest
+
 from src.meta import Meta
 from src.slot_rules.base import SlotRules
 from src.slot_rules.models import Verdict
@@ -21,6 +23,7 @@ from src.slot_rules.trackers.lst import LstSlotRules
 from src.slot_rules.trackers.luminarr import LuminarrSlotRules
 from src.slot_rules.trackers.simple import DreadVaultSlotRules, MTeamSlotRules, SeedpoolSlotRules, TorrentLeechSlotRules
 from src.slot_rules.trackers.ulcx import UlcxSlotRules
+from src.slot_rules.trackers.vultu import VultuSlotRules, site_release_type
 from src.slot_rules.trackers.webproviders import HomieHelpDeskSlotRules, SkipTheCommercialsSlotRules
 
 GB = 1024**3
@@ -436,6 +439,129 @@ class TestReviewFixes:
     def test_group_without_release_group_is_none(self) -> None:
         assert prof(f"{T}.1080p.WEB-DL.H.264").group is None
         assert prof(f"{T}.1080p.WEB-DL.H.264-NOGRPA [TGx]").group == "nogrpa"
+
+
+class TestVultu:
+    rules = VultuSlotRules()
+
+    @staticmethod
+    def site(name: str, source: str | None = None) -> ReleaseProfile:
+        """A release as the module reads it from the duplicates endpoint."""
+        return prof(name, type=site_release_type(name, source))
+
+    @pytest.mark.parametrize(
+        ("upload", "existing", "source"),
+        [
+            (f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", f"{T}.1080p.NF.WEB-DL.DDP5.1.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.WEBRip.x264-NOGRPA", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.BluRay.x264-NOGRPA", f"{T}.1080p.BDRip.x264-NOGRPB", "BDRip"),
+            (f"{T}.2160p.WEB-DL.DV.HDR.H.265-NOGRPA", f"{T}.2160p.WEB-DL.HDR.H.265-NOGRPB", "WEB-DL"),
+            (f"{T}.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", "WEB-DL"),
+            (f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", f"{T}.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", "WEB-DL"),
+            # Same codec family: H.265 and AV1 share the place, and so do x264, H.264 and AVC.
+            (f"{T}.1080p.WEB-DL.AV1-NOGRPA", f"{T}.1080p.WEB-DL.H.265-NOGRPB", "WEB-DL"),
+            # No place of its own: a 720p encode is only x264, and a WEBRip only goes beside a WEB-DL.
+            (f"{T}.720p.BluRay.x265-NOGRPA", f"{T}.720p.BluRay.x264-NOGRPB", "BluRay"),
+            (f"{T}.1080p.WEBRip.x265-NOGRPA", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            # Without a family, a release competes in both places.
+            (f"{T}.1080p.WEB-DL.H.265-NOGRPA", f"{T}.1080p.WEBRip.x264-NOGRPB", "WEBRip"),
+            # A word outside the site's catalogue, the group, the title or a 3D in it open no slot.
+            (f"{T}.Ultimate.Cut.1080p.WEB-DL.H.264-NOGRPA", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.WEB-DL.H.264-IMAX", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.WEB-DL.H.264-3D", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            ("Uncut.Film.2021.1080p.WEB-DL.H.264-NOGRPA", "Film.2021.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            ("Film.3D.2021.1080p.WEB-DL.H.264-NOGRPA", "Film.2021.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            # HDR10P is how some groups write HDR10+.
+            (f"{T}.2160p.WEB-DL.DV.HDR10+.H.265-NOGRPA", f"{T}.2160p.WEB-DL.DV.HDR10P.H.265-NOGRPB", "WEB-DL"),
+            # What cannot be read is compared by hand.
+            (f"{T}.1080p.WEB-DL.H.264-NOGRPA", f"{T}.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.WEB-DL.H.264-NOGRPA", f"{T}.1080p.H.264-NOGRPB", None),
+            (f"{T}.1080p.H.264-NOGRPA", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+        ],
+    )
+    def test_the_same_slot_goes_to_the_moderation(self, upload: str, existing: str, source: str | None) -> None:
+        assert verdict(self.rules, prof(upload), self.site(existing, source)) is REVIEW
+
+    @pytest.mark.parametrize(
+        ("upload", "existing", "source"),
+        [
+            (f"{T}.1080p.WEB-DL.H.264-NOGRPA", f"{T}.720p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.WEB-DL.H.264-NOGRPA", f"{T}.1080p.BluRay.x264-NOGRPB", "BluRay"),
+            (f"{T}.1080p.BluRay.x264-NOGRPA", f"{T}.1080p.BluRay.REMUX.AVC.TrueHD.5.1-NOGRPB", "Remux"),
+            (f"{T}.1080p.WEB-DL.H.265-NOGRPA", f"{T}.1080p.WEB-DL.HDR.H.265-NOGRPB", "WEB-DL"),
+            (f"{T}.2160p.WEB-DL.DV.H.265-NOGRPA", f"{T}.2160p.WEB-DL.HDR.H.265-NOGRPB", "WEB-DL"),
+            (f"{T}.Directors.Cut.1080p.WEB-DL.H.264-NOGRPA", f"{T}.Extended.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.3D.1080p.BluRay.x264-NOGRPA", f"{T}.1080p.BluRay.x264-NOGRPB", "BluRay"),
+            (f"{T}.Extended.1080p.WEB-DL.2019.H.264-NOGRPA", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            ("Uncut.Film.2021.1080p.WEB-DL.H.264-NOGRPA", "Uncut.Film.2021.Extended.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.BW.1080p.WEB-DL.H.264-NOGRPA", f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.WEB-DL.H.264-NOGRPA", f"{T}.Colorized.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            (f"{T}.Extras.1080p.WEB-DL.H.264-NOGRPA", f"{T}.Bonus.Disc.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL"),
+            # A full disc holds no slot of an encode.
+            (f"{T}.1080p.BluRay.x264-NOGRPA", f"{T}.1080p.Blu-ray.AVC.DTS-HD.MA.5.1-NOGRPB", "BluRay"),
+            # The other codec family has its own place, in a WEB-DL and in an encode at 1080p or more.
+            (f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.265-NOGRPB", "WEB-DL"),
+            (f"{T}.1080p.BluRay.AV1-NOGRPA", f"{T}.1080p.BDRip.x264-NOGRPB", "BDRip"),
+            (f"{T}.2160p.BluRay.HDR.x265-NOGRPA", f"{T}.2160p.BluRay.HDR.x264-NOGRPB", "BluRay"),
+            (f"{T}.1080i.BluRay.x264-NOGRPA", f"{T}.1080p.BluRay.x265-NOGRPB", "BluRay"),
+        ],
+    )
+    def test_another_slot_is_free(self, upload: str, existing: str, source: str) -> None:
+        assert verdict(self.rules, prof(upload), self.site(existing, source)) is ALLOW
+
+    @pytest.mark.parametrize(
+        ("values", "exact", "expected"),
+        [
+            ({}, False, REVIEW),
+            ({}, True, BLOCK),
+            # Nobody is there to answer, and the core uploads on a REVIEW when the basic check found nothing.
+            ({"unattended": True}, False, BLOCK),
+            ({"unattended": True, "unattended_confirm": True}, False, REVIEW),
+        ],
+    )
+    def test_a_newer_repack_on_the_site_only_blocks_when_nobody_can_answer(self, values: dict[str, Any], exact: bool, expected: Verdict) -> None:
+        upload = prof(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA")
+        repack = replace(self.site(f"{T}.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-NOGRPA", "WEB-DL"), exact=exact)
+        assert verdict(VultuSlotRules(Meta(**values)), upload, repack) is expected
+
+    def test_only_the_own_codec_family_is_compared(self) -> None:
+        h264 = self.site(f"{T}.1080p.WEB-DL.H.264-NOGRPB", "WEB-DL")
+        h265 = self.site(f"{T}.1080p.WEB-DL.H.265-NOGRPC", "WEB-DL")
+        own = self.rules.evaluate(prof(f"{T}.1080p.WEB-DL.H.265-NOGRPA"), [h264, h265])
+        both = self.rules.evaluate(prof(f"{T}.1080p.WEBRip.x264-NOGRPA"), [h264, h265])
+        assert own is not None
+        assert both is not None
+        assert [conflict["name"] for conflict in own.conflicts] == [h265.name]
+        assert {conflict["name"] for conflict in both.conflicts} == {h264.name, h265.name}
+
+    @pytest.mark.parametrize(
+        ("upload", "slot"),
+        [(f"{T}.1080p.AMZN.WEB-DL.DDP5.1.H.265-NOGRPA", "1080p · WEB · SDR · H.265/AV1"), (f"{T}.Extended.2160p.WEBRip.DV.HDR.x265-NOGRPA", "2160p · WEB · HDR · Extended")],
+    )
+    def test_the_decision_names_the_slot(self, upload: str, slot: str) -> None:
+        decision = self.rules.evaluate(prof(upload), [])
+        assert decision is not None
+        assert decision.verdict is ALLOW
+        assert decision.slot == slot
+
+    @pytest.mark.parametrize(
+        ("name", "source", "expected"),
+        [
+            (f"{T}.1080p.BluRay.x264-NOGRPA", "BluRay", "Encode"),
+            (f"{T}.1080p.BluRay.DTS-NOGRPA", "BluRay", "Encode"),
+            (f"{T}.1080p.Blu-ray.AVC.DTS-HD.MA.5.1-NOGRPA", "BluRay", "Full Disc"),
+            (f"{T}.1080p.BD50.AVC-NOGRPA", "BluRay", "Full Disc"),
+            (f"{T}.COMPLETE.BLURAY-NOGRPA", "BluRay", "Full Disc"),
+            (f"{T}.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-NOGRPA", "Remux", "Remux"),
+            (f"{T}.PAL.DVD9-NOGRPA", None, "Full Disc"),
+            (f"{T}.NTSC.3xDVD9-NOGRPA", None, "Full Disc"),
+            (f"{T}.1080p.BDRip.x264-NOGRPA", "BDRip", "BDRip"),
+            (f"{T}.1080p.WEB-DL.H.264-NOGRPA", "WEB-DL", "WEB-DL"),
+            (f"{T}.1080p.x264-NOGRPA", None, None),
+        ],
+    )
+    def test_site_release_type(self, name: str, source: str | None, expected: str | None) -> None:
+        assert site_release_type(name, source) == expected
 
 
 class TestRepackIdentity:

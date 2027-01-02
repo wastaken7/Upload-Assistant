@@ -25,6 +25,7 @@ from src.slot_rules.trackers.orpheus import SLOT_DECISION_KEY as ORPHEUS_SLOT_DE
 from src.slot_rules.trackers.seedcore import SLOT_DECISION_KEY as SEEDCORE_SLOT_DECISION_KEY
 from src.slot_rules.trackers.simple import DreadVaultSlotRules, MTeamSlotRules, SeedpoolSlotRules, TorrentLeechSlotRules
 from src.slot_rules.trackers.ulcx import UlcxSlotRules
+from src.slot_rules.trackers.vultu import VultuSlotRules
 from src.slot_rules.trackers.webproviders import HomieHelpDeskSlotRules, SkipTheCommercialsSlotRules
 
 SLOT_RULES: dict[str, type[SlotRules]] = {
@@ -50,6 +51,7 @@ SLOT_RULES: dict[str, type[SlotRules]] = {
         SkipTheCommercialsSlotRules,
         TorrentLeechSlotRules,
         UlcxSlotRules,
+        VultuSlotRules,
     )
 }
 
