@@ -862,6 +862,7 @@ const argumentSections = [
       { flag: "--asin", placeholder: "ASIN" },
       { flag: "--audible-url", placeholder: "URL" },
       { flag: "--openlibrary", placeholder: "ID" },
+      "--use-original-rel-date",
       "--comic",
       "--manga",
       "--magazine",

@@ -19,6 +19,68 @@ def _is_obj_list(val: object) -> TypeIs[list[Any]]:
 
 
 class OpenLibraryManager:
+    async def get_first_publish_year(
+        self, work_id: str, client: httpx.AsyncClient, cache: MetadataCache
+    ) -> str:
+        """Fetch earliest known publication year across editions of a Work."""
+        clean_work_id = work_id.strip().split("/")[-1]
+        if not clean_work_id:
+            return ""
+
+        cached_data = await cache.get("openlibrary", "work_first_year", clean_work_id)
+        if not is_cache_miss(cached_data) and _is_str_dict(cached_data):
+            return str(cached_data.get("first_publish_year", ""))
+
+        limit = 100
+        offset = 0
+        max_pages = 10
+        years: list[int] = []
+        try:
+            for _ in range(max_pages):
+                url = (
+                    f"https://openlibrary.org/works/{clean_work_id}/editions.json"
+                    f"?limit={limit}&offset={offset}"
+                )
+                resp = await client.get(url, timeout=10.0)
+                if resp.status_code != 200:
+                    break
+                payload = resp.json()
+                if not _is_str_dict(payload):
+                    break
+                entries = payload.get("entries", [])
+                if not _is_obj_list(entries) or not entries:
+                    break
+
+                for entry in entries:
+                    if not _is_str_dict(entry):
+                        continue
+                    pub_date = entry.get("publish_date")
+                    if not pub_date:
+                        continue
+                    match = re.search(r"\b(1[0-9]{3}|20[0-9]{2})\b", str(pub_date))
+                    if match:
+                        year = int(match.group(0))
+                        if year <= 2027:
+                            years.append(year)
+
+                size = payload.get("size")
+                offset += len(entries)
+                if isinstance(size, int) and offset >= size:
+                    break
+                if len(entries) < limit:
+                    break
+        except Exception as e:
+            logger.debug(
+                f"[yellow]Warning: Error fetching first publish year for {clean_work_id}: {e}[/yellow]"
+            )
+
+        first_year = str(min(years)) if years else ""
+        if first_year:
+            await cache.set("openlibrary", "work_first_year", clean_work_id, {"first_publish_year": first_year})
+        else:
+            await cache.set("openlibrary", "work_first_year", clean_work_id, {}, negative=True)
+        return first_year
+
     async def get_author_name(self, author_key: str, client: httpx.AsyncClient, cache: MetadataCache) -> str:
         """Fetch an author name from a key such as /authors/OL26320A."""
         author_id = author_key.split("/")[-1]
@@ -97,6 +159,26 @@ class OpenLibraryManager:
                             subject_list = [str(subject) for subject in subjects[:10] if subject]
                             metadata["keywords"] = list(subject_list)
                             metadata["genres"] = list(subject_list)
+                        
+                        candidates: list[int] = []
+                        first_pub_date = data.get("first_publish_date")
+                        if first_pub_date:
+                            match = re.search(r"\b(1[0-9]{3}|20[0-9]{2})\b", str(first_pub_date))
+                            if match:
+                                yr = int(match.group(0))
+                                if yr <= 2027:
+                                    candidates.append(yr)
+
+                        first_year = await self.get_first_publish_year(work_id, client, cache)
+                        if first_year:
+                            match = re.search(r"\b(1[0-9]{3}|20[0-9]{2})\b", str(first_year))
+                            if match:
+                                yr = int(match.group(0))
+                                if yr <= 2027:
+                                    candidates.append(yr)
+
+                        if candidates:
+                            metadata["original_publish_year"] = str(min(candidates))
 
                         metadata["openlibrary"] = work_id
                         await cache.set("openlibrary", "work", work_id, metadata)
@@ -118,6 +200,7 @@ class OpenLibraryManager:
         clean_isbn = re.sub(r"[-\s]", "", isbn)
         if not clean_isbn:
             return None
+    
 
         cache = cache_for(base_dir)
         cached_data = await cache.get("openlibrary", "isbn", clean_isbn)
@@ -142,14 +225,25 @@ class OpenLibraryManager:
                         details = book_data.get("details", {})
                         works = details.get("works", [])
                         work_key: str = works[0].get("key", "") if works and _is_obj_list(works) else ""
-
+                        
                         if work_key:
-                            metadata = await self.search_by_work_id(work_key.split("/")[-1], base_dir)
+                            work_id = work_key.split("/")[-1]
+                            metadata = await self.search_by_work_id(work_id, base_dir)
                             if metadata:
                                 publishers = details.get("publishers")
                                 if publishers and _is_obj_list(publishers) and not metadata.get("publisher"):
                                     metadata["publisher"] = ", ".join(publishers)
-                                self._add_year(metadata, details.get("publish_date"))
+
+                                edition_date = str(details.get("publish_date") or "").strip()
+                                if edition_date:
+                                    metadata["edition_release_date"] = edition_date
+
+                                if not metadata.get("original_publish_year"):
+                                    first_year = await self.get_first_publish_year(work_id, client, cache)
+                                    if first_year:
+                                        metadata["original_publish_year"] = first_year 
+                                self._add_year(metadata, edition_date)
+
                                 metadata["isbn"] = clean_isbn
                                 await cache.set("openlibrary", "isbn", clean_isbn, metadata)
                                 return metadata

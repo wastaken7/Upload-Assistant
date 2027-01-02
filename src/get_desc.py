@@ -1160,6 +1160,13 @@ class DescriptionBuilder:
             fields.append((str_edition, edition))
         if year:
             fields.append((str_year, year))
+        year_str = str(year or "").strip()
+        first_publish_year = str(getattr(meta, "original_publish_year", "") or "").strip()
+        if first_publish_year and first_publish_year != year:
+            label = labels.get("first_publish_year", "First Publication Year")
+            fields.append((label, first_publish_year))
+
+
         if meta.audiobook:
             audiobook_duration_formatted = meta.audiobook_duration_formatted
             avg_bitrate = meta.audiobook_bitrate
