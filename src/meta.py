@@ -438,6 +438,8 @@ class Meta:
     original_imdb: int = 0
     original_language: str | None = None
     original_mal: int = 0
+    original_publish_year: str = ""
+    use_original_rel_date: bool = False
     original_title: str = ""
     original_tmdb: int = 0
     original_tvdb: int = 0

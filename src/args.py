@@ -900,6 +900,13 @@ class Args:
             dest="openlibrary",
         )
         parser.add_argument(
+            "--use-original-rel-date",
+            action="store_true",
+            default=False,
+            help="Book/Audiobook: use original publication year in the title instead of edition year",
+            dest="use_original_rel_date",
+        )
+        parser.add_argument(
             "-pub",
             "--publisher",
             nargs="*",

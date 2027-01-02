@@ -754,6 +754,15 @@ async def gather_book_prep(
                     if key == "year" and "search_year" not in openlibrary_data:
                         meta.search_year = int(val)
 
+    raw_orig_year = openlibrary_data.get("original_publish_year") or openlibrary_data.get("first_publish_year")
+    if raw_orig_year and not meta.original_publish_year:
+        meta.original_publish_year = str(raw_orig_year).strip()
+
+    if getattr(meta, "use_original_rel_date", False) and meta.original_publish_year:
+        meta.year = meta.original_publish_year
+        if str(meta.original_publish_year).isdigit():
+            meta.search_year = int(meta.original_publish_year)
+                        
     audible_data: dict[str, Any] | None = None
     if audible_asin:
         try:
