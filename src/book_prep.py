@@ -53,6 +53,24 @@ from src.exportmi import export_info
 from src.genre_map import map_audiobook_keywords
 from src.meta import Meta
 
+try:
+    from config import config as app_config
+except ModuleNotFoundError:
+    import importlib.util
+    from pathlib import Path
+
+    _config_path = Path(__file__).resolve().parent.parent / "config.py"
+    if _config_path.is_file():
+        _spec = importlib.util.spec_from_file_location("_ua_config", _config_path)
+        _mod = importlib.util.module_from_spec(_spec) if _spec and _spec.loader else None
+        if _mod and _spec and _spec.loader:
+            _spec.loader.exec_module(_mod)
+            app_config = getattr(_mod, "config", {})
+        else:
+            app_config = {}
+    else:
+        app_config = {}
+
 BOOK_SERVICES = {
     "audible": "Audible",
     "bookbeat": "BookBeat",
@@ -754,6 +772,41 @@ async def gather_book_prep(
                     if key == "year" and "search_year" not in openlibrary_data:
                         meta.search_year = int(val)
 
+        use_orig = getattr(meta, "use_original_rel_date", None)
+        if use_orig is None:
+            use_orig = bool(app_config.get("DEFAULT", {}).get("use_original_rel_date", False))
+
+        original_year = openlibrary_data.get("original_publish_year")
+
+        logger.debug(
+           f"OL data: has_data={bool(openlibrary_data)} orig={openlibrary_data.get('original_publish_year') if openlibrary_data else None} "
+           f"meta.year={meta.year} meta.orig={getattr(meta, 'original_publish_year', None)} use_orig={meta.use_original_rel_date}"
+        )
+        if original_year:
+            with contextlib.suppress(TypeError, ValueError):
+                parsed_orig_year = int(str(original_year)[:4])
+                meta.original_publish_year = parsed_orig_year
+                if use_orig and not cli_overrides["year"]:
+                    meta.year = parsed_orig_year
+                    meta.search_year = parsed_orig_year
+
+        edition_date = openlibrary_data.get("edition_release_date")
+        if edition_date:
+            with contextlib.suppress(Exception):
+                meta.edition_release_date = str(edition_date).strip()
+
+    use_orig_effective = getattr(meta, "use_original_rel_date", None)
+    if use_orig_effective is None:
+        use_orig_effective = bool((app_config or {}).get("DEFAULT", {}).get("use_original_rel_date", False))
+
+    if not cli_overrides["year"] and use_orig_effective:
+        orig_year = getattr(meta, "original_publish_year", None)
+        if orig_year:
+            with contextlib.suppress(TypeError, ValueError):
+                parsed_orig_year = int(str(orig_year)[:4])
+                meta.year = parsed_orig_year
+                meta.search_year = parsed_orig_year
+
     audible_data: dict[str, Any] | None = None
     if audible_asin:
         try:
@@ -849,6 +902,10 @@ async def gather_book_prep(
     detect_newspaper(meta)
     sanitize_book_language(meta)
     sanitize_book_author(meta)
+
+    if not getattr(meta, "edition_release_date", "") and meta.year:
+        with contextlib.suppress(Exception):
+            meta.edition_release_date = str(meta.year)
 
 
 def normalize_audiobook_title(title: str, series: str, series_index: str = "") -> str:

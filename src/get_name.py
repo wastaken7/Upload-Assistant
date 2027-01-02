@@ -293,7 +293,16 @@ class NameManager:
         title = meta.title.strip()
         book_series = f"{meta.book_series.strip()}:" if meta.book_series else ""
         book_series_index = meta.book_series_index
-        year = str(meta.year).strip() if meta.year is not None else ""
+
+        use_orig = getattr(meta, "use_original_rel_date", None)
+        if use_orig is None:
+            use_orig = bool(self.config.get("DEFAULT", {}).get("use_original_rel_date", False))
+
+        orig_year = getattr(meta, "original_publish_year", None)
+        if use_orig and orig_year not in (None, ""):
+            year = str(orig_year).strip()[:4]
+        else:
+            year = str(meta.year).strip() if meta.year is not None else ""
 
         # Edition/Issue logic
         edition = str(meta.manual_edition or meta.edition or "").strip()
